@@ -1,0 +1,1103 @@
+//! The characters NIX Deck runs: NIX Deck's saved accounts, each started as a hunting session in
+//! this process and stopped cleanly (back to character select), plus a snapshot for the GUI.
+//!
+//! Parts (sending chat) are ported from OpenSRO (AGPL-3.0-or-later), translated to Rust and changed: NOTICE.md.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::{json, Value};
+
+use crate::{
+    client::{self, Live, Login},
+    sys,
+};
+
+/// A party leader's spot edit (the hunt center first) and the edits that travel with it.
+const SPOT_EDITS: [&str; 3] = ["hunt.center", "hunt.radius", "leveling.spots"];
+
+/// One saved NIX Deck account (accounts.json), without its secrets.
+#[derive(Debug, Clone)]
+pub struct Account {
+    pub id: String,
+    pub label: String,
+    pub group: String,
+    pub character: String,
+    pub server: String,
+    pub has_login: bool,
+    /// MuteAlerts: no Discord alerts for this account.
+    pub mute: bool,
+    login: Option<(String, String)>,
+}
+
+pub fn accounts_path() -> Result<PathBuf> {
+    // Tests point this at a temporary folder (never the player's own accounts).
+    if let Ok(dir) = std::env::var("NIXDECK_DATA_DIR") {
+        return Ok(PathBuf::from(dir).join("accounts.json"));
+    }
+    Ok(PathBuf::from(std::env::var("LOCALAPPDATA")?).join("NixDeck").join("accounts.json"))
+}
+
+/// Whether NIX Deck's data folder takes a new file. A program started from a folder with a Low
+/// integrity label runs at Low integrity and may not write there: every save would fail.
+fn data_writable() -> Result<()> {
+    let dir = accounts_path()?.parent().ok_or_else(|| anyhow!("no data folder"))?.to_path_buf();
+    std::fs::create_dir_all(&dir).with_context(|| format!("Cannot create {}", dir.display()))?;
+    let probe = dir.join(format!(".write-check-{}", std::process::id()));
+    std::fs::write(&probe, b"ok").with_context(|| format!("Cannot write in {}", dir.display()))?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
+/// The accounts another host runs (`nix-export` lists them in remote.json beside accounts.json).
+/// This deck does not start them: a second login of the same character replaces the first (BYE 6).
+pub fn remote_path() -> Result<PathBuf> {
+    Ok(accounts_path()?.with_file_name("remote.json"))
+}
+
+/// (where they run, account ids) from remote.json; nothing when there is none.
+pub fn remote() -> (String, Vec<String>) {
+    let Ok(text) = remote_path().and_then(|p| Ok(std::fs::read_to_string(p)?)) else { return (String::new(), vec![]) };
+    let Ok(doc) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else { return (String::new(), vec![]) };
+    let ids = doc["accounts"].as_array().into_iter().flatten().filter_map(|a| a["id"].as_str()).map(String::from).collect();
+    (doc["host"].as_str().unwrap_or("the VPS").to_string(), ids)
+}
+
+/// An error when the account runs on another host (remote.json).
+pub fn check_not_remote(account: &Account) -> Result<()> {
+    let (host, ids) = remote();
+    if ids.contains(&account.id) {
+        bail!(
+            "{} runs on {host} (listed in {}). Stop it there first, then run `nix-export --unmark` to run it on this PC again",
+            account.label,
+            remote_path()?.display()
+        );
+    }
+    Ok(())
+}
+
+/// NIX Deck's minimap tiles (MinimapTiles.cs): `<rx>x<rz>.png`, or `.none` for open sea.
+fn minimap_dir() -> Result<PathBuf> {
+    Ok(accounts_path()?.parent().ok_or_else(|| anyhow!("no data folder"))?.join("minimap"))
+}
+
+/// NIX Deck's saved accounts (the DPAPI-protected logins stay protected until a start).
+pub fn saved_accounts() -> Result<Vec<Account>> {
+    let path = accounts_path()?;
+    let text = std::fs::read_to_string(&path).with_context(|| path.display().to_string())?;
+    let rows: Vec<Value> = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+    Ok(rows
+        .iter()
+        .map(|a| {
+            let s = |k: &str| a[k].as_str().unwrap_or("").to_string();
+            let login = match (a["LoginProtected"].as_str(), a["PasswordProtected"].as_str()) {
+                (Some(l), Some(p)) => Some((l.to_string(), p.to_string())),
+                _ => None,
+            };
+            Account { id: s("Id"), label: s("Label"), group: s("Group"), character: s("Character"), server: s("Server"), has_login: login.is_some(), mute: a["MuteAlerts"].as_bool().unwrap_or(false), login }
+        })
+        .collect())
+}
+
+/// What the deck's account dialog sends. Login and password: both to set them, both empty to keep
+/// the saved ones (an edit), never one alone.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct AccountInput {
+    pub id: Option<String>,
+    pub label: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default)]
+    pub server: String,
+    #[serde(default)]
+    pub character: String,
+    #[serde(default)]
+    pub login: String,
+    #[serde(default)]
+    pub password: String,
+    /// MuteAlerts; None keeps it.
+    #[serde(default)]
+    pub mute: Option<bool>,
+}
+
+fn accounts_raw() -> Result<Vec<Value>> {
+    let path = accounts_path()?;
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(serde_json::from_str(text.trim_start_matches('\u{feff}'))?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e).with_context(|| path.display().to_string()),
+    }
+}
+
+/// AccountStore.Save: a temporary file, the previous list kept as .bak, then the new one in place.
+fn save_accounts(rows: &[Value]) -> Result<()> {
+    let path = accounts_path()?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(rows)?).with_context(|| format!("Cannot write {}", tmp.display()))?;
+    if path.exists() {
+        std::fs::copy(&path, path.with_extension("json.bak")).context("Cannot keep the previous accounts as .bak")?;
+    }
+    std::fs::rename(&tmp, &path).with_context(|| format!("Cannot save {}", path.display()))?;
+    Ok(())
+}
+
+/// A new account id as Accounts.cs makes one: 12 hex characters.
+fn new_id(taken: &[Value]) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    loop {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+        let id = format!("{:016x}", h.finish())[..12].to_string();
+        if !taken.iter().any(|a| a["Id"].as_str() == Some(id.as_str())) {
+            return id;
+        }
+    }
+}
+
+/// Add an account (no id) or change one; the login is encrypted for this Windows user as NIX Deck
+/// does. Every other field NIX Deck keeps (LoadBot, AutoLogin, BotProfile, ...) is left as it was.
+pub fn save_account(input: &AccountInput) -> Result<String> {
+    let clean = |s: &str| s.trim().to_string();
+    let (label, group, server, character) = (clean(&input.label), clean(&input.group), clean(&input.server), clean(&input.character));
+    if label.is_empty() || label.chars().count() > 64 {
+        bail!("Give the account a name (up to 64 characters)");
+    }
+    for (what, v) in [("Group", &group), ("Server", &server), ("Character", &character)] {
+        if v.chars().count() > 64 || v.chars().any(char::is_control) {
+            bail!("{what}: up to 64 printable characters");
+        }
+    }
+    let (login, password) = (input.login.trim(), input.password.as_str());
+    if login.is_empty() != password.is_empty() {
+        bail!("Enter both the login and the password, or neither to keep the saved ones");
+    }
+    let mut rows = accounts_raw()?;
+    let index = match &input.id {
+        Some(id) => Some(rows.iter().position(|a| a["Id"].as_str() == Some(id.as_str())).ok_or_else(|| anyhow!("No such account"))?),
+        None => None,
+    };
+    if index.is_none() && login.is_empty() {
+        bail!("A new account needs its login and password");
+    }
+    let row = match index {
+        Some(i) => &mut rows[i],
+        None => {
+            let id = new_id(&rows);
+            rows.push(json!({
+                "Id": id, "Label": "", "Group": "", "LoadBot": true, "LoginProtected": null, "PasswordProtected": null,
+                "AutoLogin": false, "Server": "", "Character": "", "HuntOnEnter": false, "MuteAlerts": false, "BotProfile": "", "Unverified": false,
+            }));
+            rows.last_mut().unwrap()
+        }
+    };
+    row["Label"] = json!(label);
+    row["Group"] = json!(group);
+    row["Server"] = json!(server);
+    row["Character"] = json!(character);
+    if let Some(m) = input.mute {
+        row["MuteAlerts"] = json!(m);
+    }
+    if !login.is_empty() {
+        row["LoginProtected"] = json!(crate::sys::protect(login)?);
+        row["PasswordProtected"] = json!(crate::sys::protect(password)?);
+        // Unverified marks a login made by "Create a game account"; one typed in here is the player's own.
+        row["Unverified"] = json!(false);
+    }
+    let id = row["Id"].as_str().unwrap_or("").to_string();
+    save_accounts(&rows)?;
+    Ok(id)
+}
+
+/// The deck's rows grouped by game login (the same login on the same server). Logins are
+/// compared decrypted and case-blind; a row without a login is left out.
+pub fn logins_of(accounts: &[Account]) -> Vec<Vec<Account>> {
+    let mut groups: Vec<(String, Vec<Account>)> = vec![];
+    for a in accounts {
+        let Some((l, _)) = &a.login else { continue };
+        let Ok(id) = sys::unprotect(l) else { continue };
+        let key = format!("{}|{}", id.trim().to_lowercase(), a.server.trim().to_lowercase());
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, g)) => g.push(a.clone()),
+            None => groups.push((key, vec![a.clone()])),
+        }
+    }
+    groups.into_iter().map(|(_, g)| g).collect()
+}
+
+/// New rows for characters made on `source`'s login: the same encrypted login, server and alert
+/// setting, the character's name as label and character, in `group`.
+pub fn add_character_rows(source_id: &str, names: &[String], group: &str) -> Result<Vec<String>> {
+    let mut rows = accounts_raw()?;
+    let source = rows.iter().find(|a| a["Id"].as_str() == Some(source_id)).cloned().ok_or_else(|| anyhow!("No such account"))?;
+    let mut ids = vec![];
+    for name in names {
+        let id = new_id(&rows);
+        let mut row = source.clone();
+        row["Id"] = json!(id);
+        row["Label"] = json!(name);
+        row["Character"] = json!(name);
+        row["Group"] = json!(group.trim());
+        row["BotProfile"] = json!("");
+        rows.push(row);
+        ids.push(id);
+    }
+    save_accounts(&rows)?;
+    Ok(ids)
+}
+
+/// Save the character a row enters (Character), nothing else.
+pub fn set_character(id: &str, character: &str) -> Result<()> {
+    let mut rows = accounts_raw()?;
+    let row = rows.iter_mut().find(|a| a["Id"].as_str() == Some(id)).ok_or_else(|| anyhow!("No such account"))?;
+    row["Character"] = json!(character);
+    save_accounts(&rows)
+}
+
+pub fn remove_account(id: &str) -> Result<()> {
+    let mut rows = accounts_raw()?;
+    let before = rows.len();
+    rows.retain(|a| a["Id"].as_str() != Some(id));
+    if rows.len() == before {
+        bail!("No such account");
+    }
+    save_accounts(&rows)
+}
+
+/// The login for an account, decrypted with this Windows user's DPAPI key.
+pub fn login_for(a: &Account, api: &str) -> Result<Login> {
+    let (l, p) = a.login.as_ref().ok_or_else(|| anyhow!("{} has no saved login", a.label))?;
+    Ok(Login {
+        label: a.label.clone(),
+        api: api.to_string(),
+        id: sys::unprotect(l)?,
+        password: sys::unprotect(p)?,
+        server: a.server.clone(),
+        character: a.character.clone(),
+        hunt: false,
+        town_now: false,
+        stop: None,
+    })
+}
+
+struct Running {
+    live: client::Shared,
+    stop: Arc<tokio::sync::Notify>,
+    task: tokio::task::JoinHandle<()>,
+    started: Instant,
+}
+
+pub struct Fleet {
+    http: reqwest::Client,
+    api: String,
+    running: Mutex<BTreeMap<String, Running>>,
+    /// Discord alerts and the watchdog (alerts.rs): settings.json, and the watch of each account.
+    alert_settings: Mutex<crate::alerts::Settings>,
+    monitor: Mutex<crate::alerts::Monitor>,
+    /// The fleet-down alert: many characters out at once.
+    fleet_watch: Mutex<crate::alerts::FleetWatch>,
+    /// Each account's last bot event and when it happened: the bot stamps events with seconds
+    /// since it started, which say nothing of how fresh the event is.
+    last_events: Mutex<HashMap<String, (String, Instant)>>,
+    /// When old log folders were last pruned (logfile::prune_old); None until the first watch.
+    pruned_at: Mutex<Option<Instant>>,
+    /// Why NIX Deck's data folder cannot be written (checked at start), if it cannot.
+    data_error: Option<String>,
+    /// Another place the alerts go besides Discord (nix-fleet's Telegram owner), if any.
+    alert_relay: Mutex<Option<AlertRelay>>,
+}
+
+/// Alerts relayed beside Discord: each text is sent on `tx` while `active` (a Telegram owner is
+/// paired); the per-kind settings, mutes and cooldowns are the same as Discord's.
+#[derive(Clone)]
+pub struct AlertRelay {
+    pub tx: tokio::sync::mpsc::UnboundedSender<Relayed>,
+    pub active: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// One relayed alert: its text (Discord markup) and, for a SoX pickup, the item's icon path
+/// (Fleet::item_icon) to show with it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Relayed {
+    pub text: String,
+    pub icon: Option<String>,
+}
+
+impl From<String> for Relayed {
+    fn from(text: String) -> Relayed {
+        Relayed { text, icon: None }
+    }
+}
+
+impl Fleet {
+    /// Relay the alerts to another place too (nix-fleet's Telegram bot).
+    pub fn set_alert_relay(&self, relay: Option<AlertRelay>) {
+        *self.alert_relay.lock().unwrap() = relay;
+    }
+
+    pub fn new(api: &str) -> Result<Fleet> {
+        Ok(Fleet {
+            http: reqwest::Client::builder().timeout(Duration::from_secs(60)).build()?,
+            api: api.to_string(),
+            running: Mutex::new(BTreeMap::new()),
+            alert_settings: Mutex::new(crate::alerts::load()),
+            monitor: Mutex::new(Default::default()),
+            fleet_watch: Mutex::new(Default::default()),
+            last_events: Mutex::new(HashMap::new()),
+            pruned_at: Mutex::new(None),
+            data_error: data_writable().err().map(|e| format!("{e:#}")),
+            alert_relay: Mutex::new(None),
+        })
+    }
+
+    /// Start an account hunting with its bot profile. Must be called inside a tokio runtime.
+    pub fn start(&self, id: &str, town_now: bool) -> Result<()> {
+        self.start_with(id, town_now, Live::default())
+    }
+
+    /// The watchdog's account restart: the account goes on spending on the last run's Item Mall ledger.
+    fn restart(&self, id: &str) -> Result<()> {
+        let mut live = Live::default();
+        if let Some(r) = self.running.lock().unwrap().get(id) {
+            live.take_over_mall(&r.live.lock().unwrap());
+        }
+        self.start_with(id, false, live)
+    }
+
+    fn start_with(&self, id: &str, town_now: bool, live: Live) -> Result<()> {
+        let mut running = self.running.lock().unwrap();
+        if running.get(id).is_some_and(|r| !r.task.is_finished()) {
+            bail!("already running");
+        }
+        let account = saved_accounts()?.into_iter().find(|a| a.id == id).ok_or_else(|| anyhow!("no saved account {id}"))?;
+        check_not_remote(&account)?;
+        let mut login = login_for(&account, &self.api)?;
+        login.hunt = true;
+        login.town_now = town_now;
+        let stop = Arc::new(tokio::sync::Notify::new());
+        login.stop = Some(stop.clone());
+        let live: client::Shared = Arc::new(Mutex::new(live));
+        let (l, h) = (live.clone(), self.http.clone());
+        let name = if account.character.is_empty() { account.label.clone() } else { account.character.clone() };
+        let task = tokio::spawn(async move {
+            crate::logfile::note(&name, &format!("session start{}", if town_now { " (--town-now)" } else { "" }));
+            let ended = client::run(login, l, h).await;
+            crate::logfile::note(&name, &match ended {
+                Ok(()) => "session ended".to_string(),
+                Err(e) => format!("session ended: {e:#}"),
+            });
+        });
+        running.insert(id.to_string(), Running { live, stop, task, started: Instant::now() });
+        Ok(())
+    }
+
+    /// Leave the world cleanly; a session not in the world yet is cut.
+    pub fn stop(&self, id: &str) {
+        let running = self.running.lock().unwrap();
+        if let Some(r) = running.get(id) {
+            let in_world = r.live.lock().unwrap().in_world_at.is_some();
+            if in_world {
+                r.stop.notify_one();
+            } else {
+                r.task.abort();
+                r.live.lock().unwrap().phase = "stopped".into();
+            }
+        }
+    }
+
+    /// `stop`, then wait for the session to end (it has left the world and closed its
+    /// connection), so the same login can be used elsewhere. A session still running after
+    /// `wait` is cut. Returns whether it ended by itself.
+    pub async fn stop_and_wait(&self, id: &str, wait: Duration) -> bool {
+        self.stop(id);
+        let until = Instant::now() + wait;
+        loop {
+            {
+                let running = self.running.lock().unwrap();
+                match running.get(id) {
+                    None => return true,
+                    Some(r) if r.task.is_finished() => return true,
+                    Some(r) if Instant::now() >= until => {
+                        r.task.abort();
+                        r.live.lock().unwrap().phase = "stopped".into();
+                        return false;
+                    }
+                    Some(_) => {}
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    /// `start`, carrying the last run's stats, deaths, reconnects and chat into the new one
+    /// (the character comes back from the game window as the same run).
+    pub fn start_keeping(&self, id: &str) -> Result<()> {
+        let prev = self.running.lock().unwrap().get(id).map(|r| r.live.clone());
+        self.start(id, false)?;
+        let Some(prev) = prev else { return Ok(()) };
+        let running = self.running.lock().unwrap();
+        if let Some(r) = running.get(id) {
+            let mut old = prev.lock().unwrap();
+            let mut new = r.live.lock().unwrap();
+            new.stats_carried = old.stats_carried.plus(old.stats_session);
+            new.stats_offset = old.stats_offset;
+            new.deaths = old.deaths;
+            new.reconnects = old.reconnects;
+            new.chat = std::mem::take(&mut old.chat);
+        }
+        Ok(())
+    }
+
+    /// Whether the account's session is running.
+    pub fn is_running(&self, id: &str) -> bool {
+        self.running.lock().unwrap().get(id).is_some_and(|r| !r.task.is_finished())
+    }
+
+    fn character_of(id: &str) -> Result<String> {
+        let account = saved_accounts()?.into_iter().find(|a| a.id == id).ok_or_else(|| anyhow!("no saved account {id}"))?;
+        Ok(if account.character.is_empty() { account.label } else { account.character })
+    }
+
+    /// The settings panel's values for an account's character (profile_edit.rs view).
+    pub fn profile_view(&self, id: &str) -> Result<Value> {
+        let name = Self::character_of(id)?;
+        let record = crate::profile_edit::load_record(&name)?;
+        let refs = crate::refs::shared_cache().lock().unwrap().values().next().cloned();
+        Ok(crate::profile_edit::view(&record, &|skill| refs.as_ref().and_then(|r| r.skills.get(&skill)).map(|s| s.name.to_string())))
+    }
+
+    /// Save edits ([path, value] pairs) to the character's settings; a running bot reloads them.
+    pub fn profile_edit(&self, id: &str, edits: &[(String, Value)]) -> Result<Value> {
+        let name = Self::character_of(id)?;
+        crate::profile_edit::edit(&name, edits)?;
+        if let Some(r) = self.running.lock().unwrap().get(id) {
+            r.live.lock().unwrap().reload_profile = true;
+        }
+        let shared = self.share_spot(id, edits);
+        let mut view = self.profile_view(id)?;
+        if !shared.is_empty() {
+            view["sharedWith"] = json!(shared);
+        }
+        Ok(view)
+    }
+
+    /// A party leader's new hunting spot goes to the rest of its party: the members this deck
+    /// runs get the same hunt center (and the leveling spot switch, when the edit carries it).
+    /// Returns the members' names that took it.
+    fn share_spot(&self, id: &str, edits: &[(String, Value)]) -> Vec<String> {
+        let spot: Vec<(String, Value)> = edits.iter().filter(|(k, _)| k == SPOT_EDITS[0] || SPOT_EDITS[1..].contains(&k.as_str())).cloned().collect();
+        if !spot.iter().any(|(k, _)| k == SPOT_EDITS[0]) {
+            return vec![];
+        }
+        let running = self.running.lock().unwrap();
+        let Some(me) = running.get(id).and_then(|r| r.live.lock().unwrap().world.clone()) else { return vec![] };
+        let party = &me["party"];
+        if party["lead"] != true {
+            return vec![];
+        }
+        let my_name = me["me"]["name"].as_str().unwrap_or("").to_string();
+        let names: Vec<String> = party["members"].as_array().into_iter().flatten().filter_map(|m| m["name"].as_str()).filter(|n| !n.is_empty() && *n != my_name).map(String::from).collect();
+        let mut shared = vec![];
+        for (other, r) in running.iter() {
+            if other == id || r.task.is_finished() {
+                continue;
+            }
+            let mut live = r.live.lock().unwrap();
+            let Some(n) = live.world.as_ref().and_then(|w| w["me"]["name"].as_str()).map(String::from) else { continue };
+            if !names.contains(&n) {
+                continue;
+            }
+            match crate::profile_edit::edit(&n, &spot) {
+                Ok(_) => {
+                    live.reload_profile = true;
+                    shared.push(n);
+                }
+                Err(e) => crate::logfile::note(&n, &format!("the party leader's hunting spot was not saved here: {e:#}")),
+            }
+        }
+        shared
+    }
+
+    /// A running character's learned skills for the picker (empty when it is not in the world).
+    pub fn skills(&self, id: &str) -> Value {
+        let running = self.running.lock().unwrap();
+        Value::Array(running.get(id).map(|r| r.live.lock().unwrap().skills.clone()).unwrap_or_default())
+    }
+
+    pub fn save_account(&self, input: &AccountInput) -> Result<String> {
+        if let Some(id) = &input.id {
+            if self.running.lock().unwrap().get(id).is_some_and(|r| !r.task.is_finished()) {
+                bail!("Stop the character before changing its account");
+            }
+        }
+        save_account(input)
+    }
+
+    pub fn remove_account(&self, id: &str) -> Result<()> {
+        if self.running.lock().unwrap().get(id).is_some_and(|r| !r.task.is_finished()) {
+            bail!("Stop the character before removing its account");
+        }
+        remove_account(id)?;
+        self.running.lock().unwrap().remove(id);
+        Ok(())
+    }
+
+    /// Import a browser backup file ("Export full backup") as the account's character's settings.
+    pub fn profile_import(&self, id: &str, text: &str, file_name: &str) -> Result<Value> {
+        let name = Self::character_of(id)?;
+        crate::profile_edit::import(&name, text, file_name)?;
+        if let Some(r) = self.running.lock().unwrap().get(id) {
+            r.live.lock().unwrap().reload_profile = true;
+        }
+        self.profile_view(id)
+    }
+
+    /// Copy one account's character's settings over others' (NIX Deck's "Copy bot settings").
+    pub fn profile_copy(&self, from: &str, to: &[String]) -> Result<usize> {
+        let source = Self::character_of(from)?;
+        let mut done = 0;
+        for id in to.iter().filter(|t| t.as_str() != from) {
+            let name = Self::character_of(id)?;
+            crate::profile_edit::copy(&source, &name)?;
+            if let Some(r) = self.running.lock().unwrap().get(id) {
+                r.live.lock().unwrap().reload_profile = true;
+            }
+            done += 1;
+        }
+        Ok(done)
+    }
+
+    /// The Inventory tab: a running character's bag and pet (stock::bag), or null.
+    pub fn inventory(&self, id: &str) -> Value {
+        self.running.lock().unwrap().get(id).map(|r| r.live.lock().unwrap().inventory.clone()).unwrap_or(Value::Null)
+    }
+
+    /// The fleet page's storage view: one account's character and its stock file (storage, bag),
+    /// or null when none was written yet.
+    pub fn stock_of(&self, id: &str) -> Result<(String, Value)> {
+        let name = Self::character_of(id)?;
+        let doc = crate::stock::read(&name).unwrap_or(Value::Null);
+        Ok((name, doc))
+    }
+
+    /// An item icon (`item/china/weapon/sword_09`, from a refs icon path) as PNG, from the game's
+    /// asset packs (kept on disk by hash after the first read).
+    pub async fn item_icon(&self, path: &str) -> Result<Vec<u8>> {
+        let assets = client::shared_assets(&self.http, &self.api).await?;
+        assets.read(&format!("{}{}.png", crate::assets::ITEM_ICONS, path.trim_start_matches("item/"))).await
+    }
+
+    /// The Storage tab: every character's storage, bag and pet from the stock files.
+    pub fn stock(&self) -> Value {
+        crate::stock::load_all()
+    }
+
+    /// Today's log file of an account's character (logfile.rs), if it exists.
+    pub fn log_path(&self, id: &str) -> Result<std::path::PathBuf> {
+        let account = saved_accounts()?.into_iter().find(|a| a.id == id).ok_or_else(|| anyhow!("no saved account {id}"))?;
+        let name = if account.character.is_empty() { account.label } else { account.character };
+        let path = crate::logfile::path_for(&name);
+        if !path.exists() {
+            bail!("no log for {name} today");
+        }
+        Ok(path)
+    }
+
+    /// "Reset stats": every character's counters start again from zero (nothing stops).
+    pub fn reset_stats(&self) {
+        for r in self.running.lock().unwrap().values() {
+            let mut l = r.live.lock().unwrap();
+            l.stats_offset = l.stats_carried.plus(l.stats_session);
+        }
+    }
+
+    /// The Alerts and Watchdog dialogs' view of settings.json (the webhook decrypted, as NIX Deck shows it).
+    pub fn alert_settings(&self) -> Value {
+        let s = self.alert_settings.lock().unwrap().clone();
+        json!({
+            "webhook": s.webhook.unwrap_or_default(),
+            "off": s.off,
+            "kinds": crate::alerts::KINDS.iter().map(|(k, t)| json!({ "kind": k, "text": t })).collect::<Vec<_>>(),
+            "watchdogOn": s.watchdog_on, "watchdogMinutes": s.watchdog_minutes, "watchdogAction": s.watchdog_action,
+        })
+    }
+
+    /// Save the dialogs' settings: only the fields given change.
+    pub fn save_alert_settings(&self, v: &Value) -> Result<Value> {
+        let mut s = self.alert_settings.lock().unwrap().clone();
+        if let Some(w) = v.get("webhook").and_then(Value::as_str) {
+            let w = w.trim();
+            if !w.is_empty() && !crate::alerts::is_webhook(w) {
+                bail!("That is not a Discord webhook URL.");
+            }
+            s.webhook = Some(w.to_string()).filter(|w| !w.is_empty());
+        }
+        if let Some(off) = v.get("off").and_then(Value::as_array) {
+            // Kinds this client does not show (PMs, GM chat, world reload) keep their setting.
+            let shown: Vec<u8> = crate::alerts::KINDS.iter().map(|(k, _)| *k).collect();
+            s.off.retain(|k| !shown.contains(k));
+            s.off.extend(off.iter().filter_map(|k| k.as_u64()).map(|k| k as u8).filter(|k| shown.contains(k)));
+        }
+        if let Some(b) = v.get("watchdogOn").and_then(Value::as_bool) {
+            s.watchdog_on = b;
+        }
+        if let Some(m) = v.get("watchdogMinutes").and_then(Value::as_u64) {
+            s.watchdog_minutes = (m as u32).clamp(3, 180);
+        }
+        if let Some(a) = v.get("watchdogAction").and_then(Value::as_u64) {
+            s.watchdog_action = (a as u8).min(2);
+        }
+        crate::alerts::save(&s)?;
+        *self.alert_settings.lock().unwrap() = s;
+        Ok(self.alert_settings())
+    }
+
+    /// The Gold storage dialog (exchange.rs): the deck's settings and the deck's character names.
+    pub fn gold_settings(&self) -> Value {
+        let mut v = crate::exchange::load().json();
+        let names: Vec<String> = saved_accounts().unwrap_or_default().into_iter().map(|a| if a.character.is_empty() { a.label } else { a.character }).collect();
+        v["characters"] = json!(names);
+        v
+    }
+
+    /// Save the Gold storage dialog. The character named (and no other) gets goldStorage.on in
+    /// its bot settings when it has them; running bots read the new settings within 10 s.
+    pub fn save_gold_settings(&self, v: &Value) -> Result<Value> {
+        let before = crate::exchange::load();
+        let mut s = crate::exchange::GoldSettings::from_json(v);
+        s.storage = s.storage.trim().to_string();
+        crate::exchange::save(&s)?;
+        let mut notes = vec![];
+        let mut mark = |name: &str, on: bool| {
+            if name.is_empty() || crate::profile_edit::load_record(name).is_err() {
+                return;
+            }
+            if let Err(e) = crate::profile_edit::edit(name, &[("goldStorage.on".into(), json!(on))]) {
+                notes.push(format!("{name}: {e:#}"));
+            }
+        };
+        if !before.storage.eq_ignore_ascii_case(&s.storage) {
+            mark(&before.storage, false);
+        }
+        mark(&s.storage, true);
+        for r in self.running.lock().unwrap().values() {
+            r.live.lock().unwrap().reload_profile = true;
+        }
+        let mut out = self.gold_settings();
+        if !notes.is_empty() {
+            out["warning"] = json!(notes.join("; "));
+        }
+        Ok(out)
+    }
+
+    /// "Deposit gold now" for these accounts: each running character's next town trip starts now
+    /// and deposits down to the keep amount. Returns the characters asked.
+    pub fn deposit_now(&self, ids: &[String]) -> Result<Vec<String>> {
+        let s = crate::exchange::load();
+        if !s.on() {
+            bail!("Set the storage character first (Gold storage).");
+        }
+        let running = self.running.lock().unwrap();
+        let mut asked = vec![];
+        for id in ids {
+            let Some(r) = running.get(id).filter(|r| !r.task.is_finished()) else { continue };
+            let name = r.live.lock().unwrap().world.as_ref().and_then(|w| w["me"]["name"].as_str()).map(String::from);
+            let Some(name) = name.or_else(|| Self::character_of(id).ok()).filter(|n| !n.is_empty() && !s.is_storage(n)) else { continue };
+            crate::exchange::ask_deposit(&name);
+            asked.push(name);
+        }
+        Ok(asked)
+    }
+
+    /// "Send test": one message to the URL typed in, saved or not.
+    /// The "Create characters" dialog: each game login with the deck rows on it, its characters
+    /// (signed in and listed one login at a time) and its free slots.
+    pub async fn game_logins(&self) -> Result<Value> {
+        self.game_logins_of(None).await
+    }
+
+    /// The same for one account's game login only (the rows sharing its login), signed in once.
+    pub async fn game_login(&self, id: &str) -> Result<Value> {
+        self.game_logins_of(Some(id)).await
+    }
+
+    async fn game_logins_of(&self, only: Option<&str>) -> Result<Value> {
+        let mut out = vec![];
+        for group in logins_of(&saved_accounts()?) {
+            if only.is_some_and(|id| !group.iter().any(|a| a.id == id)) {
+                continue;
+            }
+            let first = &group[0];
+            let known: Vec<String> = group.iter().map(|a| if a.character.is_empty() { a.label.clone() } else { a.character.clone() }).collect();
+            let (characters, error) = match login_for(first, &self.api) {
+                Ok(login) => match crate::chargen::list(self.http.clone(), &login).await {
+                    Ok(c) => (c, None),
+                    Err(e) => (vec![], Some(format!("{e:#}"))),
+                },
+                Err(e) => (vec![], Some(format!("{e:#}"))),
+            };
+            let free = if error.is_some() { 0 } else { crate::chargen::MAX_CHARACTERS.saturating_sub(characters.len()) };
+            out.push(json!({ "id": first.id, "labels": group.iter().map(|a| a.label.clone()).collect::<Vec<_>>(), "group": first.group,
+                "characters": characters.iter().map(|c| json!({ "name": c, "inDeck": known.iter().any(|k| k.eq_ignore_ascii_case(c)) })).collect::<Vec<_>>(),
+                "free": free, "error": error }));
+        }
+        Ok(Value::Array(out))
+    }
+
+    /// Create up to `count` characters on the login of account `id`, and add a deck row for each.
+    /// `model` empty: a random model for each character. `template`: the account whose character's
+    /// bot settings the new characters start from (profile_edit::new_leveler, leveling on).
+    pub async fn create_characters(&self, id: &str, count: usize, model: &str, weapon: u8, armour: u8, group: &str, template: &str) -> Result<Value> {
+        if group.chars().count() > 64 || group.chars().any(char::is_control) {
+            bail!("Group: up to 64 printable characters");
+        }
+        let source = Self::character_of(template).context("Pick the character whose bot settings the new ones start from")?;
+        crate::profile_edit::load_record(&source)?;
+        let account = saved_accounts()?.into_iter().find(|a| a.id == id).ok_or_else(|| anyhow!("No such account"))?;
+        let login = login_for(&account, &self.api)?;
+        let model = Some(model.trim()).filter(|m| !m.is_empty());
+        let (before, made) = crate::chargen::create(self.http.clone(), &login, count, model, weapon, armour).await?;
+        let names: Vec<String> = made.iter().filter_map(|m| if let crate::chargen::Made::Created(n) = m { Some(n.clone()) } else { None }).collect();
+        let failed: Vec<String> = made.iter().filter_map(|m| if let crate::chargen::Made::Failed(w) = m { Some(w.clone()) } else { None }).collect();
+        let mut failed = failed;
+        if !names.is_empty() {
+            // A row on this login with no character saved entered the login's only character; with
+            // more on it now, that one is saved in the row so the row keeps entering it.
+            if let [only] = before.as_slice() {
+                let same_login = logins_of(&saved_accounts()?).into_iter().find(|g| g.iter().any(|a| a.id == id)).unwrap_or_default();
+                for a in same_login.iter().filter(|a| a.character.trim().is_empty()) {
+                    set_character(&a.id, only)?;
+                }
+            }
+            add_character_rows(id, &names, group)?;
+            for n in &names {
+                if let Err(e) = crate::profile_edit::new_leveler(&source, n) {
+                    failed.push(format!("{n}: created, but its bot settings were not made: {e:#}"));
+                }
+            }
+        }
+        Ok(json!({ "created": names, "failed": failed }))
+    }
+
+    pub async fn test_alert(&self, webhook: &str) -> Result<()> {
+        match crate::alerts::post(&self.http, webhook.trim(), "✅ NIX Deck is connected: alerts will appear here.").await {
+            None => Ok(()),
+            Some(problem) => bail!("{problem}"),
+        }
+    }
+
+    /// One poll of every running account (ManagerForm's timer): alerts on what changed, and the
+    /// watchdog. Must be called inside a tokio runtime.
+    pub fn watch(self: &Arc<Self>) {
+        let mut settings = self.alert_settings.lock().unwrap().clone();
+        let relay = self.alert_relay.lock().unwrap().clone().filter(|r| r.active.load(std::sync::atomic::Ordering::Relaxed));
+        settings.telegram = relay.is_some();
+        let accounts = saved_accounts().unwrap_or_default();
+        let now = Instant::now();
+        let mut posts = vec![];
+        let mut restart = vec![];
+        self.prune_logs(now);
+        {
+            let running = self.running.lock().unwrap();
+            let mut monitor = self.monitor.lock().unwrap();
+            // The fleet-down alert: who is in, who the deck stopped, and why the others are out.
+            let (mut in_world, mut stopped, mut errors) = (0, 0, vec![]);
+            for r in running.values() {
+                let l = r.live.lock().unwrap();
+                match l.phase.as_str() {
+                    "world" if !r.task.is_finished() => in_world += 1,
+                    "stopped" => stopped += 1,
+                    _ => errors.extend(l.error.clone()),
+                }
+            }
+            posts.extend(self.fleet_watch.lock().unwrap().check(in_world, stopped, &errors, &settings, now).map(Relayed::from));
+            for (id, r) in running.iter() {
+                let Some(a) = accounts.iter().find(|a| &a.id == id) else { continue };
+                let mut l = r.live.lock().unwrap();
+                let w = l.world.as_ref();
+                let me = w.map(|w| &w["me"]);
+                let stats = l.stats_carried.plus(l.stats_session);
+                let o = crate::alerts::Obs {
+                    name: me.and_then(|m| m["name"].as_str()).unwrap_or("").to_string(),
+                    phase: if r.task.is_finished() && !matches!(l.phase.as_str(), "left" | "failed") { "ended".into() } else { l.phase.clone() },
+                    error: l.error.clone(),
+                    dead: me.and_then(|m| m["dead"].as_bool()).unwrap_or(false),
+                    bot: w.and_then(|w| w["bot"]["status"].as_str()).map(str::to_string),
+                    level: me.and_then(|m| m["level"].as_i64()),
+                    region: me.and_then(|m| m["region"].as_i64()),
+                    deaths: l.deaths,
+                    sox: stats.sox,
+                    sox_items: w.and_then(|w| serde_json::from_value(w["bot"]["sox"].clone()).ok()).unwrap_or_default(),
+                    progress: (stats.kills, stats.xp, stats.gold, stats.items),
+                    chat: vec![],
+                };
+                let mut o = o;
+                let seen = l.chat.alerted;
+                o.chat = l.chat.lines.iter().filter(|(seq, c)| *seq > seen && !c.outgoing && (c.channel == 2 || c.channel == 3)).map(|(seq, c)| (*seq, c.channel, c.name.clone(), c.text.clone())).collect();
+                l.chat.alerted = l.chat.seq;
+                let out = monitor.check(id, &a.label, a.mute, &o, &settings, now);
+                let name = if a.character.is_empty() { a.label.clone() } else { a.character.clone() };
+                for n in &out.notes {
+                    crate::logfile::note(&name, n);
+                }
+                posts.extend(out.post.into_iter().zip(out.icons.into_iter().chain(std::iter::repeat(None))).map(|(text, icon)| Relayed { text, icon }));
+                match out.act {
+                    Some(crate::alerts::Act::RestartHunting) => l.restart_bot = true,
+                    Some(crate::alerts::Act::RestartAccount) => restart.push(id.clone()),
+                    None => {}
+                }
+            }
+        }
+        if let Some(r) = &relay {
+            for p in &posts {
+                let _ = r.tx.send(p.clone());
+            }
+        }
+        if let Some(url) = settings.webhook {
+            for Relayed { text, .. } in posts {
+                let (http, url) = (self.http.clone(), url.clone());
+                tokio::spawn(async move {
+                    if let Some(problem) = crate::alerts::post(&http, &url, &text).await {
+                        eprintln!("Discord alert not sent: {problem}");
+                    }
+                });
+            }
+        }
+        for id in restart {
+            // Out of the world cleanly, then in again once the old session has ended.
+            self.stop(&id);
+            let fleet = self.clone();
+            tokio::spawn(async move {
+                for _ in 0..60 {
+                    let done = fleet.running.lock().unwrap().get(&id).is_none_or(|r| r.task.is_finished());
+                    if done {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                if let Err(e) = fleet.restart(&id) {
+                    eprintln!("watchdog: could not restart {id}: {e:#}");
+                }
+            });
+        }
+    }
+
+    /// Old per-character log folders off the disk: at the first watch, then once a day. A full
+    /// disk stops every log (LogFile::open gives up quietly).
+    fn prune_logs(&self, now: Instant) {
+        let mut at = self.pruned_at.lock().unwrap();
+        if at.is_some_and(|t| now.duration_since(t) < Duration::from_secs(24 * 3600)) {
+            return;
+        }
+        *at = Some(now);
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        tokio::task::spawn_blocking(|| {
+            let gone = crate::logfile::prune_old();
+            if !gone.is_empty() {
+                println!("logs: removed {} folder(s) older than {} days", gone.len(), crate::logfile::keep_days());
+            }
+        });
+    }
+
+    /// One minimap tile for the Map: the PNG NIX Deck saved under minimap\ (shared with it), else
+    /// the game's texture for the deck to decode and save, else `missing` (remembered as .none).
+    pub async fn map_tile(&self, rx: u8, rz: u8) -> Result<Value> {
+        use base64::Engine;
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let dir = minimap_dir()?;
+        let png = dir.join(format!("{rx}x{rz}.png"));
+        if let Ok(b) = std::fs::read(&png) {
+            return Ok(json!({ "png": b64(&b) }));
+        }
+        if dir.join(format!("{rx}x{rz}.none")).exists() {
+            return Ok(json!({ "missing": true }));
+        }
+        let assets = client::shared_assets(&self.http, &self.api).await?;
+        let path = format!("{}{rx}x{rz}", crate::assets::MINIMAP);
+        if assets.has(&format!("{path}.texture")) {
+            return Ok(json!({ "texture": b64(&assets.read(&format!("{path}.texture")).await?) }));
+        }
+        if assets.has(&format!("{path}.png")) {
+            let b = assets.read(&format!("{path}.png")).await?;
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(&png, &b)?;
+            return Ok(json!({ "png": b64(&b) }));
+        }
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(format!("{rx}x{rz}.none")), b"")?;
+        Ok(json!({ "missing": true }))
+    }
+
+    /// The deck decoded a tile's texture: keep it as NIX Deck does, a PNG under minimap\.
+    pub fn save_map_tile(&self, rx: u8, rz: u8, png: &str) -> Result<()> {
+        use base64::Engine;
+        let b = base64::engine::general_purpose::STANDARD.decode(png.trim_start_matches("data:image/png;base64,"))?;
+        if !b.starts_with(b"\x89PNG") {
+            bail!("not a PNG");
+        }
+        let dir = minimap_dir()?;
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(format!("{rx}x{rz}.png"));
+        let tmp = file.with_extension("png.tmp");
+        std::fs::write(&tmp, b)?;
+        std::fs::rename(&tmp, &file)?;
+        Ok(())
+    }
+
+    /// The Chat tab: a character's last `limit` lines (every channel), and who last whispered.
+    /// Reading them clears its unread count.
+    pub fn chat(&self, id: &str, limit: usize) -> Value {
+        let running = self.running.lock().unwrap();
+        let Some(r) = running.get(id) else { return json!({ "lines": [], "lastWhisperer": "" }) };
+        let mut l = r.live.lock().unwrap();
+        l.chat.unread = 0;
+        l.chat.unread_gm = 0;
+        let skip = l.chat.lines.len().saturating_sub(limit);
+        let lines: Vec<Value> = l
+            .chat
+            .lines
+            .iter()
+            .skip(skip)
+            .map(|(seq, c)| json!({ "seq": seq, "at": c.at_ms, "channel": c.channel, "channelName": client::chat_channel(c.channel), "name": c.name, "text": c.text, "outgoing": c.outgoing }))
+            .collect();
+        json!({ "lines": lines, "lastWhisperer": l.chat.last_whisperer, "queued": l.chat.outbox.len(), "inWorld": l.phase == "world" })
+    }
+
+    /// Send a PM (with its target), a party, guild or union message, as the game's chat box does.
+    pub fn send_chat(&self, id: &str, channel: u8, target: &str, text: &str) -> Result<()> {
+        let (target, text) = (target.trim(), text.trim());
+        if ![2, 4, 5, 11].contains(&channel) {
+            bail!("That channel cannot be written from the deck");
+        }
+        if text.is_empty() || text.encode_utf16().count() > crate::world::CHAT_TEXT_LIMIT || text.contains('\0') {
+            bail!("Write 1 to {} characters", crate::world::CHAT_TEXT_LIMIT);
+        }
+        if channel == 2 && (target.is_empty() || target.len() >= 128 || target.contains('\0')) {
+            bail!("Who is the PM for?");
+        }
+        let running = self.running.lock().unwrap();
+        let r = running.get(id).filter(|r| !r.task.is_finished()).ok_or_else(|| anyhow!("That character is not running"))?;
+        let mut l = r.live.lock().unwrap();
+        if l.phase != "world" {
+            bail!("That character is not in the world");
+        }
+        if l.chat.outbox.len() >= 5 {
+            bail!("Wait for the messages already on their way");
+        }
+        l.chat.outbox.push_back((channel, target.to_string(), text.to_string()));
+        Ok(())
+    }
+
+    pub fn stop_all(&self) {
+        let ids: Vec<String> = self.running.lock().unwrap().keys().cloned().collect();
+        for id in ids {
+            self.stop(&id);
+        }
+    }
+
+    /// Seconds since an account's last bot event. An event seen for the first time is dated when
+    /// it is seen, but the first one after this process starts watching is dated from the bot's own
+    /// stamp (seconds since it started, which is about when the character entered the world).
+    fn event_age(&self, id: &str, last: &str, in_world_at: Option<Instant>) -> u64 {
+        let now = Instant::now();
+        let mut seen = self.last_events.lock().unwrap();
+        let at = match seen.get(id) {
+            Some((e, at)) if e == last => *at,
+            known => {
+                let stamped = (|| Some(in_world_at? + Duration::from_secs(event_stamp(last)?)))();
+                let at = if known.is_none() { stamped.filter(|t| *t <= now).unwrap_or(now) } else { now };
+                seen.insert(id.to_string(), (last.to_string(), at));
+                at
+            }
+        };
+        now.duration_since(at).as_secs()
+    }
+
+    /// Everything the GUI shows: every saved account, and for running ones their live state.
+    pub fn snapshot(&self) -> Value {
+        let (ws, private) = sys::memory();
+        let running = self.running.lock().unwrap();
+        let accounts = saved_accounts().unwrap_or_default();
+        let (remote_host, remote_ids) = remote();
+        let rows: Vec<Value> = accounts
+            .iter()
+            .map(|a| {
+                let mut row = json!({
+                    "id": a.id, "label": a.label, "group": a.group, "character": a.character, "server": a.server, "hasLogin": a.has_login,
+                    "running": false, "phase": "", "mute": a.mute,
+                });
+                if remote_ids.contains(&a.id) {
+                    row["remote"] = json!(remote_host);
+                }
+                if let Some(r) = running.get(&a.id) {
+                    let l = r.live.lock().unwrap();
+                    let alive = !r.task.is_finished();
+                    row["running"] = json!(alive);
+                    row["phase"] = json!(if alive { l.phase.clone() } else if l.phase.is_empty() { "ended".into() } else { l.phase.clone() });
+                    row["error"] = json!(l.error);
+                    row["pingMs"] = json!(l.ping_ms.map(|p| p as u64));
+                    row["uptimeS"] = json!(r.started.elapsed().as_secs());
+                    row["deaths"] = json!(l.deaths);
+                    row["stats"] = l.stats_carried.plus(l.stats_session).minus(l.stats_offset).json();
+                    row["reconnects"] = json!(l.reconnects);
+                    row["chatUnread"] = json!(l.chat.unread);
+                    row["chatUnreadGm"] = json!(l.chat.unread_gm);
+                    if let Some(w) = &l.world {
+                        row["me"] = w["me"].clone();
+                        row["entities"] = w["entities"].clone();
+                        row["bagItems"] = w["bagItems"].clone();
+                        row["decodeErrors"] = w["decodeErrors"].clone();
+                        row["party"] = w["party"].clone();
+                        row["monsters"] = w["monsterSpots"].clone();
+                        if let Some(b) = w.get("bot") {
+                            row["bot"] = json!({
+                                "status": b["status"], "center": b["center"], "radius": b["radius"],
+                                "events": b["events"].as_array().map(|e| e.iter().rev().take(60).rev().cloned().collect::<Vec<_>>()).unwrap_or_default(),
+                            });
+                            if let Some(last) = b["events"].as_array().and_then(|e| e.last()).and_then(Value::as_str) {
+                                let age = self.event_age(&a.id, last, l.in_world_at);
+                                row["bot"]["lastEventAgeS"] = json!(age);
+                            }
+                        }
+                    }
+                }
+                row
+            })
+            .collect();
+        let in_world = rows.iter().filter(|r| r["phase"] == "world" && r["running"] == true).count();
+        json!({ "memory": { "workingSetMB": ws, "privateMB": private }, "inWorld": in_world, "accounts": rows, "dataError": self.data_error, "protocolNote": crate::client::protocol_note() })
+    }
+}
+
+/// A bot event's own stamp: "87886s walked to the spot" → 87886 (seconds since the bot started).
+pub fn event_stamp(event: &str) -> Option<u64> {
+    event.split_once("s ")?.0.parse().ok()
+}
+
+/// A bot event without its stamp.
+pub fn event_text(event: &str) -> &str {
+    match event.split_once("s ") {
+        Some((t, rest)) if t.parse::<u64>().is_ok() => rest,
+        _ => event,
+    }
+}
+
+/// An age the way a person reads it at a glance: "12s", "4m", "3h", "2d".
+pub fn age_text(secs: u64) -> String {
+    match secs {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m", s / 60),
+        s if s < 86_400 => format!("{}h", s / 3600),
+        s => format!("{}d", s / 86_400),
+    }
+}

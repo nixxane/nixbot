@@ -1,0 +1,1352 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NIX Deck</title>
+<style>
+  :root {
+    --bg: #111214; --panel: #1a1b1e; --raised: #2b2d31; --hover: #35373c;
+    --border: #2e3035; --text: #dbdee1; --muted: #949ba4; --accent: #5865f2; --accent-hover: #4752c4;
+    --select: #35373c; --good: #23a55a; --bad: #f23f43; --warn: #f0b232; --town: #00a8fc; --play: #c27cf5;
+    --stripe: #1e1f22; --hp: #f23f43; --mp: #5865f2;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 13px/1.4 "gg sans", "Noto Sans", "Segoe UI", system-ui, sans-serif; display: grid; grid-template-rows: auto 1fr; overflow: hidden; }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); }
+  header h1 { font-size: 16px; margin: 0; font-weight: 700; }
+  header h1 span { color: var(--accent); }
+  .stat { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .stat b { color: var(--text); font-weight: 600; }
+  .spacer { flex: 1; }
+  button { background: var(--raised); color: var(--text); border: none; border-radius: 4px; padding: 6px 12px; font: inherit; font-weight: 500; cursor: pointer; }
+  button:hover { background: var(--hover); }
+  button.primary { background: var(--accent); color: #fff; }
+  button.primary:hover { background: var(--accent-hover); }
+  button.play { color: var(--play); }
+  button.danger { color: var(--bad); }
+  button:disabled { opacity: .4; cursor: default; }
+  main { display: grid; grid-template-columns: minmax(330px, 400px) 1fr; min-height: 0; }
+  aside { background: var(--panel); border-right: 1px solid var(--border); overflow: auto; padding: 8px 0; }
+  .group { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; padding: 10px 14px 4px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .group .gbtn { display: flex; gap: 4px; }
+  .group button { padding: 1px 7px; font-size: 11px; text-transform: none; letter-spacing: 0; }
+  .log h2 { display: flex; align-items: center; justify-content: space-between; }
+  .log h2 button { padding: 2px 9px; font-size: 11px; font-weight: 400; }
+  .acct { display: flex; align-items: center; gap: 10px; padding: 7px 12px; cursor: pointer; border-left: 3px solid transparent; }
+  .acct:hover { background: var(--hover); }
+  .acct.sel { background: var(--select); border-left-color: var(--accent); }
+  .acct .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .acct .name b { font-weight: 600; }
+  .acct .phase { display: block; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .acct .gold { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .acct .name small { color: var(--muted); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border); flex: none; }
+  .dot.world { background: var(--good); } .dot.busy { background: var(--warn); } .dot.fail { background: var(--bad); }
+  .dot.town { background: var(--town); } .dot.play { background: var(--play); }
+  .c-world { color: var(--good); } .c-busy { color: var(--warn); } .c-fail { color: var(--bad); } .c-town { color: var(--town); } .c-play { color: var(--play); } .c- { color: var(--muted); }
+  .acct button { padding: 2px 8px; font-size: 12px; }
+  section { display: grid; grid-template-rows: auto 1fr; min-height: 0; }
+  .detail { padding: 14px 18px 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 14px; border-bottom: 1px solid var(--border); }
+  .detail .who b { font-size: 20px; }
+  .detail .who .muted { margin-left: 8px; }
+  .detail .status { margin-top: 3px; }
+  .detail .bars { display: flex; flex-direction: column; gap: 5px; margin-left: auto; }
+  .detail .bars .b { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
+  .detail .acts { display: flex; gap: 8px; }
+  .detail.none { color: var(--muted); }
+  .grid { overflow: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th { position: sticky; top: 0; background: var(--panel); color: var(--muted); font-weight: 500; text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  td { padding: 7px 10px; border-bottom: 1px solid var(--stripe); white-space: nowrap; }
+  tr.sel td { background: var(--select); }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover td { background: var(--hover); }
+  td.num { text-align: right; }
+  .bar { position: relative; width: 110px; height: 16px; background: var(--stripe); border-radius: 4px; overflow: hidden; }
+  .bar i { position: absolute; inset: 0 auto 0 0; }
+  .bar span { position: relative; font-size: 11px; padding-left: 6px; line-height: 16px; }
+  .state { display: inline-flex; align-items: center; gap: 6px; }
+  .muted { color: var(--muted); }
+  .bot { max-width: 300px; overflow: hidden; text-overflow: ellipsis; }
+  .log { background: var(--bg); display: grid; grid-template-rows: auto 1fr; min-height: 0; }
+  .log h2 { font-size: 12px; font-weight: 600; margin: 0; padding: 8px 14px; color: var(--muted); border-bottom: 1px solid var(--border); }
+  .log h2 b { color: var(--text); }
+  .log pre { margin: 10px 18px 14px; padding: 10px 12px; overflow: auto; font: 12px/1.6 "JetBrains Mono", Consolas, "Cascadia Mono", monospace; color: var(--text); white-space: pre-wrap; background: #0e0f11; border: 1px solid var(--stripe); border-radius: 8px; }
+  .err { color: var(--bad); }
+  .lead { color: var(--warn); }
+  td.party { max-width: 230px; overflow: hidden; text-overflow: ellipsis; }
+  .down { color: var(--bad); }
+  .empty { color: var(--muted); padding: 24px; text-align: center; }
+  /* Log | Settings tabs and the settings form. */
+    .dataerror { position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; background: #5c1f1f; color: #ffd7d7; padding: 8px 16px; font-size: 12px; border-top: 1px solid #8a2f2f; }
+  .dataerror code { background: rgba(0,0,0,0.3); padding: 1px 5px; border-radius: 3px; }
+  .chatview { display: grid; grid-template-rows: auto 1fr auto; min-height: 0; }
+  .chatview[hidden] { display: none; }
+  .chatview .tools { padding: 6px 14px; }
+  .chatlines { overflow: auto; padding: 4px 14px; font: 12px/1.55 "Segoe UI", sans-serif; }
+  .chatlines div { white-space: pre-wrap; cursor: default; }
+  .chatlines div:hover { background: rgba(255,255,255,0.04); }
+  .chatlines .t { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .chatlines .c { display: inline-block; min-width: 52px; color: var(--muted); }
+  .chatlines .ch2 .c, .chatlines .ch2 .n { color: #c792ea; } .chatlines .ch3 { color: #ff6b6b; font-weight: 600; }
+  .chatlines .ch4 .c, .chatlines .ch4 .n { color: #4fc3f7; } .chatlines .ch5 .c, .chatlines .ch5 .n { color: #81c784; }
+  .chatlines .ch0 { color: var(--warn); } .chatlines .out .n { color: var(--muted); }
+  .chatsend { display: flex; gap: 6px; padding: 6px 14px 10px; border-top: 1px solid var(--border); }
+  .chatsend input[type=text] { flex: 1; }
+  .badge { display: inline-block; min-width: 16px; padding: 0 5px; border-radius: 8px; background: var(--accent); color: #fff; font-size: 10px; text-align: center; margin-left: 4px; }
+  .badge.gm { background: var(--bad); }
+  .mapview { position: relative; overflow: hidden; min-height: 0; background: #0e0f11; }
+  .mapview canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; }
+  .mapview canvas.drag { cursor: grabbing; }
+  .mapview .maptools { position: absolute; top: 8px; right: 10px; display: flex; gap: 4px; }
+  .mapview .maptools button { padding: 2px 9px; font-size: 12px; }
+  .mapview .mappick { position: absolute; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-size: 12px; display: flex; flex-direction: column; gap: 6px; max-width: 280px; box-shadow: 0 4px 14px rgb(0 0 0 / .5); }
+  .mapview .mappick .row3 { justify-content: flex-end; }
+  .mapview .mappick[hidden] { display: none; }
+  .tabs { display: flex; gap: 4px; align-items: center; }
+  .tabs button { padding: 6px 12px; font-size: 13px; font-weight: 500; background: none; color: var(--muted); border-radius: 4px; }
+  .tabs button:hover { background: var(--hover); color: var(--text); }
+  .tabs button.on { background: var(--select); color: #fff; }
+  .settings { overflow: auto; padding: 10px 14px 18px; }
+  .settings .status { font-size: 12px; min-height: 18px; margin-bottom: 6px; }
+  .settings .status.ok { color: var(--good); } .settings .status.bad { color: var(--bad); }
+  .sgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
+  fieldset { border: 1px solid var(--border); border-radius: 8px; margin: 0; padding: 8px 12px 10px; min-width: 0; }
+  legend { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; padding: 0 4px; }
+  .f { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 3px 0; font-size: 12.5px; }
+  .f label { flex: 1; min-width: 0; }
+  .f input[type=number] { width: 84px; }
+  .f input[type=text] { width: 150px; }
+  .f input, .f select { background: #1e1f22; color: var(--text); border: none; border-radius: 4px; padding: 5px 8px; font: inherit; }
+  .f input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--accent); }
+  .f .hint { color: var(--muted); font-size: 11px; }
+  .row3 { display: flex; gap: 6px; align-items: center; }
+  .row3 button { padding: 1px 7px; font-size: 12px; }
+  /* Accounts and dialogs. */
+  .acct button.edit { padding: 2px 6px; background: none; color: var(--muted); }
+  .acct button.edit:hover { color: var(--text); }
+  .addacct { padding: 10px 14px; }
+  .addacct button { width: 100%; }
+  .ctxmenu { position: fixed; z-index: 20; background: #111214; border-radius: 6px; padding: 6px; display: flex; flex-direction: column; min-width: 220px; box-shadow: 0 8px 24px rgb(0 0 0 / .5); }
+  .ctxmenu[hidden] { display: none; }
+  .ctxmenu button { background: none; text-align: left; padding: 7px 10px; }
+  .ctxmenu button:hover:not(:disabled) { background: var(--accent); color: #fff; }
+  .modal { position: fixed; inset: 0; background: rgb(0 0 0 / .55); display: grid; place-items: center; z-index: 10; }
+  .modal[hidden] { display: none; }
+  .box { background: #313338; border: none; border-radius: 8px; padding: 18px 20px; width: min(460px, 92vw); max-height: 86vh; overflow: auto; }
+  .box h3 { margin: 0 0 10px; font-size: 15px; }
+  .box .f input[type=text], .box .f input[type=password] { width: 230px; }
+  .box .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+  .box .actions .left { margin-right: auto; }
+  .box .msg { min-height: 18px; font-size: 12px; color: var(--bad); margin-top: 6px; }
+  .box .list { max-height: 300px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; margin: 6px 0; }
+  .tools { display: flex; gap: 8px; margin-bottom: 8px; }
+  table.stats td, table.stats th { padding: 5px 10px; }
+  th.num { text-align: right; }
+  table.stats tr.total td { font-weight: 700; border-top: 1px solid var(--border); }
+  fieldset.wide { grid-column: span 2; }
+  .f select { max-width: 260px; }
+  @media (max-width: 700px) { main { grid-template-columns: 1fr; } aside { display: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1><span>NIX</span> Deck</h1>
+  <div class="stat"><b id="inworld">0</b> in world · gold <b id="goldsum">–</b> · memory <b id="mem">–</b></div>
+  <div class="stat" id="updline" hidden></div>
+  <div class="spacer"></div>
+  <button class="primary" data-addacct>+ Add account</button>
+  <button id="createbtn" title="Fill the free character slots of your game logins with new characters">Create characters</button>
+  <button id="alertsbtn" title="Discord alerts: webhook and which alerts to send">Alerts</button>
+  <button id="watchdogbtn" title="Flag a character that hunts but earns nothing">Watchdog</button>
+  <button id="goldbtn" title="One character keeps the gold; the others hand theirs over by exchange on their town trips">Gold storage</button>
+  <button id="updatesbtn" title="Updates: this version, and whether new ones install by themselves">Updates</button>
+  <button class="danger" id="stopall">Stop all</button>
+</header>
+<div id="dataerror" class="dataerror" hidden></div>
+<main>
+  <aside id="accounts"></aside>
+  <section>
+    <div id="detail" class="detail none"></div>
+    <div class="log"><h2 id="logtitle">Select a character to see its log</h2><pre id="log"></pre><div id="settings" class="settings" hidden></div><div id="statsview" class="settings" hidden></div><div id="invview" class="settings" hidden></div><div id="chatview" class="chatview" hidden><div class="tools"><select id="chatshow"><option value="important">Important</option><option value="all">Everything</option></select><span class="hint" id="chatinfo" style="font-size:11px;color:var(--muted);align-self:center"></span></div><div class="chatlines" id="chatlines"></div><form class="chatsend" id="chatform" autocomplete="off"><select id="chatch"><option value="2">PM</option><option value="4">Party</option><option value="5">Guild</option><option value="11">Union</option></select><input type="text" id="chatto" placeholder="to (name)" maxlength="64" style="width:130px"><input type="text" id="chattext" placeholder="message (max 100)" maxlength="100"><button class="primary" id="chatsendbtn">Send</button></form></div><div id="mapview" class="mapview" hidden><canvas id="mapcanvas" aria-label="Map of every character"></canvas><div class="maptools"><button data-map="fit" title="Every character in view">Fit all</button><button data-map="sel" title="The selected character and its spot">Selected</button><button data-map="in" aria-label="Zoom in">+</button><button data-map="out" aria-label="Zoom out">−</button></div><div id="mappick" class="mappick" hidden></div></div><div id="stockview" class="settings" hidden><div class="tools"><input type="search" id="stocksearch" placeholder="Search items, e.g. Girin, +7, Sun" style="width:280px"><select id="stockwhere"><option value="">Everywhere</option><option value="Storage">Storage</option><option value="Bag">Bag</option><option value="Pet">Pet</option><option value="Worn">Worn</option></select><span class="hint" id="stockinfo" style="font-size:11px;color:var(--muted);align-self:center"></span></div><div id="stocktable"></div></div></div>
+  </section>
+</main>
+<div id="modal" class="modal" hidden><div class="box" id="modalbox"></div></div>
+<script>
+const tauri = window.__TAURI__;
+const invoke = tauri ? tauri.core.invoke : previewInvoke;
+// Browser preview only: sample settings, edits applied in memory.
+let previewView = null;
+const PREVIEW_SKILLS = [
+  { id: 19696, group: 776, level: 4, name: "Spear Spin D 4", attack: true, buff: false },
+  { id: 19781, group: 786, level: 3, name: "Heavenly Spear D 3", attack: true, buff: false },
+  { id: 8769, group: 527, level: 9, name: "Spear Thrust C 9", attack: true, buff: false },
+  { id: 10376, group: 672, level: 5, name: "Spear Spin C", attack: false, buff: true },
+  { id: 10400, group: 680, level: 3, name: "Fire Shield C 3", attack: false, buff: true },
+  { id: 3409, group: 335, level: 7, name: "Ghost Spear Emperor 7", attack: false, buff: true },
+  { id: 10200, group: 690, level: 8, name: "Healing Touch 8", attack: false, buff: false, friend: true },
+  { id: 10235, group: 692, level: 8, name: "Group Recovery 8", attack: false, buff: false, area: true }];
+const previewName = id => PREVIEW_SKILLS.find(s => s.id === id)?.name || "";
+const previewChat = [
+  { seq: 1, at: Date.now() - 900000, channel: 1, channelName: "General", name: "Seller99", text: "WTS +7 blade, PM me", outgoing: false },
+  { seq: 2, at: Date.now() - 600000, channel: 4, channelName: "Party", name: "Hanlo", text: "res me pls", outgoing: false },
+  { seq: 3, at: Date.now() - 300000, channel: 2, channelName: "PM", name: "Bob", text: "hi, are you a bot?", outgoing: false },
+  { seq: 4, at: Date.now() - 120000, channel: 3, channelName: "GM", name: "[GM]Sam", text: "Hello, please answer.", outgoing: false },
+  { seq: 5, at: Date.now() - 60000, channel: 0, channelName: "Game", name: "", text: "Cannot find Nobody.", outgoing: false }];
+const previewAlerts = { webhook: "", off: [6], watchdogOn: true, watchdogMinutes: 10, watchdogAction: 0, kinds: [
+  { kind: 8, text: "A GM says something near a character" }, { kind: 7, text: "A character gets a PM (one alert per sender every 5 min)" }, { kind: 0, text: "A character died" }, { kind: 1, text: "Out of the game for 3+ minutes (and back again)" }, { kind: 2, text: "Inventory full, hunting stopped" },
+  { kind: 5, text: "Hunting stopped without the deck asking (the reason with it)" }, { kind: 6, text: "SoX item found" },
+  { kind: 4, text: "Automatic login gave up (refused, wrong character…)" }, { kind: 9, text: "Hunting but earning nothing (watchdog)" }] };
+const previewGold = { storage: "", trigger: 1000000000, keep: 100000000, allow: "" };
+async function previewInvoke(cmd, args) {
+  if (cmd === "skills") return args.id === "1" ? PREVIEW_SKILLS : [];
+  if (cmd === "inventory") return args.id === "1" ? { equipment: 13, slots: 109, gold: "37434442", items: [
+      { slot: 1, name: "Blue Girin Horn Lamellar", quantity: 1, plus: 7, quality: "sun" }, { slot: 6, name: "Heavenly Spear", quantity: 1, plus: 5, quality: "moon" },
+      { slot: 13, name: "HP Recovery Potion (X-Large)", quantity: 212, plus: 0, quality: "" }, { slot: 14, name: "Reverse Return Scroll", quantity: 41, plus: 0, quality: "" }],
+    pet: { name: "Pickup pet", slots: 56, items: [{ slot: 0, name: "Lynx Gale Glove", quantity: 1, plus: 0, quality: "" }] } } : null;
+  if (cmd === "stock") return { characters: [{ character: "Mireva" }, { character: "Tobin" }], rows: [
+      { character: "Mireva", where: "Storage", slot: 3, name: "Blue Girin Horn Lamellar", quantity: 1, plus: 7, quality: "sun", at: Date.now() - 3600000 },
+      { character: "Tobin", where: "Pet", slot: 0, name: "Lynx Gale Glove", quantity: 1, plus: 0, quality: "", at: Date.now() - 60000 },
+      { character: "Tobin", where: "Bag", slot: 20, name: "HP Recovery Potion (X-Large)", quantity: 180, plus: 0, quality: "", at: Date.now() - 60000 }] };
+  if (cmd === "save_account") {
+    const i = args.input;
+    if (!i.label.trim()) throw "Give the account a name (up to 64 characters)";
+    if (!i.login !== !i.password) throw "Enter both the login and the password, or neither to keep the saved ones";
+    if (!i.id && !i.login) throw "A new account needs its login and password";
+    if (i.id) Object.assign(snap.accounts.find(a => a.id === i.id), { label: i.label, group: i.group, server: i.server, character: i.character, mute: i.mute });
+    else snap.accounts.push({ id: String(Date.now()), label: i.label, group: i.group, server: i.server, character: i.character, hasLogin: true, running: false, phase: "" });
+    return i.id || snap.accounts.at(-1).id;
+  }
+  if (cmd === "map_tile") {
+    // A 256 px DXT1 tile of two colours, so the decoder runs in the preview too.
+    const w = 256, b = new Uint8Array(20 + (w / 4) * (w / 4) * 8), v = new DataView(b.buffer);
+    v.setUint32(0, 0x3158544e, true); v.setUint32(4, w, true); v.setUint32(8, w, true); v.setUint32(12, 0x31545844, true); v.setUint32(16, 1, true);
+    for (let i = 0; i < (w / 4) * (w / 4); i++) { const o = 20 + i * 8; v.setUint16(o, ((args.rx + args.rz) % 2 ? 0x3a66 : 0x2a45), true); v.setUint16(o + 2, 0x1823, true); v.setUint32(o + 4, (i % 7) ? 0 : 0x55555555, true); }
+    let s = ""; for (const x of b) s += String.fromCharCode(x);
+    return { texture: btoa(s) };
+  }
+  if (cmd === "save_map_tile") return;
+  if (cmd === "chat") {
+    const a = snap.accounts.find(x => x.id === args.id); if (a) { a.chatUnread = 0; a.chatUnreadGm = 0; }
+    return { lastWhisperer: "Bob", queued: 0, inWorld: true, lines: previewChat };
+  }
+  if (cmd === "send_chat") {
+    if (!args.text.trim()) throw "Write 1 to 100 characters";
+    previewChat.push({ seq: previewChat.length + 1, at: Date.now(), channel: args.channel, channelName: { 2: "PM", 4: "Party", 5: "Guild", 11: "Union" }[args.channel], name: args.channel === 2 ? args.target : "Mireva", text: args.text, outgoing: true });
+    return;
+  }
+  if (cmd === "game_login") { const all = await previewInvoke("game_logins"); return all.filter(l => l.id === args.id || l.labels.includes(snap.accounts.find(a => a.id === args.id)?.label)); }
+  if (cmd === "game_logins") {
+    await new Promise(r => setTimeout(r, 400));
+    return [
+      { id: "1", labels: ["Mireva"], group: "Main", characters: [{ name: "Mireva", inDeck: true }], free: 3, error: null },
+      { id: "2", labels: ["Tobin", "Arlen"], group: "", characters: [{ name: "Tobin", inDeck: true }, { name: "Arlen", inDeck: true }, { name: "Oldalt", inDeck: false }], free: 1, error: null },
+      { id: "3", labels: ["Saren"], group: "", characters: [], free: 0, error: "login refused: 401 wrong password" }];
+  }
+  if (cmd === "create_characters") {
+    await new Promise(r => setTimeout(r, 500));
+    const names = ["Dravel", "Kethra", "Vyran"].slice(0, args.count);
+    names.forEach(n => snap.accounts.push({ id: n, label: n, group: args.group, character: n, hasLogin: true, running: false, phase: "" }));
+    return { created: names, failed: args.count > 3 ? ["no free name after 8 tries"] : [] };
+  }
+  if (cmd === "gold_settings") return { ...structuredClone(previewGold), characters: snap.accounts.map(a => a.character || a.label) };
+  if (cmd === "save_gold_settings") {
+    const s = args.settings;
+    if (!(Number(s.trigger) > Number(s.keep))) throw "The trigger must be above the amount kept.";
+    Object.assign(previewGold, s); return { ...structuredClone(previewGold), characters: snap.accounts.map(a => a.character || a.label) };
+  }
+  if (cmd === "deposit_now") { if (!previewGold.storage) throw "Set the storage character first (Gold storage)."; return args.ids.map(id => snap.accounts.find(a => a.id === id)).filter(a => a?.running).map(a => a.me?.name || a.character); }
+  if (cmd === "alert_settings") return structuredClone(previewAlerts);
+  if (cmd === "update_info") return { version: "0.1.0", releaseBuild: true, line: "0.1.0 · up to date", check: true, auto: true };
+  if (cmd === "save_update_settings") return;
+  if (cmd === "install_update_now") return "Up to date (latest release 0.1.0)";
+  if (cmd === "save_alert_settings") { Object.assign(previewAlerts, args.settings); return structuredClone(previewAlerts); }
+  if (cmd === "test_alert") { if (!/^https:\/\/(\w+\.)?discord(app)?\.com\/api\/webhooks\//.test(args.webhook)) throw "That is not a Discord webhook URL."; return; }
+  if (cmd === "remove_account") { snap.accounts = snap.accounts.filter(a => a.id !== args.id); return; }
+  if (cmd === "profile_copy") return args.to.length;
+  if (cmd === "profile_import") { if (!args.text.includes("sro-bot-lean")) throw "This is not a bot-lean backup (Export full backup)"; return structuredClone(previewView); }
+  if (cmd === "profile_view") {
+    previewView ??= { character: "Mireva", editedAt: null,
+      hunt: { center: { regionId: 23664, x: 200, y: 0, z: 901 }, radius: 600, onDeath: "revive", travel: true, classes: { normal: true, champion: true, giant: false, party: true, elite: false, unique: false, titan: false } },
+      potion: { enabled: true, hp: { on: true, pct: 70 }, mp: { on: true, pct: 70 }, vigor: { on: true, hpPct: 30, mpPct: 15 }, cure: { on: true } },
+      town: { enabled: true, storeSox: true, sellBag: true, sellStar: false, petFull: true, petFree: 1, broken: true, wear: { on: false, pct: 15 }, noXp: { on: false, minutes: 10 }, every: { on: false, minutes: 60 }, keep: "", storeLevels: "",
+        supplies: { hp: { on: true, low: 20, target: 300 }, mp: { on: true, low: 20, target: 300 }, vigor: { on: false, low: 20, target: 0 }, cure: { on: false, low: 20, target: 0 } } },
+      party: { joinMain: true, mainName: "Hanlo", autoRecruit: false, autoAcceptMatching: false, title: "", min: 1, max: 90, purpose: 0, acceptNames: "", acceptRes: true, autoRes: true, resRadius: 600, expShare: true, itemShare: true },
+      leveling: { on: false, spots: true, gear: true, accessories: true, sellOld: true, move: true, skills: true, reserve: 5000, home: "" },
+      support: { enabled: false, range: 30, heal: { id: 0, group: 0, pct: 60, self: false, name: "" }, group: { id: 0, group: 0, pct: 60, count: 2, name: "" },
+        mpHeal: { id: 0, group: 0, pct: 60, self: false, name: "" }, mpGroup: { id: 0, group: 0, pct: 60, count: 2, name: "" } },
+      mall: { on: true, budgetSilk: 1245, pet: { on: false }, reverse: { on: true, low: 10, target: 50 }, hp: { on: false, low: 10, target: 1000 }, mp: { on: false, low: 10, target: 1000 }, damageInc: { on: false, low: 5, target: 20 }, damageAbs: { on: false, low: 5, target: 20 } },
+      buffs: [{ group: 672, id: 10376, enabled: true, name: "Spear Spin C", entry: { id: 10376, group: 672, enabled: true, mode: "hunt", refreshS: 3, gearSet: 0 } }],
+      rotations: { normal: [{ id: 19696, group: 776, name: "Spear Spin D 4" }, { id: 19781, group: 786, name: "Heavenly Spear D 3" }], champion: [], giant: [], party: [{ id: 19696, group: 776, name: "Spear Spin D 4" }], elite: [], unique: [] } };
+    return structuredClone(previewView);
+  }
+  if (cmd === "profile_edit") {
+    for (const [path, value] of args.edits) {
+      if (path === "potion.hp.pct" && value > 95) throw "Setting refused: potion.hp.pct";
+      if (path === "macro.buffs") { previewView.buffs = value.map(e => ({ group: e.group, id: e.id, enabled: e.enabled, name: previewName(e.id), entry: e })); continue; }
+      const rc = path.match(/^macro\.rotations\.(\w+)$/);
+      if (rc) { previewView.rotations[rc[1]] = value.map(e => ({ ...e, name: previewName(e.id) })); continue; }
+      const m = path.match(/^macro\.buffs\.(\d+)\.enabled$/);
+      if (m) { previewView.buffs.find(b => b.group === Number(m[1])).enabled = value; continue; }
+      const sp = path.match(/^party\.support\.(\w+)\.id$/);
+      if (sp) previewView.support[sp[1]].name = previewName(value);
+      const key = path.replace(/^party\.support\./, "support.").replace(/^potion\.restock\.town\./, "town.").replace(/^potion\.restock\.(hp|mp|vigor|cure)\./, "town.supplies.$1.");
+      const keys = key.split("."), last = keys.pop();
+      keys.reduce((n, k) => n[k] ??= {}, previewView)[last] = value;
+    }
+    previewView.editedAt = new Date().toISOString();
+    return structuredClone(previewView);
+  }
+}
+let snap = { accounts: [], memory: {}, inWorld: 0 }, selected = null;
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const fmt = n => n == null ? "–" : Number(n).toLocaleString("en-US");
+const short = n => { const v = Number(n), a = Math.abs(v); return a >= 1e9 ? (v / 1e9).toFixed(2) + "B" : a >= 1e6 ? (v / 1e6).toFixed(1) + "M" : a >= 1e4 ? Math.round(v / 1e3) + "k" : String(Math.round(v)); };
+
+// Accounts switching between headless and a game window (the switch takes a few seconds).
+const webBusy = new Set();
+function stateOf(a) {
+  if (webBusy.has(a.id)) return ["busy", "switching"];
+  if ((snap.web || []).includes(a.id)) return ["play", "playing in a game window"];
+  if (!a.running && a.remote) return ["", "on " + a.remote];
+  if (!a.running) return a.phase === "stopped" ? ["", "stopped"] : a.error ? ["fail", "failed"] : a.phase === "ended" ? ["", "ended"] : ["", "–"];
+  if (a.phase === "world") {
+    const mode = (a.bot?.status || "in world").split(" · ")[0];
+    return [mode.startsWith("parked") ? "busy" : /^(town|recalling|reverse)/.test(mode) ? "town" : "world", mode.replace(/\s*\(.*$/, "")];
+  }
+  if (a.phase === "failed") return ["fail", "failed"];
+  return ["busy", a.phase || "starting"];
+}
+function bar(text, color) {
+  const [cur, max] = String(text || "0/0").split("/").map(Number);
+  const pct = max ? Math.max(0, Math.min(100, cur / max * 100)) : 0;
+  return `<div class="bar"><i style="width:${pct}%;background:${color}"></i><span>${max ? Math.round(pct) + "%" : "–"}</span></div>`;
+}
+// The Party column: leader and size (★ when this character leads, red when members are down);
+// out of a party, where joining or leading stands. The tooltip lists the members.
+function partyCell(p) {
+  if (!p) return `<td class="party muted">–</td>`;
+  if (!p.inParty) return `<td class="party muted" title="${esc(p.status)}">${esc(p.status || "–")}</td>`;
+  const tip = (p.members || []).map(m => `${m.leader ? "★ " : ""}${m.name} · lv ${m.level || "?"} · ${m.hp ? "HP " + m.hp * 10 + "%" : "down"}`)
+    .concat(p.raising && !/^Watching|^no learned/.test(p.raising) ? [p.raising] : []).join("\n");
+  const down = p.down ? ` <span class="down">· ${p.down} down</span>` : "";
+  return `<td class="party" title="${esc(tip)}">${p.lead ? '<span class="lead">★</span> ' : ""}${esc(p.leader || "?")} <span class="muted">${p.size}/${p.cap}</span>${down}</td>`;
+}
+const uptime = s => s == null ? "–" : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}m`;
+const count = (status, re) => (String(status || "").match(re) || [])[1] ?? "";
+
+function render() {
+  $("inworld").textContent = snap.inWorld ?? 0;
+  // Nothing can be saved: say so at once, rather than as each save fails.
+  $("dataerror").hidden = !snap.dataError;
+  if (snap.dataError) $("dataerror").innerHTML = `<b>NIX Deck cannot save its files</b> (accounts, settings, alerts, stock, map tiles): ${esc(snap.dataError)}.`;
+  $("mem").textContent = snap.memory?.privateMB != null ? `${snap.memory.privateMB} MB` : "–";
+  const goldSum = snap.accounts.reduce((t, a) => t + (Number(a.me?.gold) || 0), 0);
+  $("goldsum").textContent = goldSum ? short(goldSum) : "–";
+  // A newer server protocol says so first (some actions wait); else an update that is out.
+  const upd = snap.update || "";
+  const note = snap.protocolNote || (/ is out|installing|restarting/.test(upd) ? upd : "");
+  $("updline").hidden = !note;
+  $("updline").textContent = note;
+  $("updline").style.color = "var(--warn)";
+  // Accounts, by group.
+  const groups = {};
+  for (const a of snap.accounts) (groups[a.group || "Accounts"] ??= []).push(a);
+  $("accounts").innerHTML = Object.entries(groups).map(([g, list]) => {
+    // A group's own Start all / Stop all (one party at a time).
+    const startable = list.filter(a => a.hasLogin && !a.remote && !a.running && !(snap.web || []).includes(a.id)).map(a => a.id), running = list.filter(a => a.running).map(a => a.id);
+    const gbtn = (running.length ? `<button data-deposit="${esc(running.join(","))}" title="Every running character of ${esc(g)}: the next town trip now, and its gold above the keep amount to the storage character">Deposit</button>` : "") +
+      (running.length ? `<button data-gstop="${esc(running.join(","))}" title="Stop every running character of ${esc(g)}">Stop all</button>` : "") +
+      (startable.length ? `<button class="primary" data-gstart="${esc(startable.join(","))}" title="Start every character of ${esc(g)}">Start all</button>` : "");
+    return `<div class="group"><span>${esc(g)}</span><span class="gbtn">${gbtn}</span></div>` + list.map(a => {
+    const [cls, text] = stateOf(a);
+    // In a game window: one button back to the bot. Otherwise Play opens the game window (the
+    // bot's session leaves the world first) beside Start / Stop.
+    const inWeb = (snap.web || []).includes(a.id);
+    const onVps = a.remote && !a.running;
+    const web = !a.hasLogin || onVps ? "" : webBusy.has(a.id) ? `<button disabled>Switching…</button>` : inWeb
+      ? `<button class="primary" data-webclose="${esc(a.id)}" title="Close the game window and give the character back to the bot (settings and stats kept)">Back to bot</button>`
+      : `<button class="play" data-webopen="${esc(a.id)}" title="Take the character out of the bot and play it in a game window, logged in with the saved login">Play</button>`;
+    const btn = inWeb ? "" : !a.hasLogin ? `<button disabled title="No saved login">Start</button>` : onVps
+      ? `<button disabled title="This character runs on ${esc(a.remote)}: starting it here would log it out there. Stop it there, then run nix-export --unmark">On VPS</button>` : a.running
+      ? `<button data-stop="${esc(a.id)}">Stop</button>` : `<button class="primary" data-start="${esc(a.id)}">Start</button>`;
+    const name = a.me?.name || a.character || a.label;
+    const gph = a.stats?.ms >= 60000 ? short(a.stats.gold * 3600000 / a.stats.ms) + "/h" : "";
+    return `<div class="acct ${a.id === selected ? "sel" : ""}" data-sel="${esc(a.id)}"><span class="dot ${cls}"></span>
+      <span class="name"><b>${esc(name)}</b> <small>${a.me?.level ? "lv " + a.me.level : esc(a.label !== name ? a.label : "")}</small><span class="phase c-${cls}">${esc(text)}</span></span>
+      ${a.chatUnread ? `<span class="badge ${a.chatUnreadGm ? "gm" : ""}" title="${a.chatUnreadGm ? "A GM spoke · " : ""}${a.chatUnread} unread in Chat">${a.chatUnreadGm ? "GM " : ""}${a.chatUnread}</span>` : ""}
+      <span class="gold">${gph}</span><button class="edit" data-edit="${esc(a.id)}" title="Edit account">✎</button>${btn}${web}</div>`;
+  }).join("");
+  }).join("") + `<div class="addacct"><button data-addacct>+ Add account</button></div>`;
+  // The selected character: name, state, HP and MP, and its buttons.
+  const sel = snap.accounts.find(x => x.id === selected);
+  if (sel) {
+    const [cls, text] = stateOf(sel), me = sel.me || {}, st = sel.bot?.status || "";
+    const inWeb = (snap.web || []).includes(sel.id), onVps = sel.remote && !sel.running;
+    const acts = inWeb ? `<button class="primary" data-webclose="${esc(sel.id)}">Back to bot</button>`
+      : (sel.running ? `<button data-deposit="${esc(sel.id)}" title="The next town trip now, and the gold above the keep amount to the storage character (Gold storage)">Go to town</button>` : "")
+        + (sel.hasLogin && !onVps ? `<button class="primary" data-webopen="${esc(sel.id)}">Play</button>` : "")
+        + (sel.running ? `<button class="danger" data-stop="${esc(sel.id)}">Stop</button>` : sel.hasLogin && !onVps ? `<button data-start="${esc(sel.id)}">Start</button>` : "")
+        + (sel.hasLogin ? `<button data-createfor="${esc(sel.id)}" title="Fill this game login's free character slots with new leveling characters">Create characters…</button>` : "");
+    const detail = [st.split(" · ").slice(1).join(" · "), sel.deaths ? `${sel.deaths} death${sel.deaths === 1 ? "" : "s"}` : "", sel.pingMs != null ? sel.pingMs + " ms" : ""].filter(Boolean).join(" · ");
+    $("detail").className = "detail";
+    $("detail").innerHTML = `<div class="who"><b>${esc(me.name || sel.character || sel.label)}</b><span class="muted">${me.level ? "level " + me.level : ""}${sel.group ? " · " + esc(sel.group) : ""}</span>
+      <div class="status"><span class="c-${cls}">${esc(text)}</span>${detail ? ` <span class="muted">· ${esc(detail)}</span>` : ""}${sel.error ? ` <span class="err">${esc(sel.error)}</span>` : ""}</div></div>
+      ${me.hp ? `<div class="bars"><div class="b">HP ${bar(me.hp, "var(--hp)")}</div><div class="b">MP ${bar(me.mp, "var(--mp)")}</div></div>` : ""}
+      <div class="acts" style="${me.hp ? "" : "margin-left:auto"}">${acts}</div>`;
+  } else {
+    $("detail").className = "detail none";
+    $("detail").innerHTML = snap.accounts.length ? "Pick a character on the left." : "No characters yet: add a game account to start.";
+  }
+  // The selected character's log.
+  const a = snap.accounts.find(x => x.id === selected);
+  if (a) {
+    $("logtitle").innerHTML = `<span class="tabs"><button class="${tab === "log" ? "on" : ""}" data-tab="log">Log</button><button class="${tab === "settings" ? "on" : ""}" data-tab="settings">Bot settings</button><button class="${tab === "stats" ? "on" : ""}" data-tab="stats">Stats</button><button class="${tab === "inventory" ? "on" : ""}" data-tab="inventory">Inventory</button><button class="${tab === "chat" ? "on" : ""}" data-tab="chat">Chat${a.chatUnread ? `<span class="badge ${a.chatUnreadGm ? "gm" : ""}">${a.chatUnread}</span>` : ""}</button><button class="${tab === "storage" ? "on" : ""}" data-tab="storage">Storage</button><button class="${tab === "map" ? "on" : ""}" data-tab="map">Map</button>
+      </span><button data-log="${esc(a.id)}" title="Today's full log: events, every HP change and command">Open log file</button>`;
+    const lines = (a.bot?.events || []).slice().reverse();
+    $("log").innerHTML = (a.error ? `<span class="err">${esc(a.error)}</span>\n` : "") + (lines.length ? esc(lines.join("\n")) : '<span class="muted">Nothing yet.</span>');
+  } else {
+    // No character selected: Stats still works (it covers every character); the others wait.
+    if (tab === "settings" || tab === "inventory" || tab === "chat") tab = "log";
+    $("logtitle").innerHTML = `<span class="tabs"><button class="${tab === "log" ? "on" : ""}" data-tab="log">Log</button><button class="${tab === "stats" ? "on" : ""}" data-tab="stats">Stats</button><button class="${tab === "storage" ? "on" : ""}" data-tab="storage">Storage</button><button class="${tab === "map" ? "on" : ""}" data-tab="map">Map</button>
+      <span>&nbsp;Select a character to see its log and settings</span></span>`;
+    $("log").innerHTML = "";
+  }
+  $("log").hidden = tab !== "log";
+  $("settings").hidden = tab !== "settings";
+  $("statsview").hidden = tab !== "stats";
+  $("invview").hidden = tab !== "inventory";
+  $("stockview").hidden = tab !== "storage";
+  $("mapview").hidden = tab !== "map";
+  $("chatview").hidden = tab !== "chat";
+  if (tab === "stats") drawStats();
+  if (tab === "inventory" && a) loadInventory(a.id);
+  if (tab === "storage") loadStock();
+  if (tab === "map") drawMap();
+  if (tab === "chat" && a) loadChat(a.id);
+  // The form is drawn on load and after a save, never by the snapshot (it would steal the focus).
+  if (tab === "settings" && a && settings.id !== a.id) loadSettings(a.id);
+}
+
+// ───────────── Stats: hunting time, kills, XP, gold, deaths, potions, items, SoX ─────────────
+const hm = ms => { const m = Math.floor(ms / 60000); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`; };
+const perHour = (v, ms) => ms >= 60000 ? fmt(Math.round(v * 3600000 / ms)) : "–";
+function statCells(name, s) {
+  return [name, hm(s.ms), fmt(s.kills), perHour(s.kills, s.ms), fmt(s.xp), perHour(s.xp, s.ms), fmt(s.gold), perHour(s.gold, s.ms),
+    fmt(s.deaths), fmt(s.potions), fmt(s.items), fmt(s.sox)];
+}
+function drawStats() {
+  const rows = snap.accounts.filter(a => a.stats && (a.stats.ms > 0 || a.stats.kills > 0)).map(a => [a.me?.name || a.character || a.label, a.stats]);
+  const keys = ["ms", "xp", "gold", "kills", "deaths", "potions", "items", "sox"];
+  const all = rows.reduce((t, [, s]) => Object.fromEntries(keys.map(k => [k, (t[k] || 0) + (s[k] || 0)])), {});
+  const head = ["Character", "Hunting", "Kills", "Kills/h", "XP", "XP/h", "Gold", "Gold/h", "Deaths", "Potions", "Items", "SoX"];
+  const tr = (cells, bold) => `<tr${bold ? ' class="total"' : ""}>${cells.map((c, i) => `<td class="${i ? "num" : ""}">${esc(c)}</td>`).join("")}</tr>`;
+  const body = rows.length ? rows.map(([n, s]) => tr(statCells(n, s))).join("") + (rows.length > 1 ? tr(statCells("All characters", all), true) : "")
+    : `<tr><td colspan="12" class="empty">No hunting yet: stats appear once a bot is hunting.</td></tr>`;
+  $("statsview").innerHTML = `<div class="tools"><button data-resetstats title="Every character's counters start again from zero; nothing stops">Reset stats</button>
+    <span class="hint" style="font-size:11px;color:var(--muted);align-self:center">Counted while hunting (town trips too), since the deck started or the last reset. Reconnects carry over.</span></div>
+    <table class="stats"><thead><tr>${head.map((h, i) => `<th class="${i ? "num" : ""}">${h}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+// ───────────── Inventory (the selected character) and Storage (every character's stock files) ─────────────
+const SEAL = { star: "Star", moon: "Moon", sun: "Sun" };
+let inv = { id: null, at: 0, view: null }, stock = { at: 0, data: null };
+async function loadInventory(id) {
+  if (inv.id === id && Date.now() - inv.at < 2000) return;
+  inv.at = Date.now();
+  try { inv.view = await invoke("inventory", { id }); inv.id = id; } catch { inv.view = null; inv.id = id; }
+  drawInventory();
+}
+function drawInventory() {
+  const a = snap.accounts.find(x => x.id === inv.id), v = inv.view;
+  if (!a || !v || !v.items) { $("invview").innerHTML = `<div class="f hint">${a ? esc(a.label) + ": the inventory shows once the character is in the world." : "Select a character."}</div>`; return; }
+  const eq = v.equipment ?? 13, bagUsed = v.items.filter(i => i.slot >= eq).length;
+  const pet = v.pet;
+  const head = `${esc(a.label)} · bag ${bagUsed}/${Math.max(0, (v.slots || 0) - eq)}${pet ? ` · pet ${pet.items.length}/${pet.slots}` : ""} · gold ${fmt(Number(v.gold))}`;
+  const row = (where, i) => `<tr><td>${esc(i.name)}</td><td>${where}</td><td class="num">${i.slot}</td><td class="num">${i.quantity > 1 ? fmt(i.quantity) : ""}</td><td class="num">${i.plus > 0 ? "+" + i.plus : ""}</td><td>${SEAL[i.quality] || ""}</td></tr>`;
+  const rows = v.items.map(i => row(i.slot < eq ? "Worn" : "Bag", i)).join("") + (pet ? pet.items.map(i => row("Pet", i)).join("") : "");
+  $("invview").innerHTML = `<div class="tools"><b>${head}</b></div><table class="stats"><thead><tr><th>Item</th><th>Where</th><th class="num">Slot</th><th class="num">Qty</th><th class="num">Plus</th><th>Seal</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+async function loadStock(force) {
+  if (!force && stock.data && Date.now() - stock.at < 10000) return;
+  stock.at = Date.now();
+  try { stock.data = await invoke("stock"); } catch { stock.data = { rows: [], characters: [] }; }
+  drawStock();
+}
+function drawStock() {
+  const d = stock.data || { rows: [], characters: [] };
+  const q = $("stocksearch").value.trim().toLowerCase(), where = $("stockwhere").value;
+  const words = q.split(/\s+/).filter(Boolean);
+  const hit = r => (!where || r.where === where) && words.every(w => `${r.name} ${r.character} ${r.where} ${r.plus ? "+" + r.plus : ""} ${SEAL[r.quality] || ""}`.toLowerCase().includes(w));
+  const rows = d.rows.filter(hit).sort((x, y) => String(x.name).localeCompare(String(y.name)) || String(x.character).localeCompare(String(y.character)));
+  const seen = ms => ms ? new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "–";
+  $("stockinfo").textContent = `${rows.length} of ${d.rows.length} items · ${d.characters.length} characters · storage as of its last visit, bag and pet as of their last change`;
+  const shown = rows.slice(0, 500);
+  $("stocktable").innerHTML = `<table class="stats"><thead><tr><th>Item</th><th>Character</th><th>Where</th><th class="num">Qty</th><th class="num">Plus</th><th>Seal</th><th>Seen</th></tr></thead><tbody>${
+    shown.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.character)}</td><td>${esc(r.where)}</td><td class="num">${r.quantity > 1 ? fmt(r.quantity) : ""}</td><td class="num">${r.plus > 0 ? "+" + r.plus : ""}</td><td>${SEAL[r.quality] || ""}</td><td class="muted">${seen(r.at)}</td></tr>`).join("") ||
+    `<tr><td colspan="7" class="empty">${d.rows.length ? "Nothing matches." : "No stock yet: it fills as characters run and open their storage."}</td></tr>`}</tbody></table>${rows.length > 500 ? `<div class="f hint">Showing the first 500; search to narrow.</div>` : ""}`;
+}
+$("stocksearch").addEventListener("input", drawStock);
+$("stockwhere").addEventListener("change", drawStock);
+
+// ───────────── Chat: the selected character's conversation ─────────────
+// In memory for the run, as NIX Deck keeps it. Important: PM, GM, party, guild, union and the game's
+// own answers; Everything adds general, global, notices and stalls. Clicking a line answers it.
+const IMPORTANT = new Set([0, 2, 3, 4, 5, 11]);
+let chatState = { id: null, at: 0, view: null, prefilled: null };
+async function loadChat(id) {
+  if (chatState.id === id && Date.now() - chatState.at < 900) return;
+  chatState.at = Date.now();
+  try { chatState.view = await invoke("chat", { id }); } catch { chatState.view = null; }
+  if (chatState.id !== id) {
+    chatState.id = id;
+    // A new character: answer whoever last whispered it.
+    $("chatto").value = chatState.view?.lastWhisperer || "";
+  }
+  drawChat();
+}
+function drawChat() {
+  const v = chatState.view, all = $("chatshow").value === "all", box = $("chatlines");
+  const lines = (v?.lines || []).filter(l => all || IMPORTANT.has(l.channel));
+  const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
+  const time = ms => ms ? new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  box.innerHTML = lines.map(l => `<div class="ch${l.channel}${l.outgoing ? " out" : ""}" data-ch="${l.channel}" data-name="${esc(l.name)}" title="${l.channel === 2 || l.channel === 3 ? "Click to answer " + esc(l.name) : ""}"><span class="t">${time(l.at)}</span> <span class="c">${esc(l.channelName)}</span> <span class="n">${l.outgoing ? (l.channel === 2 ? "to " + esc(l.name) : "you") : esc(l.name)}</span>${l.name || l.outgoing ? ": " : ""}${esc(l.text)}</div>`).join("") ||
+    `<div class="empty">${v?.inWorld === false ? "The character is not in the world." : all ? "Nothing said yet this run." : "No PM, GM, party or guild line yet this run. Everything shows general chat too."}</div>`;
+  if (stick) box.scrollTop = box.scrollHeight;
+  $("chatinfo").textContent = `${lines.length} lines${v?.queued ? ` · ${v.queued} on the way` : ""} · kept in memory for this run`;
+  $("chatto").disabled = $("chatch").value !== "2";
+}
+$("chatshow").addEventListener("change", drawChat);
+$("chatch").addEventListener("change", drawChat);
+$("chatlines").addEventListener("click", e => {
+  const d = e.target.closest("[data-ch]");
+  if (!d) return;
+  const ch = Number(d.dataset.ch);
+  if (ch === 2 || ch === 3) { $("chatch").value = "2"; if (d.dataset.name) $("chatto").value = d.dataset.name; }
+  else if ([4, 5, 11].includes(ch)) $("chatch").value = String(ch);
+  drawChat();
+  $("chattext").focus();
+});
+$("chatform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const id = chatState.id, text = $("chattext").value.trim(), channel = Number($("chatch").value), target = $("chatto").value.trim();
+  if (!id || !text) return;
+  if (channel === 2 && !target) { $("chatto").focus(); return; }
+  try {
+    await invoke("send_chat", { id, channel, target, text });
+    $("chattext").value = "";
+    chatState.at = 0; setTimeout(() => loadChat(id), 600);
+  } catch (err) { $("chatinfo").textContent = String(err); }
+});
+
+// ───────────── Map: every character on the game's minimap tiles ─────────────
+// One 256 px tile per 1920-unit region; world x = (region & 0xFF) * 1920 + x, z = (region >> 8 & 0x7F) * 1920 + z,
+// z growing north. Tiles NIX Deck saved under minimap\ are shared; others come from the game's packs as
+// NTX1 textures, decoded here as bot-lean's Map.ntxImage does, and saved there as PNG.
+const SECTOR = 1920;
+const worldOf = (region, x, z) => region == null || x == null || z == null || (region & 0x8000) ? null : { x: (region & 0xFF) * SECTOR + x, z: ((region >> 8) & 0x7F) * SECTOR + z };
+const tiles = new Map();
+let tileFetches = 0;
+const mapView = { zoom: 1, pan: { x: 0, z: 0 }, focus: false, drag: null, screen: null };
+function dxt5Alpha(bytes, at, p) {
+  const a0 = bytes[at], a1 = bytes[at + 1], bit = p * 3, byte = at + 2 + (bit >> 3);
+  const s = ((bytes[byte] | ((bytes[byte + 1] ?? 0) << 8)) >>> (bit & 7)) & 7;
+  if (s === 0) return a0;
+  if (s === 1) return a1;
+  if (a0 > a1) return Math.floor(((8 - s) * a0 + (s - 1) * a1) / 7);
+  if (s === 6) return 0;
+  if (s === 7) return 255;
+  return Math.floor(((6 - s) * a0 + (s - 1) * a1) / 5);
+}
+// NTX1 (20-byte header: magic, width, height, format 21 = BGRA or a DXT1/3/5 four-cc, mips): the first mip.
+function ntxDecode(bytes) {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (bytes.length < 20 || v.getUint32(0, true) !== 0x3158544e) throw Error("not a native texture");
+  const w = v.getUint32(4, true), h = v.getUint32(8, true), code = v.getUint32(12, true);
+  if (!w || !h || w > 2048 || h > 2048) throw Error("bad texture size");
+  const out = new ImageData(w, h), px = out.data, blocks = { 0x31545844: 8, 0x33545844: 16, 0x35545844: 16 }[code];
+  if (code === 21) {
+    if (bytes.length < 20 + w * h * 4) throw Error("truncated texture");
+    for (let i = 0; i < w * h * 4; i += 4) { px[i] = bytes[20 + i + 2]; px[i + 1] = bytes[20 + i + 1]; px[i + 2] = bytes[20 + i]; px[i + 3] = bytes[20 + i + 3]; }
+    return out;
+  }
+  if (!blocks) throw Error("unsupported texture format");
+  const cols = Math.ceil(w / 4), rows = Math.ceil(h / 4);
+  if (bytes.length < 20 + cols * rows * blocks) throw Error("truncated texture");
+  const pal = new Uint8Array(16);
+  for (let by = 0; by < rows; by++) for (let bx = 0; bx < cols; bx++) {
+    const at = 20 + (by * cols + bx) * blocks, color = at + (blocks === 16 ? 8 : 0);
+    const c0 = v.getUint16(color, true), c1 = v.getUint16(color + 2, true), three = blocks === 8 && c0 <= c1;
+    for (let k = 0; k < 2; k++) {
+      const c = k ? c1 : c0, r = c >> 11, g = (c >> 5) & 63, b = c & 31;
+      pal[k * 4] = (r << 3) | (r >> 2); pal[k * 4 + 1] = (g << 2) | (g >> 4); pal[k * 4 + 2] = (b << 3) | (b >> 2); pal[k * 4 + 3] = 255;
+    }
+    for (let ch = 0; ch < 3; ch++) {
+      const a = pal[ch], b = pal[4 + ch];
+      pal[8 + ch] = Math.floor(three ? (a + b) / 2 : (2 * a + b) / 3);
+      pal[12 + ch] = three ? 0 : Math.floor((a + 2 * b) / 3);
+    }
+    pal[11] = 255; pal[15] = three ? 0 : 255;
+    const sel = v.getUint32(color + 4, true);
+    for (let p = 0; p < 16; p++) {
+      const x = bx * 4 + (p & 3), y = by * 4 + (p >> 2);
+      if (x >= w || y >= h) continue;
+      const s = ((sel >>> (p * 2)) & 3) * 4, o = (y * w + x) * 4;
+      px[o] = pal[s]; px[o + 1] = pal[s + 1]; px[o + 2] = pal[s + 2]; px[o + 3] = pal[s + 3];
+      if (code === 0x33545844) px[o + 3] = ((bytes[at + (p >> 1)] >>> ((p & 1) * 4)) & 15) * 17;
+      else if (code === 0x35545844) px[o + 3] = dxt5Alpha(bytes, at, p);
+    }
+  }
+  return out;
+}
+const imageOf = src => new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = bad; i.src = src; });
+async function loadTile(rx, rz, key) {
+  tileFetches++;
+  try {
+    const t = await invoke("map_tile", { rx, rz });
+    if (t.png) tiles.set(key, await imageOf("data:image/png;base64," + t.png));
+    else if (t.texture) {
+      const raw = Uint8Array.from(atob(t.texture), c => c.charCodeAt(0));
+      const data = ntxDecode(raw), c = document.createElement("canvas");
+      c.width = data.width; c.height = data.height; c.getContext("2d").putImageData(data, 0, 0);
+      const url = c.toDataURL("image/png");
+      tiles.set(key, await imageOf(url));
+      invoke("save_map_tile", { rx, rz, png: url }).catch(() => {});
+    } else tiles.set(key, null);
+  } catch { tiles.set(key, "retry:" + Date.now()); }
+  finally { tileFetches--; if (tab === "map") drawMap(); }
+}
+function tileAt(rx, rz) {
+  const key = rx + "x" + rz, t = tiles.get(key);
+  if (t instanceof HTMLImageElement || t === null) return t || null;
+  // A failed fetch is asked again after 30 s; at most two at a time.
+  if (typeof t === "string" && (t === "loading" || Date.now() - Number(t.slice(6)) < 30000)) return null;
+  if (tileFetches < 2) { tiles.set(key, "loading"); loadTile(rx, rz, key); }
+  return null;
+}
+function mapMarkers() {
+  return snap.accounts.filter(a => a.running && a.me).map(a => {
+    const w = worldOf(a.me.region, a.me.x, a.me.z);
+    if (!w) return null;
+    const st = a.bot?.status || "", dead = a.me.dead === true || /^0\//.test(a.me.hp || "");
+    return { id: a.id, name: a.me.name || a.label, ...w, dead, hunting: st.startsWith("hunting"), a };
+  }).filter(Boolean);
+}
+function drawMap() {
+  const cv = $("mapcanvas"), box = $("mapview");
+  const W = box.clientWidth, H = box.clientHeight, dpr = window.devicePixelRatio || 1;
+  if (!W || !H) return;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = "#1e2026"; g.fillRect(0, 0, W, H);
+  g.font = "12px Segoe UI, sans-serif";
+  const marks = mapMarkers(), sel = marks.find(m => m.id === selected);
+  if (!marks.length) { g.fillStyle = "#a0a0aa"; g.textAlign = "center"; g.fillText("No character in the world yet.", W / 2, H / 2); g.textAlign = "start"; mapView.screen = null; return; }
+  // Fit every character (or the selected one and its spot) with a margin; the wheel zooms, a drag pans.
+  const focus = mapView.focus && sel ? [sel] : marks;
+  const xs = focus.map(m => m.x), zs = focus.map(m => m.z);
+  const extent = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs));
+  const base = mapView.focus && sel ? Math.max(1200, (sel.a.bot?.radius || 300) * 3) : Math.max(2 * SECTOR, extent * 1.3);
+  const span = Math.max(240, base * mapView.zoom);
+  const cx = (Math.min(...xs) + Math.max(...xs)) / 2 + mapView.pan.x, cz = (Math.min(...zs) + Math.max(...zs)) / 2 + mapView.pan.z;
+  const scale = Math.min(W, H) / span;
+  const sx = x => W / 2 + (x - cx) * scale, sy = z => H / 2 - (z - cz) * scale;
+  mapView.screen = { scale, cx, cz, W, H };
+  // Tiles: each drawn from its north-west corner, half a pixel over to hide the seams.
+  const left = cx - W / 2 / scale, right = cx + W / 2 / scale, bottom = cz - H / 2 / scale, top = cz + H / 2 / scale;
+  const rx0 = Math.floor(left / SECTOR), rx1 = Math.floor(right / SECTOR), rz0 = Math.floor(bottom / SECTOR), rz1 = Math.floor(top / SECTOR);
+  if ((rx1 - rx0 + 1) * (rz1 - rz0 + 1) <= 400) {
+    g.imageSmoothingQuality = "high";
+    const size = SECTOR * scale;
+    for (let rx = Math.max(0, rx0); rx <= Math.min(255, rx1); rx++)
+      for (let rz = Math.max(0, rz0); rz <= Math.min(127, rz1); rz++) {
+        const t = tileAt(rx, rz);
+        if (t) g.drawImage(t, sx(rx * SECTOR) - 0.5, sy((rz + 1) * SECTOR) - 0.5, size + 1, size + 1);
+      }
+  }
+  g.strokeStyle = "rgba(255,255,255,0.16)"; g.lineWidth = 1;
+  for (let x = rx0 * SECTOR; x <= right; x += SECTOR) { g.beginPath(); g.moveTo(sx(x), 0); g.lineTo(sx(x), H); g.stroke(); }
+  for (let z = rz0 * SECTOR; z <= top; z += SECTOR) { g.beginPath(); g.moveTo(0, sy(z)); g.lineTo(W, sy(z)); g.stroke(); }
+  // The selected character: its hunting spot and radius, and the monsters it sees.
+  if (sel) {
+    const c = sel.a.bot?.center, cw = c && worldOf(c.region, c.x, c.z);
+    if (cw) {
+      g.beginPath(); g.arc(sx(cw.x), sy(cw.z), Math.max(2, (sel.a.bot.radius || 0) * scale), 0, Math.PI * 2);
+      g.fillStyle = "rgba(91,155,255,0.12)"; g.fill(); g.strokeStyle = "rgba(91,155,255,0.8)"; g.setLineDash([5, 4]); g.stroke(); g.setLineDash([]);
+      g.beginPath(); g.moveTo(sx(cw.x) - 5, sy(cw.z)); g.lineTo(sx(cw.x) + 5, sy(cw.z)); g.moveTo(sx(cw.x), sy(cw.z) - 5); g.lineTo(sx(cw.x), sy(cw.z) + 5); g.stroke();
+    }
+    for (const [region, x, z, rarity] of sel.a.monsters || []) {
+      const m = worldOf(region, x, z);
+      if (!m) continue;
+      g.beginPath(); g.arc(sx(m.x), sy(m.z), 3, 0, Math.PI * 2);
+      g.fillStyle = rarity === 0 ? "rgba(225,225,230,0.85)" : rarity === 3 || rarity === 8 ? "#e74c3c" : rarity >= 16 ? "#b07cf0" : "#f39c12";
+      g.fill();
+    }
+  }
+  for (const m of marks) {
+    const p = { x: sx(m.x), y: sy(m.z) }, on = m.id === selected;
+    g.beginPath(); g.arc(p.x, p.y, on ? 7 : 5, 0, Math.PI * 2);
+    g.fillStyle = m.dead ? "#e74c3c" : m.hunting ? "#2ecc71" : "#f1c40f"; g.fill();
+    g.lineWidth = on ? 2.5 : 1.5; g.strokeStyle = on ? "#fff" : "#000"; g.stroke(); g.lineWidth = 1;
+    g.fillStyle = "rgba(0,0,0,0.8)"; g.fillText(m.name, p.x + 10, p.y + 5);
+    g.fillStyle = on ? "#fff" : "#dcdce1"; g.fillText(m.name, p.x + 9, p.y + 4);
+  }
+  // The legend: each dot in its colour, then its words.
+  let at = 10;
+  for (const [c, t] of [["#2ecc71", " hunting   "], ["#f1c40f", " busy or parked   "], ["#e74c3c", " dead   ·   selected: its spot and the monsters it sees   ·   wheel: zoom, drag: move, click: select, right-click: set its spot"]]) {
+    g.fillStyle = c; g.fillText("●", at, H - 10); at += g.measureText("●").width;
+    g.fillStyle = "rgba(220,220,230,0.9)"; g.fillText(t, at, H - 10); at += g.measureText(t).width;
+  }
+}
+(() => {
+  const cv = $("mapcanvas");
+  cv.addEventListener("wheel", e => { e.preventDefault(); mapView.zoom = Math.min(8, Math.max(0.05, mapView.zoom * (e.deltaY < 0 ? 0.8 : 1.25))); drawMap(); }, { passive: false });
+  cv.addEventListener("mousedown", e => { mapView.drag = { x: e.clientX, y: e.clientY, moved: false }; });
+  window.addEventListener("mousemove", e => {
+    const d = mapView.drag, s = mapView.screen;
+    if (!d || !s) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (!d.moved && Math.hypot(dx, dy) < 4) return;
+    d.moved = true; cv.classList.add("drag");
+    mapView.pan.x -= dx / s.scale; mapView.pan.z += dy / s.scale; d.x = e.clientX; d.y = e.clientY;
+    drawMap();
+  });
+  window.addEventListener("mouseup", e => {
+    const d = mapView.drag, s = mapView.screen;
+    mapView.drag = null; cv.classList.remove("drag");
+    if (!d || d.moved || !s || e.target !== cv) return;
+    // A click on a character selects it.
+    const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+    const hit = mapMarkers().map(m => ({ m, d: Math.hypot(s.W / 2 + (m.x - s.cx) * s.scale - px, s.H / 2 - (m.z - s.cz) * s.scale - py) })).filter(h => h.d <= 12).sort((a, b) => a.d - b.d)[0];
+    if (hit) { selected = hit.m.id; render(); }
+  });
+  $("mapview").addEventListener("click", e => {
+    const b = e.target.closest("[data-map]");
+    if (!b) return;
+    const k = b.dataset.map;
+    if (k === "fit") { mapView.focus = false; mapView.zoom = 1; mapView.pan = { x: 0, z: 0 }; }
+    if (k === "sel") { mapView.focus = true; mapView.zoom = 1; mapView.pan = { x: 0, z: 0 }; }
+    if (k === "in") mapView.zoom = Math.max(0.05, mapView.zoom * 0.67);
+    if (k === "out") mapView.zoom = Math.min(8, mapView.zoom * 1.5);
+    drawMap();
+  });
+  window.addEventListener("resize", () => { if (tab === "map") drawMap(); });
+  // A right-click sets the selected character's hunting spot there (its party's too, when it leads).
+  cv.addEventListener("contextmenu", async e => {
+    e.preventDefault();
+    const s = mapView.screen, box = $("mappick");
+    const a = snap.accounts.find(x => x.id === selected);
+    if (!s) return;
+    const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+    const wx = s.cx + (px - s.W / 2) / s.scale, wz = s.cz - (py - s.H / 2) / s.scale;
+    const rx = Math.floor(wx / SECTOR), rz = Math.floor(wz / SECTOR);
+    const place = (html) => { box.innerHTML = html; box.hidden = false; box.style.left = Math.min(px, s.W - 290) + "px"; box.style.top = Math.min(py, s.H - 120) + "px"; };
+    if (!a) { place(`<span>Select a character first (click its dot or its row).</span><div class="row3"><button data-pick="close">OK</button></div>`); return; }
+    if (rx < 0 || rx > 255 || rz < 0 || rz > 127) return;
+    const spot = { regionId: (rz << 8) | rx, x: Math.round((wx - rx * SECTOR) * 10) / 10, z: Math.round((wz - rz * SECTOR) * 10) / 10 };
+    let v = null;
+    try { v = await invoke("profile_view", { id: a.id }); } catch {}
+    const leveling = v?.leveling?.on && v?.leveling?.spots;
+    const name = a.me?.name || a.character || a.label, lead = a.party?.lead === true && (a.party?.size || 0) > 1;
+    mapView.pick = { id: a.id, spot, leveling };
+    place(`<b>Hunting spot for ${esc(name)}</b><span class="hint">region 0x${spot.regionId.toString(16)} · x ${Math.round(spot.x)} · z ${Math.round(spot.z)}</span>`
+      + (leveling ? `<span class="hint">Leveling picks its spots now; this turns that off so the spot stays.</span>` : "")
+      + (lead ? `<span class="hint">It leads its party: the members take this spot too.</span>` : "")
+      + `<div class="row3"><button data-pick="close">Cancel</button><button class="primary" data-pick="set">Set spot here</button></div>`);
+  });
+  $("mappick").addEventListener("click", async e => {
+    const b = e.target.closest("[data-pick]"), box = $("mappick");
+    if (!b) return;
+    const p = mapView.pick;
+    if (b.dataset.pick !== "set" || !p) { box.hidden = true; mapView.pick = null; return; }
+    const edits = [["hunt.center", p.spot]];
+    if (p.leveling) edits.push(["leveling.spots", false]);
+    try {
+      const view = await invoke("profile_edit", { id: p.id, edits });
+      const also = view?.sharedWith?.length ? ` Also for ${view.sharedWith.join(", ")}.` : "";
+      box.innerHTML = `<span>Spot saved.${esc(also)}</span>`;
+      if (settings.id === p.id) { settings.view = view; drawSettings(); }
+    } catch (err) { box.innerHTML = `<span>Not saved: ${esc(String(err))}</span>`; }
+    mapView.pick = null;
+    setTimeout(() => { box.hidden = true; }, 3500);
+  });
+})();
+
+// ───────────── Settings: each control saves its own edit (profiles.mjs applyEdits rules) ─────────────
+let tab = "log", settings = { id: null, view: null, status: "", ok: true };
+const get = (o, path) => path.split(".").reduce((n, k) => n?.[k], o);
+const CLASS_NAMES = { normal: "Normal", champion: "Champion", giant: "Giant", party: "Party", elite: "Elite", unique: "Unique", titan: "Titan" };
+// [kind, edit path, view path, label, options]
+function fields(v) {
+  const SUPPLY = { hp: "HP potions", mp: "MP potions", vigor: "vigor potions", cure: "cure pills" };
+  const supply = k => [["bool", `potion.restock.${k}.on`, `town.supplies.${k}.on`, `Buy ${SUPPLY[k]}`],
+    ["int", `potion.restock.${k}.low`, `town.supplies.${k}.low`, "… when at or below", { min: 0, max: 10000 }],
+    ["int", `potion.restock.${k}.target`, `town.supplies.${k}.target`, "… up to", { min: 1, max: 10000 }]];
+  const mall = (k, label) => [["bool", `mall.${k}.on`, `mall.${k}.on`, label],
+    ["int", `mall.${k}.low`, `mall.${k}.low`, "… when at or below", { min: 0, max: 10000 }],
+    ["int", `mall.${k}.target`, `mall.${k}.target`, "… up to", { min: 1, max: 10000 }]];
+  return [
+    ["Hunt", [
+      ["center"],
+      ["int", "hunt.radius", "hunt.radius", "Hunt radius (game units)", { min: 50, max: 2000 }],
+      ["select", "hunt.onDeath", "hunt.onDeath", "On death", { options: [["revive", "Revive in town"], ["wait", "Wait for a resurrection"], ["stop", "Stop"]] }],
+      ["bool", "hunt.travel", "hunt.travel", "Use teleporters and ferries"],
+      ...Object.keys(CLASS_NAMES).map(c => ["bool", `hunt.classes.${c}`, `hunt.classes.${c}`, `Attack ${CLASS_NAMES[c]} monsters`])]],
+    ["Potions", [
+      ["bool", "potion.enabled", "potion.enabled", "Use potions"],
+      ["bool", "potion.hp.on", "potion.hp.on", "HP potion"], ["int", "potion.hp.pct", "potion.hp.pct", "… at HP % or below", { min: 5, max: 95 }],
+      ["bool", "potion.mp.on", "potion.mp.on", "MP potion"], ["int", "potion.mp.pct", "potion.mp.pct", "… at MP % or below", { min: 5, max: 95 }],
+      ["bool", "potion.vigor.on", "potion.vigor.on", "Vigor potion"], ["int", "potion.vigor.hpPct", "potion.vigor.hpPct", "… at HP % or below", { min: 0, max: 95 }],
+      ["int", "potion.vigor.mpPct", "potion.vigor.mpPct", "… or at MP % or below", { min: 0, max: 95 }],
+      ["bool", "potion.cure.on", "potion.cure.on", "Cure pills for bad states"],
+      ["bool", "potion.speedScroll", "potion.speedScroll", "Use the beginner's +100% speed scroll"]]],
+    ["Town round", [
+      ["bool", "potion.restock.town.enabled", "town.enabled", "Go to town (bag or pet full, supplies low, …)"],
+      ["bool", "potion.restock.town.sellBag", "town.sellBag", "Sell bag loot at the blacksmith"],
+      ["bool", "potion.restock.town.sellStar", "town.sellStar", "Sell Star (sealed) gear"],
+      ["bool", "potion.restock.town.storeSox", "town.storeSox", "Store Moon and Sun gear"],
+      ["bool", "potion.restock.town.petFull", "town.petFull", "Go when the pickup pet is nearly full"],
+      ["int", "potion.restock.town.petFree", "town.petFree", "… free pet slots left", { min: 0, max: 50 }],
+      ["bool", "potion.restock.town.broken", "town.broken", "Go when gear breaks"],
+      ["bool", "potion.restock.town.wear.on", "town.wear.on", "Go when gear is worn"], ["int", "potion.restock.town.wear.pct", "town.wear.pct", "… at durability % or below", { min: 1, max: 99 }],
+      ["bool", "potion.restock.town.noXp.on", "town.noXp.on", "Go after minutes without XP"], ["int", "potion.restock.town.noXp.minutes", "town.noXp.minutes", "… minutes", { min: 1, max: 1440 }],
+      ["bool", "potion.restock.town.every.on", "town.every.on", "Go every N minutes"], ["int", "potion.restock.town.every.minutes", "town.every.minutes", "… minutes", { min: 1, max: 1440 }],
+      ["text", "potion.restock.town.keep", "town.keep", "Never sell (names, comma separated)", { max: 200 }],
+      ["text", "potion.restock.town.storeLevels", "town.storeLevels", "Store item levels (e.g. 8, 9)", { max: 200 }]]],
+    ["Supplies", [...supply("hp"), ...supply("mp"), ...supply("vigor"), ...supply("cure")]],
+    ["Party", [
+      ["bool", "party.joinMain", "party.joinMain", "Join the main's party"], ["text", "party.mainName", "party.mainName", "Main (leader) name", { max: 32 }],
+      ["bool", "party.autoRecruit", "party.autoRecruit", "Lead: list the party on the board"], ["bool", "party.autoAcceptMatching", "party.autoAcceptMatching", "Lead: accept applicants"],
+      ["text", "party.title", "party.title", "Listing title", { max: 50 }],
+      ["int", "party.min", "party.min", "Level from", { min: 1, max: 90 }], ["int", "party.max", "party.max", "Level to", { min: 1, max: 90 }],
+      ["select", "party.purpose", "party.purpose", "Purpose", { options: [[0, "Hunting"], [1, "Quest"], [2, "Trade"], [3, "Thief"]], number: true }],
+      ["text", "party.acceptNames", "party.acceptNames", "Accept only (names, comma separated)", { max: 512 }],
+      ["bool", "party.expShare", "party.expShare", "EXP share"], ["bool", "party.itemShare", "party.itemShare", "Item share"],
+      ["bool", "party.acceptRes", "party.acceptRes", "Accept resurrections"], ["bool", "party.autoRes", "party.autoRes", "Resurrect fallen members"],
+      ["int", "party.resRadius", "party.resRadius", "… within (game units) of the spot", { min: 10, max: 1000 }]]],
+    ["Leveling", [
+      ["bool", "leveling.on", "leveling.on", "Level up by itself (zero-setup leveling)"],
+      ["bool", "leveling.spots", "leveling.spots", "Pick the hunting spot for the level"],
+      ["bool", "leveling.gear", "leveling.gear", "Buy the next gear in town"],
+      ["bool", "leveling.accessories", "leveling.accessories", "… accessories too"],
+      ["bool", "leveling.sellOld", "leveling.sellOld", "… and sell the old piece back"],
+      ["int", "leveling.reserve", "leveling.reserve", "Gold kept back from gear", { min: 0, max: 1000000000 }],
+      ["bool", "leveling.move", "leveling.move", "Move to the next town (and make it the return point)"],
+      ["bool", "leveling.skills", "leveling.skills", "Masteries, skills and INT (sword and shield nuker)"],
+      ["note", "The nuker build: Bicheon to 30 for its early attacks, then Lightning, Fire and Force to 90 and Cold with the rest; every stat point to INT; Lightning Storm and Fire Gigongsul at the best tier learned, and the usual nuker buffs. The rotation and buffs are set by leveling itself."]]],
+    ["Party heals", [
+      ["bool", "party.support.enabled", "support.enabled", "Heal party members"],
+      ["int", "party.support.range", "support.range", "Support range (m)", { min: 5, max: 60 }],
+      ["skill", "party.support.heal", "support.heal", "Heal skill", { pick: "friend" }],
+      ["int", "party.support.heal.pct", "support.heal.pct", "Heal below (%)", { min: 10, max: 95 }],
+      ["bool", "party.support.heal.self", "support.heal.self", "Heal myself too"],
+      ["skill", "party.support.group", "support.group", "Group heal skill", { pick: "area" }],
+      ["int", "party.support.group.pct", "support.group.pct", "Group heal below (%)", { min: 10, max: 95 }],
+      ["int", "party.support.group.count", "support.group.count", "Group heal when this many are low", { min: 2, max: 8 }],
+      ["skill", "party.support.mpHeal", "support.mpHeal", "MP heal skill", { pick: "friend" }],
+      ["int", "party.support.mpHeal.pct", "support.mpHeal.pct", "MP heal below (%)", { min: 10, max: 95 }],
+      ["bool", "party.support.mpHeal.self", "support.mpHeal.self", "Heal my MP too"],
+      ["skill", "party.support.mpGroup", "support.mpGroup", "Group MP heal skill", { pick: "area" }],
+      ["int", "party.support.mpGroup.pct", "support.mpGroup.pct", "Group MP heal below (%)", { min: 10, max: 95 }],
+      ["int", "party.support.mpGroup.count", "support.mpGroup.count", "Group MP heal when this many are low", { min: 2, max: 8 }],
+      ["note", "Casts only on members in view within the range; it never walks. Order: group heal, a heal on the lowest member, then the MP heals, one cast at a time. Other members' HP comes from the party window (steps of 10%). Your own potions still come first. The game refuses a heal the worn weapon cannot cast."]]],
+    ["Item Mall", [
+      ["bool", "mall.on", "mall.on", "Buy potion bags and scroll packs"],
+      ["int", "mall.budgetSilk", "mall.budgetSilk", "Silk budget per run (0 = never buy)", { min: 0, max: 1000000 }],
+      ["bool", "mall.pet.on", "mall.pet.on", "Buy a pickup pet when there is none (88 silk) and keep it out"],
+      ...mall("reverse", "Reverse Return Scrolls"), ...mall("hp", "HP potion bags"), ...mall("mp", "MP potion bags"),
+      ...mall("damageInc", "20% damage scroll packs"), ...mall("damageAbs", "20% resistance scroll packs")]],
+    ["Gold storage", [
+      ["bool", "goldStorage.on", "goldStorage.on", "This is the storage character (stands in town, takes gold, never hunts)"],
+      ["note", "Set by the Gold storage button for the character named there. The storage character takes gold only from this deck's characters, only gold, and only the amount each one announced; it never puts anything on its side."]]],
+  ];
+}
+// ───────────── Skill rotations and buffs (whole lists saved: macro.rotations.<class>, macro.buffs) ─────────────
+const ROTATION_CLASSES = [["normal", "Normal"], ["champion", "Champion"], ["giant", "Giant (and party giant)"], ["party", "Party"], ["elite", "Elite"], ["unique", "Unique (and titan)"]];
+let rotationClass = "normal";
+const skillName = (s, id) => s?.name || `Skill ${id}`;
+function skillsBlock(v) {
+  const learned = settings.skills || [], byGroup = new Map(learned.map(s => [Number(s.group), s]));
+  const running = learned.length > 0;
+  const rot = v.rotations?.[rotationClass] || [];
+  const inRot = new Set(rot.map(r => Number(r.group))), inBuffs = new Set((v.buffs || []).map(b => Number(b.group)));
+  const attacks = learned.filter(s => s.attack && !inRot.has(Number(s.group)));
+  const buffs = learned.filter(s => s.buff && !inBuffs.has(Number(s.group)));
+  const none = running ? "" : `<div class="f hint">Start the character to add skills: its learned skills come from the game.</div>`;
+  const rows = rot.length ? rot.map((r, i) => `<div class="f"><label>${i + 1}. ${esc(r.name || skillName(byGroup.get(Number(r.group)), r.id))}</label>
+      <span class="row3"><button data-rot="up" data-i="${i}" ${i ? "" : "disabled"}>↑</button><button data-rot="down" data-i="${i}" ${i < rot.length - 1 ? "" : "disabled"}>↓</button><button data-rot="del" data-i="${i}">✕</button></span></div>`).join("")
+    : `<div class="f hint">No skills: ${rotationClass === "normal" ? "only the normal attack" : "falls back to the normal list"}.</div>`;
+  const buffRows = (v.buffs || []).length ? v.buffs.map((b, i) => `<div class="f"><label for="buff-${i}">${esc(b.name || skillName(byGroup.get(Number(b.group)), b.id))}</label>
+      <span class="row3"><input type="checkbox" id="buff-${i}" data-buff="toggle" data-i="${i}" ${b.enabled ? "checked" : ""}><button data-buff="del" data-i="${i}">✕</button></span></div>`).join("")
+    : `<div class="f hint">No buffs.</div>`;
+  const picker = (list, attr) => list.length ? `<div class="f"><select id="${attr}-pick">${list.map(s => `<option value="${s.id}">${esc(s.name)} (lv ${s.level})</option>`).join("")}</select><button data-${attr}="add">Add</button></div>` : "";
+  return `<fieldset class="wide"><legend>Skill rotations</legend>
+      <div class="f"><label for="rot-class">Monsters</label><select id="rot-class">${ROTATION_CLASSES.map(([k, t]) => `<option value="${k}" ${k === rotationClass ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+      ${rows}${picker(attacks, "rot")}${none}</fieldset>
+    <fieldset class="wide"><legend>Buffs</legend>${buffRows}${picker(buffs, "buff")}${none}</fieldset>`;
+}
+async function saveRotation(list, what) {
+  await save([[`macro.rotations.${rotationClass}`, list.map(r => ({ id: Number(r.id), group: Number(r.group) }))]], `Skill rotations › ${rotationClass} › ${what}`);
+}
+async function saveBuffs(list, what) {
+  await save([["macro.buffs", list]], `Buffs › ${what}`);
+}
+async function skillClick(t) {
+  const v = settings.view, i = Number(t.dataset.i);
+  if (t.dataset.rot) {
+    const rot = [...(v.rotations?.[rotationClass] || [])];
+    if (t.dataset.rot === "add") {
+      const s = (settings.skills || []).find(x => String(x.id) === $("rot-pick").value);
+      if (s) return saveRotation([...rot, s], `added ${s.name}`);
+      return;
+    }
+    const [r] = rot.splice(i, 1);
+    if (t.dataset.rot === "up") rot.splice(i - 1, 0, r);
+    if (t.dataset.rot === "down") rot.splice(i + 1, 0, r);
+    return saveRotation(rot, t.dataset.rot === "del" ? `removed ${r.name || r.id}` : `moved ${r.name || r.id} ${t.dataset.rot}`);
+  }
+  if (t.dataset.buff) {
+    // Whole entries keep what NIX Deck stored with them (mode, refresh, gear set).
+    const list = (v.buffs || []).map(b => ({ ...(b.entry || {}), id: Number(b.id), group: Number(b.group), enabled: !!b.enabled }));
+    if (t.dataset.buff === "add") {
+      const s = (settings.skills || []).find(x => String(x.id) === $("buff-pick").value);
+      if (s) return saveBuffs([...list, { id: Number(s.id), group: Number(s.group), enabled: true, mode: "hunt", refreshS: 3, gearSet: 0 }], `added ${s.name}`);
+      return;
+    }
+    if (t.dataset.buff === "toggle") { list[i].enabled = t.checked; return saveBuffs(list, `${v.buffs[i].name || v.buffs[i].id} ${t.checked ? "on" : "off"}`); }
+    if (t.dataset.buff === "del") { const [b] = list.splice(i, 1); return saveBuffs(list, `removed ${v.buffs[i].name || b.id}`); }
+  }
+}
+function control([kind, path, vpath, label, o = {}], v, a) {
+  if (kind === "note") return `<div class="f hint">${esc(path)}</div>`;
+  if (kind === "center") {
+    const c = v.hunt.center, here = a?.running && a.me && [a.me.region, a.me.x, a.me.z].every(n => Number.isFinite(Number(n)) && n !== null && n !== undefined);
+    return `<div class="f"><label>Hunt center<br><span class="hint">${c ? `region 0x${Number(c.regionId).toString(16)} · x ${Math.round(c.x)} · z ${Math.round(c.z)}` : "not set (hunts where it stands)"}</span></label>
+      <button data-center ${here ? "" : "disabled title=\"Start the character to use its position\""}>Set to where it stands</button></div>`;
+  }
+  const value = o.value ?? (vpath ? get(v, vpath) : undefined), id = "s-" + String(path).replace(/\W/g, "_");
+  if (kind === "skill") {
+    // A learned skill (per group the best level), or the stored one while the character is not running.
+    const list = (settings.skills || []).filter(s => s[o.pick]), cur = Number(value?.id) || 0;
+    const opts = [[0, "None"], ...list.map(s => [s.id, `${s.name} (lv ${s.level})`])];
+    if (cur && !list.some(s => Number(s.id) === cur)) opts.push([cur, value?.name || `Skill ${cur}`]);
+    return `<div class="f"><label for="${id}">${esc(label)}</label><select id="${id}" data-skill="${esc(path)}" data-label="${esc(label)}">${opts.map(([k, t]) => `<option value="${esc(k)}" ${Number(k) === cur ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></div>`;
+  }
+  const attrs = `id="${id}" data-path="${esc(path)}" data-kind="${kind}" ${o.number ? "data-number" : ""} ${o.min != null ? `min="${o.min}" max="${o.max}"` : ""} ${o.max && kind === "text" ? `maxlength="${o.max}"` : ""}`;
+  const input = kind === "bool" ? `<input type="checkbox" ${attrs} ${value ? "checked" : ""}>`
+    : kind === "int" ? `<input type="number" step="1" ${attrs} value="${esc(value)}">`
+    : kind === "select" ? `<select ${attrs}>${o.options.map(([k, t]) => `<option value="${esc(k)}" ${String(k) === String(value) ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`
+    : `<input type="text" ${attrs} value="${esc(value)}">`;
+  return `<div class="f"><label for="${id}">${esc(label)}</label>${input}</div>`;
+}
+function drawSettings() {
+  const a = snap.accounts.find(x => x.id === settings.id), v = settings.view;
+  const status = `<div class="status ${settings.ok ? "ok" : "bad"}">${esc(settings.status)}</div>`;
+  const tools = `<div class="tools"><button data-import>Import bot-lean backup…</button>${v ? `<button data-copy>Copy to other characters…</button>` : ""}
+    <input type="file" id="importfile" accept=".json,application/json" hidden></div>`;
+  if (!v) { $("settings").innerHTML = tools + status; return; }
+  $("settings").innerHTML = tools + status + `<div class="sgrid">` + fields(v).map(([name, list]) =>
+    `<fieldset><legend>${esc(name)}</legend>${list.map(f => control(f, v, a)).join("")}</fieldset>`).join("") + skillsBlock(v) + `</div>`;
+}
+async function loadSettings(id) {
+  settings = { id, view: null, status: "Loading…", ok: true };
+  drawSettings();
+  try { settings.skills = (await invoke("skills", { id })) || []; } catch { settings.skills = []; }
+  try { settings.view = await invoke("profile_view", { id }); settings.status = settings.view?.editedAt ? `Last saved ${new Date(settings.view.editedAt).toLocaleString()}` : ""; }
+  catch (err) { settings.status = String(err); settings.ok = false; }
+  drawSettings();
+}
+async function save(edits, what) {
+  try {
+    settings.view = await invoke("profile_edit", { id: settings.id, edits });
+    const a = snap.accounts.find(x => x.id === settings.id);
+    settings.status = `Saved: ${what}${a?.running ? " · the running bot uses it now" : ""}${settings.view?.sharedWith?.length ? " · also for " + settings.view.sharedWith.join(", ") : ""}`; settings.ok = true;
+  } catch (err) { settings.status = `Not saved: ${err}`; settings.ok = false; }
+  drawSettings();
+}
+// "Potions › HP potion › at HP % or below": the section, the switch a "…" row belongs to, the row.
+function what(t) {
+  const row = t.closest(".f"), label = row.querySelector("label").textContent.trim(), legend = row.closest("fieldset")?.querySelector("legend")?.textContent || "";
+  if (!label.startsWith("…")) return `${legend} › ${label}`;
+  let prev = row.previousElementSibling;
+  while (prev && prev.querySelector("label")?.textContent.trim().startsWith("…")) prev = prev.previousElementSibling;
+  return `${legend} › ${prev?.querySelector("label")?.textContent.trim() || ""} › ${label.replace(/^… /, "")}`;
+}
+$("settings").addEventListener("click", e => {
+  const t = e.target.closest("button[data-rot],button[data-buff]");
+  if (t) skillClick(t);
+  if (e.target.closest("[data-import]")) $("importfile").click();
+  if (e.target.closest("[data-copy]")) openCopy(settings.id);
+});
+// A bot-lean backup file ("Export full backup") becomes this character's settings.
+document.addEventListener("change", async e => {
+  if (e.target.id !== "importfile" || !e.target.files?.[0]) return;
+  const file = e.target.files[0];
+  try {
+    const text = await file.text();
+    settings.view = await invoke("profile_import", { id: settings.id, text, fileName: file.name });
+    settings.status = `Imported ${file.name}${snap.accounts.find(x => x.id === settings.id)?.running ? " · the running bot uses it now" : ""}`; settings.ok = true;
+  } catch (err) { settings.status = `Not imported: ${err}`; settings.ok = false; }
+  drawSettings();
+});
+
+// ───────────── Dialogs: account add/edit/remove, copy settings ─────────────
+const modal = { close() { $("modal").hidden = true; $("modalbox").innerHTML = ""; } };
+function openAccount(a) {
+  const f = (id, label, value = "", type = "text", ph = "") => `<div class="f"><label for="${id}">${label}</label><input type="${type}" id="${id}" value="${esc(value)}" placeholder="${esc(ph)}" maxlength="64" autocomplete="off"></div>`;
+  $("modalbox").innerHTML = `<h3>${a ? "Edit account" : "Add account"}</h3>
+    ${f("ac-label", "Name in the deck", a?.label)}${f("ac-group", "Group (e.g. a party)", a?.group)}
+    ${f("ac-server", "Server (empty: the first open one)", a?.server ?? "")}${f("ac-char", "Character (empty: the only one)", a?.character)}
+    <div class="f"><label for="ac-mute">Mute Discord alerts for this account</label><input type="checkbox" id="ac-mute" ${a?.mute ? "checked" : ""}></div>
+    ${f("ac-login", "Login", "", "text", a?.hasLogin ? "saved · leave empty to keep" : "")}${f("ac-pass", "Password", "", "password", a?.hasLogin ? "saved · leave empty to keep" : "")}
+    <div class="hint" style="font-size:11px;color:var(--muted)">The login is encrypted for your Windows user, as NIX Deck does. Close NIX Deck while editing accounts here, or it may save its own list over this one.</div>
+    <div class="msg" id="ac-msg"></div>
+    <div class="actions">${a ? `<button class="danger left" data-acremove="${esc(a.id)}">Remove</button>` : ""}<button data-accancel>Cancel</button><button class="primary" data-acsave="${a ? esc(a.id) : ""}">Save</button></div>`;
+  $("modal").hidden = false;
+  $("ac-label").focus();
+}
+// Discord alerts and the watchdog, on settings.json.
+async function openAlerts() {
+  const s = await invoke("alert_settings");
+  $("modalbox").innerHTML = `<h3>Discord alerts</h3>
+    <div class="hint" style="font-size:12px;margin-bottom:8px">In Discord: channel settings → Integrations → Webhooks → New Webhook → Copy Webhook URL, then paste it here.</div>
+    <div class="f"><input type="password" id="al-url" value="${esc(s.webhook)}" placeholder="https://discord.com/api/webhooks/…" style="width:100%;max-width:none" autocomplete="off"></div>
+    <div class="list">${s.kinds.map(k => `<div class="f"><label for="al-${k.kind}">${esc(k.text)}</label><input type="checkbox" id="al-${k.kind}" data-al="${k.kind}" ${s.off.includes(k.kind) ? "" : "checked"}></div>`).join("")}</div>
+    <div class="row3"><button data-altest>Send test</button><span class="hint" id="al-status" style="font-size:12px;align-self:center"></span></div>
+    <div class="hint" style="font-size:11px;color:var(--muted);margin-top:8px">The URL is stored encrypted for your Windows user, in NIX Deck's own settings. The same alert for the same account is sent at most every 5 minutes. Mute single accounts in their ✎ dialog.</div>
+    <div class="msg" id="al-msg"></div>
+    <div class="actions"><button data-accancel>Cancel</button><button class="primary" data-alsave>Save</button></div>`;
+  $("modal").hidden = false;
+  $("al-url").addEventListener("focus", e => e.target.type = "text", { once: true });
+}
+async function openUpdates() {
+  const u = await invoke("update_info");
+  $("modalbox").innerHTML = `<h3>Updates</h3>
+    <div class="hint" style="font-size:12px;margin-bottom:8px">This is NIX Deck ${esc(u.version)}${u.releaseBuild ? "" : ", built from source (it only tells you about new releases)"}.<br>${esc(u.line || "")}</div>
+    <div class="f"><label for="up-check">Look for new versions (GitHub, once a day)</label><input type="checkbox" id="up-check" ${u.check ? "checked" : ""}></div>
+    <div class="f"><label for="up-auto">Install them by themselves, a day after release</label><input type="checkbox" id="up-auto" ${u.auto ? "checked" : ""}></div>
+    <div class="hint" style="font-size:11px;color:var(--muted);margin-top:8px">An update waits until no character is in town, trading or being played, takes the characters out of the world, restarts NIX Deck and starts them again.</div>
+    <div class="msg" id="up-msg"></div>
+    <div class="actions">${u.releaseBuild ? `<button class="left" data-upnow>Install now</button>` : ""}<button data-accancel>Cancel</button><button class="primary" data-upsave>Save</button></div>`;
+  $("modal").hidden = false;
+}
+async function openWatchdog() {
+  const s = await invoke("alert_settings");
+  const actions = ["Only tell me (log and Discord)", "Tell me and turn hunting off and on again", "Tell me and restart the account"];
+  $("modalbox").innerHTML = `<h3>Watchdog</h3>
+    <div class="hint" style="font-size:12px;margin-bottom:8px">Flags a character that is hunting but gets no kills, XP, gold or loot for a while. Dead characters, town rounds and parked characters are not watched.</div>
+    <div class="f"><label for="wd-on">Watch hunting characters</label><input type="checkbox" id="wd-on" ${s.watchdogOn ? "checked" : ""}></div>
+    <div class="f"><label for="wd-min">Stuck after … minutes with no progress</label><input type="number" id="wd-min" min="3" max="180" value="${s.watchdogMinutes}" style="width:70px"></div>
+    <div class="f"><label for="wd-act">Then</label><select id="wd-act">${actions.map((t, i) => `<option value="${i}" ${i === s.watchdogAction ? "selected" : ""}>${t}</option>`).join("")}</select></div>
+    <div class="hint" style="font-size:11px;color:var(--muted);margin-top:8px">Pick a time longer than a round in town and a walk back to the spot, or healthy characters get flagged. Turning hunting off and on gives the character a fresh bot, which also ends a park. After 3 automatic tries with no progress in between, it only tells you. The Discord message can be switched off under Alerts.</div>
+    <div class="msg" id="wd-msg"></div>
+    <div class="actions"><button data-accancel>Cancel</button><button class="primary" data-wdsave>Save</button></div>`;
+  $("modal").hidden = false;
+}
+// Gold storage (exchange.rs): the storage character, the trigger and the amount kept, the allow list.
+async function openGold() {
+  const s = await invoke("gold_settings");
+  $("modalbox").innerHTML = `<h3>Gold storage</h3>
+    <div class="hint" style="font-size:12px;margin-bottom:8px">One character keeps the gold. It stands where it is in its town (Hotan, say) and never hunts. Every other character of this deck, at the end of a town round with at least the trigger amount, walks up to it and hands over its gold down to the amount kept, by exchange. Only gold ever goes across: no items either way.</div>
+    <div class="f"><label for="gs-name">Storage character (empty: off)</label><input type="text" id="gs-name" list="gs-names" maxlength="32" value="${esc(s.storage)}" autocomplete="off"><datalist id="gs-names">${(s.characters || []).map(n => `<option value="${esc(n)}">`).join("")}</datalist></div>
+    <div class="f"><label for="gs-trigger">Deposit when gold reaches</label><input type="number" id="gs-trigger" min="1" step="1" value="${esc(s.trigger)}" style="width:150px"></div>
+    <div class="f"><label for="gs-keep">… down to (kept)</label><input type="number" id="gs-keep" min="0" step="1" value="${esc(s.keep)}" style="width:150px"></div>
+    <div class="f"><label for="gs-allow">Accept only (names, comma separated; empty: this deck's characters)</label><input type="text" id="gs-allow" maxlength="2000" value="${esc(s.allow)}"></div>
+    <div class="hint" style="font-size:11px;color:var(--muted);margin-top:8px">Both characters must run in this deck, in the same town and in view of each other (the exchange reaches 320 units). The deposit happens on the next town trip, after selling; when the storage character is offline, busy or does not answer within 3 minutes, the character skips it and tries again next trip. "Deposit gold now" (per character or per group) makes the next town trip happen now and deposits down to the amount kept, below the trigger too. Above 4,294,967,295 gold it takes several exchanges.</div>
+    <div class="row3"><button data-gsall title="Every running character: the next town trip now, and a deposit">Deposit now: all running</button><span class="hint" id="gs-status" style="font-size:12px;align-self:center"></span></div>
+    <div class="msg" id="gs-msg"></div>
+    <div class="actions"><button data-accancel>Cancel</button><button class="primary" data-gssave>Save</button></div>`;
+  $("modal").hidden = false;
+}
+async function depositNow(ids) {
+  try {
+    const names = await invoke("deposit_now", { ids });
+    return names.length ? `Asked: ${names.join(", ")}` : "No running character to ask.";
+  } catch (err) { return String(err); }
+}
+// Create characters (chargen.rs): every game login the deck knows, its characters and free slots.
+// The default is an INT nuker: a sword with its shield, in clothes.
+const WEAPONS = [[1, "Sword and shield"], [2, "Blade and shield"], [3, "Spear"], [4, "Glaive"], [5, "Bow"]], ARMOURS = [[3, "Clothes"], [2, "Light"], [1, "Heavy"]];
+// chargen.rs MODELS, by look: CHAR_CH_MAN_FIGHTER → "Man: Fighter".
+const MODELS = ["ADVENTURER", "BOGY", "FIGHTER", "MERCHANT", "MONK", "MONKEY", "NECROMANCER", "NOBLEBOY", "PERFORMER", "PRIEST", "SCHOLAR", "TATTOO", "WARRIOR"].map(m => "CHAR_CH_MAN_" + m)
+  .concat(["ADVENTURER", "ASSASSIN", "BOGY", "FIGHTER", "FOX", "KANGSI", "KISAENG", "MERCHANT", "NECROMENCERB", "NECROMENCERW", "NOBLEGIRL", "SCHOLAR", "WARRIOR"].map(m => "CHAR_CH_WOMAN_" + m));
+const modelName = c => { const [, sex, look] = c.match(/^CHAR_CH_(MAN|WOMAN)_(\w+)$/); return `${sex === "MAN" ? "Man" : "Woman"}: ${look[0]}${look.slice(1).toLowerCase()}`; };
+let creating = false;
+// The characters whose settings new ones may copy (the selected character first).
+function templates() {
+  const list = snap.accounts.filter(a => a.character);
+  const pick = list.find(a => a.id === selected) || list[0];
+  return list.map(a => `<option value="${esc(a.id)}" ${a === pick ? "selected" : ""}>${esc(a.character)}${a.group ? " · " + esc(a.group) : ""}</option>`).join("");
+}
+async function openCreate(one) {
+  const acct = one && snap.accounts.find(a => a.id === one);
+  $("modalbox").innerHTML = `<h3>Create characters</h3><div class="hint" style="font-size:12px">${acct
+    ? `Signing in to ${esc(acct.label)}'s game login to count its characters…`
+    : "Signing in to each game login to count its characters… The server takes one login every 6 seconds from your address, so with many logins this takes a minute or two."}</div>
+    <div class="actions"><button data-accancel>Cancel</button></div>`;
+  $("modal").hidden = false;
+  const logins = acct ? await invoke("game_login", { id: one }) : await invoke("game_logins");
+  if ($("modal").hidden) return;
+  const total = logins.reduce((n, l) => n + l.free, 0);
+  const row = l => {
+    const chars = l.characters.map(c => c.inDeck ? esc(c.name) : `${esc(c.name)} <span title="On the login but not in the deck">(not in deck)</span>`).join(", ");
+    const what = l.error ? `<span style="color:var(--bad)">${esc(l.error)}</span>` : `${chars || "no characters"} · ${l.free} free`;
+    return `<div class="f"><label for="cc-${esc(l.id)}">${esc(l.labels.join(", "))}<br><span class="hint">${what}</span></label>
+      <input type="number" id="cc-${esc(l.id)}" data-cc="${esc(l.id)}" min="0" max="${l.free}" value="${l.free}" style="width:56px" ${l.free ? "" : "disabled"}></div>`;
+  };
+  $("modalbox").innerHTML = `<h3>Create characters</h3>
+    <div class="hint" style="font-size:12px;margin-bottom:8px">A game login holds 4 characters, and all 4 can play at once. New characters are Chinese with a random name, height and build, and start in Jangan at level 1. By default they are INT nukers: a sword with its shield, in clothes. Each one gets its own row in the deck, on the same login, and the bot settings of the character you pick with zero-setup leveling on: it levels from Jangan by itself (spots, gear, masteries, skills, INT, moving town).</div>
+    <div class="f"><label for="cc-model">Character</label><select id="cc-model"><option value="">Random for each</option>${MODELS.map(m => `<option value="${m}">${esc(modelName(m))}</option>`).join("")}</select></div>
+    <div class="f"><label for="cc-weapon">Starter weapon</label><select id="cc-weapon">${WEAPONS.map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select></div>
+    <div class="f"><label for="cc-armour">Starter armour</label><select id="cc-armour">${ARMOURS.map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select></div>
+    <div class="f"><label for="cc-tpl">Bot settings from</label><select id="cc-tpl">${templates()}</select></div>
+    <div class="f"><label for="cc-group">Group for the new rows</label><input type="text" id="cc-group" value="${esc(acct?.group || "Leveling")}" maxlength="64"></div>
+    <div class="list">${logins.map(row).join("") || '<div class="f hint">No account in the deck has a saved login.</div>'}</div>
+    <div class="hint" style="font-size:12px" id="cc-total">${total} free slot${total === 1 ? "" : "s"} in all.</div>
+    <div class="msg" id="cc-msg"></div>
+    <div class="actions"><button data-accancel>Cancel</button><button class="primary" data-ccgo ${total ? "" : "disabled"}>Create</button></div>`;
+}
+async function runCreate() {
+  if (creating) return;
+  const jobs = [...document.querySelectorAll("[data-cc]")].map(i => ({ id: i.dataset.cc, count: Math.max(0, Math.min(Number(i.max), Math.floor(Number(i.value) || 0))) })).filter(j => j.count > 0);
+  if (!jobs.length) { $("cc-msg").textContent = "Set how many to create on at least one login."; return; }
+  const weapon = Number($("cc-weapon").value), armour = Number($("cc-armour").value), group = $("cc-group").value.trim(), model = $("cc-model").value, template = $("cc-tpl").value;
+  creating = true;
+  document.querySelectorAll("#modalbox input, #modalbox select, [data-ccgo]").forEach(x => x.disabled = true);
+  const made = [], failed = [];
+  for (const [n, j] of jobs.entries()) {
+    $("cc-msg").textContent = `Creating on login ${n + 1} of ${jobs.length}…`;
+    try { const r = await invoke("create_characters", { id: j.id, count: j.count, model, weapon, armour, group, template }); made.push(...r.created); failed.push(...r.failed); }
+    catch (err) { failed.push(String(err)); }
+  }
+  creating = false;
+  if (tauri) snap = await invoke("snapshot");
+  render();
+  $("modalbox").innerHTML = `<h3>Create characters</h3>
+    <div class="f"><label>Created ${made.length}: ${esc(made.join(", ") || "none")}</label></div>
+    ${failed.length ? `<div class="f"><label style="color:var(--bad)">Not created: ${esc(failed.join("; "))}</label></div>` : ""}
+    <div class="hint" style="font-size:12px">They are in the deck${group ? ` under ${esc(group)}` : ""}. Their bot settings are a copy with zero-setup leveling on; press Start to send them off.</div>
+    <div class="actions"><button class="primary" data-accancel>Close</button></div>`;
+}
+const createFor = one => openCreate(one).catch(err => { $("modalbox").innerHTML = `<h3>Create characters</h3><div class="msg">${esc(String(err))}</div><div class="actions"><button data-accancel>Close</button></div>`; $("modal").hidden = false; });
+$("createbtn").addEventListener("click", () => createFor(null));
+// Right-click on a character: a small menu for its account.
+const ctx = document.createElement("div");
+ctx.className = "ctxmenu"; ctx.hidden = true;
+document.body.append(ctx);
+$("accounts").addEventListener("contextmenu", e => {
+  const row = e.target.closest("[data-sel]");
+  if (!row) return;
+  e.preventDefault();
+  const a = snap.accounts.find(x => x.id === row.dataset.sel);
+  if (!a) return;
+  selected = a.id; render();
+  ctx.innerHTML = `<button data-ctx="create" ${a.hasLogin ? "" : "disabled"}>Create characters on this login…</button><button data-ctx="edit">Edit account…</button>`;
+  ctx.dataset.id = a.id;
+  ctx.style.left = Math.min(e.clientX, innerWidth - 240) + "px"; ctx.style.top = Math.min(e.clientY, innerHeight - 90) + "px";
+  ctx.hidden = false;
+});
+document.addEventListener("click", e => {
+  if (ctx.hidden) return;
+  const b = e.target.closest("[data-ctx]");
+  ctx.hidden = true;
+  if (!b || b.disabled) return;
+  if (b.dataset.ctx === "create") createFor(ctx.dataset.id);
+  if (b.dataset.ctx === "edit") openAccount(snap.accounts.find(x => x.id === ctx.dataset.id));
+}, true);
+document.addEventListener("keydown", e => { if (e.key === "Escape") ctx.hidden = true; });
+$("alertsbtn").addEventListener("click", () => openAlerts().catch(err => alert(err)));
+$("watchdogbtn").addEventListener("click", () => openWatchdog().catch(err => alert(err)));
+$("updatesbtn").addEventListener("click", () => openUpdates().catch(err => alert(err)));
+$("goldbtn").addEventListener("click", () => openGold().catch(err => alert(err)));
+function openCopy(fromId) {
+  const from = snap.accounts.find(x => x.id === fromId);
+  const others = snap.accounts.filter(x => x.id !== fromId && x.character);
+  $("modalbox").innerHTML = `<h3>Copy bot settings</h3>
+    <div class="f"><label>From <b>${esc(from?.label)}</b> ${esc(from?.character || "")}, overwrite the settings of (tick them):</label></div>
+    <div class="list">${others.map(x => `<div class="f"><label for="cp-${esc(x.id)}">${esc(x.label)} <span class="hint">${esc(x.character)}${x.group ? " · " + esc(x.group) : ""}</span></label><input type="checkbox" id="cp-${esc(x.id)}" data-cp="${esc(x.id)}" data-group="${esc(x.group || "")}"></div>`).join("") || '<div class="f hint">No other account has a character set.</div>'}</div>
+    <div class="row3"><button data-cpgroup="${esc(from?.group || "")}">Same group as source</button><button data-cpnone>Untick all</button></div>
+    <div class="hint" style="font-size:11px;color:var(--muted);margin-top:8px">Each ticked character gets every setting (hunt spot, skills, potions, town, party, Item Mall), keeping only its own locked bag and pet slots.</div>
+    <div class="msg" id="cp-msg"></div>
+    <div class="actions"><button data-accancel>Cancel</button><button class="primary" data-cpgo="${esc(fromId)}">Copy</button></div>`;
+  $("modal").hidden = false;
+}
+$("modal").addEventListener("click", async e => {
+  const t = e.target;
+  if (t === $("modal") || t.closest("[data-accancel]")) return creating ? undefined : modal.close();
+  if (t.closest("[data-ccgo]")) return runCreate();
+  if (t.closest("[data-acsave]") !== null && t.closest("[data-acsave]")) {
+    const id = t.closest("[data-acsave]").dataset.acsave || null;
+    const input = { id, label: $("ac-label").value, group: $("ac-group").value, server: $("ac-server").value, character: $("ac-char").value, login: $("ac-login").value, password: $("ac-pass").value, mute: $("ac-mute").checked };
+    try { const saved = await invoke("save_account", { input }); selected = saved || selected; modal.close(); if (tauri) snap = await invoke("snapshot"); render(); }
+    catch (err) { $("ac-msg").textContent = String(err); }
+    return;
+  }
+  const rm = t.closest("[data-acremove]");
+  if (rm) {
+    // Two clicks: the first asks.
+    if (rm.dataset.sure !== "1") { rm.dataset.sure = "1"; rm.textContent = "Click again to remove"; return; }
+    try { await invoke("remove_account", { id: rm.dataset.acremove }); if (selected === rm.dataset.acremove) selected = null; modal.close(); if (tauri) snap = await invoke("snapshot"); render(); }
+    catch (err) { $("ac-msg").textContent = String(err); }
+    return;
+  }
+  if (t.closest("[data-cpgroup]")) { const g = t.closest("[data-cpgroup]").dataset.cpgroup; document.querySelectorAll("[data-cp]").forEach(c => { if (c.dataset.group === g) c.checked = true; }); return; }
+  if (t.closest("[data-upsave]")) {
+    try { await invoke("save_update_settings", { check: $("up-check").checked, auto: $("up-auto").checked }); modal.close(); }
+    catch (err) { $("up-msg").textContent = String(err); }
+    return;
+  }
+  if (t.closest("[data-upnow]")) {
+    try { $("up-msg").style.color = "var(--muted)"; $("up-msg").textContent = "Looking…"; $("up-msg").textContent = await invoke("install_update_now"); }
+    catch (err) { $("up-msg").style.color = ""; $("up-msg").textContent = String(err); }
+    return;
+  }
+  if (t.closest("[data-altest]")) {
+    $("al-status").textContent = "Sending…";
+    try { await invoke("test_alert", { webhook: $("al-url").value.trim() }); $("al-status").textContent = "Sent. Check the channel."; }
+    catch (err) { $("al-status").textContent = String(err); }
+    return;
+  }
+  if (t.closest("[data-alsave]")) {
+    const off = [...document.querySelectorAll("[data-al]")].filter(c => !c.checked).map(c => Number(c.dataset.al));
+    try { await invoke("save_alert_settings", { settings: { webhook: $("al-url").value.trim(), off } }); modal.close(); }
+    catch (err) { $("al-msg").textContent = String(err); }
+    return;
+  }
+  if (t.closest("[data-wdsave]")) {
+    const minutes = Math.min(180, Math.max(3, Number($("wd-min").value) || 10));
+    try { await invoke("save_alert_settings", { settings: { watchdogOn: $("wd-on").checked, watchdogMinutes: minutes, watchdogAction: Number($("wd-act").value) } }); modal.close(); }
+    catch (err) { $("wd-msg").textContent = String(err); }
+    return;
+  }
+  if (t.closest("[data-gssave]")) {
+    const trigger = Number($("gs-trigger").value), keep = Number($("gs-keep").value);
+    if (!Number.isSafeInteger(trigger) || !Number.isSafeInteger(keep) || keep < 0 || trigger <= keep) { $("gs-msg").textContent = "Whole numbers, with the trigger above the amount kept."; return; }
+    try {
+      const r = await invoke("save_gold_settings", { settings: { storage: $("gs-name").value.trim(), trigger, keep, allow: $("gs-allow").value } });
+      if (r?.warning) { $("gs-msg").textContent = `Saved, but: ${r.warning}`; return; }
+      modal.close();
+      if (settings.id && tab === "settings") loadSettings(settings.id);
+    } catch (err) { $("gs-msg").textContent = String(err); }
+    return;
+  }
+  if (t.closest("[data-gsall]")) {
+    $("gs-status").textContent = await depositNow(snap.accounts.filter(a => a.running).map(a => a.id));
+    return;
+  }
+  if (t.closest("[data-cpnone]")) { document.querySelectorAll("[data-cp]").forEach(c => c.checked = false); return; }
+  const go = t.closest("[data-cpgo]");
+  if (go) {
+    const to = [...document.querySelectorAll("[data-cp]:checked")].map(c => c.dataset.cp);
+    if (!to.length) { $("cp-msg").textContent = "Tick at least one account."; return; }
+    try { const n = await invoke("profile_copy", { from: go.dataset.cpgo, to }); modal.close(); settings.status = `Copied to ${n} character${n === 1 ? "" : "s"}`; settings.ok = true; drawSettings(); }
+    catch (err) { $("cp-msg").textContent = String(err); }
+  }
+});
+$("settings").addEventListener("change", e => {
+  if (e.target.id === "rot-class") { rotationClass = e.target.value; drawSettings(); return; }
+  if (e.target.dataset.buff === "toggle") { skillClick(e.target); return; }
+  if (e.target.dataset.skill) {
+    const path = e.target.dataset.skill, id = Number(e.target.value), s = (settings.skills || []).find(x => Number(x.id) === id);
+    const group = id ? Number(s?.group ?? get(settings.view, path.replace(/^party\.support\./, "support."))?.group ?? 0) : 0;
+    save([[`${path}.id`, id], [`${path}.group`, group]], `${e.target.dataset.label}: ${s?.name || (id ? id : "none")}`);
+    return;
+  }
+  const t = e.target.closest("[data-path]");
+  if (!t) return;
+  let value = t.dataset.kind === "bool" ? t.checked : t.value;
+  if (t.dataset.kind === "int" || t.hasAttribute("data-number")) {
+    value = Number(value);
+    if (!Number.isInteger(value) || (t.min !== "" && (value < Number(t.min) || value > Number(t.max)))) {
+      settings.status = `Not saved: ${what(t)} must be a whole number from ${t.min} to ${t.max}`; settings.ok = false;
+      drawSettings(); return;
+    }
+  }
+  save([[t.dataset.path, value]], what(t));
+});
+
+document.addEventListener("click", async e => {
+  if (e.target.closest("[data-addacct]")) { openAccount(null); return; }
+  if (e.target.closest("[data-createfor]")) { createFor(e.target.closest("[data-createfor]").dataset.createfor); return; }
+  if (e.target.closest("[data-edit]")) { e.stopPropagation(); openAccount(snap.accounts.find(x => x.id === e.target.closest("[data-edit]").dataset.edit)); return; }
+  if (e.target.closest("[data-tab]")) { tab = e.target.closest("[data-tab]").dataset.tab; render(); return; }
+  if (e.target.closest("[data-resetstats]")) { await invoke("reset_stats"); if (tauri) snap = await invoke("snapshot"); else snap.accounts.forEach(a => a.stats && Object.keys(a.stats).forEach(k => a.stats[k] = 0)); render(); return; }
+  if (e.target.closest("[data-center]")) {
+    const a = snap.accounts.find(x => x.id === settings.id), me = a?.me;
+    if (me) save([["hunt.center", { regionId: Number(me.region), x: Number(me.x), y: Number(me.y), z: Number(me.z) }]], `hunt center (region 0x${Number(me.region).toString(16)})`);
+    return;
+  }
+  const dep = e.target.closest("[data-deposit]");
+  if (dep) {
+    e.stopPropagation();
+    const said = await depositNow(dep.dataset.deposit.split(","));
+    dep.title = said; const was = dep.textContent; dep.textContent = said.startsWith("Asked") ? "Asked ✓" : "Not asked"; setTimeout(() => { dep.textContent = was; }, 2500);
+    if (!said.startsWith("Asked")) alert(said);
+    return;
+  }
+  const t = e.target.closest("[data-start],[data-stop],[data-webopen],[data-webclose],[data-sel],[data-gstart],[data-gstop],[data-log]");
+  if (!t) return;
+  if (t.dataset.log) { try { await invoke("open_log", { id: t.dataset.log }); } catch (err) { alert(err); } return; }
+  // Group start: one at a time, a moment apart (the login server limits bursts).
+  if (t.dataset.gstart) {
+    for (const id of t.dataset.gstart.split(",")) {
+      try { await invoke("start", { id }); } catch (err) { console.warn(err); }
+      await new Promise(r => setTimeout(r, 1500));
+    }
+    return;
+  }
+  if (t.dataset.gstop) { for (const id of t.dataset.gstop.split(",")) await invoke("stop", { id }); return; }
+  if (t.dataset.start) { e.stopPropagation(); try { await invoke("start", { id: t.dataset.start }); } catch (err) { alert(err); } return; }
+  if (t.dataset.stop) { e.stopPropagation(); await invoke("stop", { id: t.dataset.stop }); return; }
+  if (t.dataset.webopen || t.dataset.webclose) {
+    e.stopPropagation();
+    const id = t.dataset.webopen || t.dataset.webclose;
+    if (webBusy.has(id)) return;
+    webBusy.add(id); render();
+    try { await invoke(t.dataset.webopen ? "web_open" : "web_close", { id }); } catch (err) { alert(err); }
+    webBusy.delete(id); render();
+    return;
+  }
+  selected = t.dataset.sel; render();
+});
+$("stopall").addEventListener("click", () => invoke("stop_all"));
+
+if (tauri) {
+  tauri.event.listen("snapshot", e => { snap = e.payload; render(); });
+  // Closing: the characters leave the world first (a second close ends it at once).
+  tauri.event.listen("closing", e => {
+    const n = e.payload;
+    $("modalbox").innerHTML = `<h3>Closing NIX Deck</h3><div class="hint" style="font-size:13px">${n ? `${n} character${n === 1 ? "" : "s"} leaving the world… (at most 30 s)` : "Closing…"}</div>
+      <div class="hint" style="font-size:11px;color:var(--muted);margin-top:8px">Close again to quit at once; characters still in the world are then cut off.</div>`;
+    $("modal").hidden = false;
+  });
+  invoke("snapshot").then(s => { snap = s; render(); });
+} else {
+  // Browser preview: a sample snapshot.
+  snap = { inWorld: 2, memory: { privateMB: 38.4 }, accounts: [
+    { id: "1", label: "Mireva", group: "Hanlo", character: "Mireva", hasLogin: true, running: true, phase: "world", pingMs: 226, chatUnread: 3, chatUnreadGm: 1, deaths: 3, reconnects: 1, uptimeS: 4210, stats: { ms: 4012000, xp: 18450231, gold: 2340500, kills: 512, deaths: 3, potions: 288, items: 147, sox: 2 },
+      me: { name: "Mireva", level: 90, hp: "6605/8813", mp: "15011/24237", gold: 37434442, region: 23664, x: 220, z: 950 },
+      monsters: [[23664, 300, 1000, 0], [23664, 150, 820, 1], [23664, 420, 1100, 0], [23664, 90, 1200, 16]],
+      party: { inParty: true, leader: "Hanlo", lead: false, size: 7, cap: 8, down: 1, status: "in Hanlo's party",
+        members: [{ name: "Hanlo", level: 90, hp: 10, leader: true }, { name: "Mireva", level: 90, hp: 7 }, { name: "Yuxi", level: 90, hp: 0 }] },
+      bot: { center: { region: 23664, x: 200, z: 900 }, radius: 600, status: "hunting · target Wing Tribe Attacker · kills 4 · loot 0 (pet 4) · pet ready: 140 empty slots", events: ["351s town: starting the round", "359s town: repair equipment", "364s town: buy 8 HP recovery potion (X-large)", "366s reverse return scroll to the last recall point"] } },
+    { id: "2", label: "Hanlo", group: "Hanlo", character: "", hasLogin: true, running: true, phase: "world", pingMs: 231, deaths: 0, uptimeS: 610, stats: { ms: 540000, xp: 1203000, gold: -35000, kills: 61, deaths: 0, potions: 40, items: 12, sox: 0 },
+      me: { name: "Hanlo", level: 90, hp: "9176/9176", mp: "24734/24734", gold: 238281484, region: 23420, x: 1500, z: 300 },
+      party: { inParty: true, leader: "Hanlo", lead: true, size: 7, cap: 8, down: 0, members: [] },
+      bot: { status: "parked (walk stopped: no walkable route to the spot) · target - · kills 0 · loot 0 (pet 0)", events: [] } },
+    { id: "5", label: "Tobin", group: "", character: "Tobin", hasLogin: true, running: true, phase: "world", pingMs: 259,
+      me: { name: "Tobin", level: 90, hp: "0/10000", mp: "8300/10000", gold: 216002090, region: 23664, x: 700, z: 1300, dead: true },
+      party: { inParty: false, status: "no listing from Saren yet; is Auto-recruit on for that account?" },
+      bot: { status: "hunting · target Wing Tribe Attacker · kills 13 · loot 0 (pet 12)", events: [] } },
+    { id: "3", label: "Saren", group: "", character: "Saren", hasLogin: true, running: false, phase: "" },
+    { id: "4", label: "Kelwin", group: "", character: "", hasLogin: false, running: false, phase: "" }] };
+  selected = "1";
+  render();
+}
+</script>
+</body>
+</html>

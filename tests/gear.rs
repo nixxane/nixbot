@@ -1,0 +1,316 @@
+//! The buff weapon cycle, step by step, with the bag updated as the server's 0xB06D would.
+
+use std::time::{Duration, Instant};
+
+use nix_native::{
+    bot::Bot,
+    cmd,
+    profile::Profile,
+    refs::{self, ItemRef, RefView, SkillRef},
+    wire::Pos,
+    world::{Slot, World},
+};
+
+const BUFF: u32 = 10376;
+const COMBAT_WEAPON: u32 = 100; // a bow (kind 6, two-handed)
+const BUFF_WEAPON: u32 = 200; // a staff (kind 11, two-handed)
+const ONE_HAND_BUFF_WEAPON: u32 = 300; // a dark staff (kind 10, one-handed)
+const SHIELD: u32 = 400;
+
+fn weapon(kind: u32) -> u32 {
+    0x2C | (6 << 7) | (kind << 11)
+}
+
+fn setup(buff_kind: u8) -> (World, RefView, Profile) {
+    let mut refs = RefView::new(refs::empty());
+    refs.local.items.insert(COMBAT_WEAPON, ItemRef { type_flags: weapon(6), name: "Bow".into(), codename: "".into(), params: [0; 4], fields: Default::default() });
+    refs.local.items.insert(BUFF_WEAPON, ItemRef { type_flags: weapon(11), name: "Staff".into(), codename: "".into(), params: [0; 4], fields: Default::default() });
+    refs.local.items.insert(ONE_HAND_BUFF_WEAPON, ItemRef { type_flags: weapon(10), name: "Dark staff".into(), codename: "".into(), params: [0; 4], fields: Default::default() });
+    refs.local.items.insert(8, ItemRef { type_flags: 0x08EC, name: "HP potion".into(), codename: "".into(), params: [300, 0, 0, 0], fields: Default::default() });
+    refs.local.items.insert(SHIELD, ItemRef { type_flags: 0x0C | (4 << 7), name: "Shield".into(), codename: "".into(), params: [0; 4], fields: Default::default() });
+    refs.local.skills.insert(
+        BUFF,
+        SkillRef { group: 672, level: 1, name: "Guard".into(), duration_ms: 60_000, action_ms: 500, weapon_kinds: [buff_kind, 255], ..Default::default() },
+    );
+    let mut w = World::default();
+    w.me.gid = 100_003;
+    w.me.hp = 1000;
+    w.me.max_hp = 1000;
+    w.me.mp = 500;
+    w.me.max_mp = 500;
+    w.me.pos = Pos { region: 25256, x: 1000.0, y: 0.0, z: 450.0 };
+    w.equipment_slots = 13;
+    w.inventory_slots = 45;
+    w.combat.learned = vec![BUFF];
+    w.bag.insert(6, Slot { ref_id: COMBAT_WEAPON, qty: 1, ..Default::default() });
+    w.bag.insert(20, Slot { ref_id: BUFF_WEAPON, qty: 1, ..Default::default() });
+    w.bag.insert(21, Slot { ref_id: ONE_HAND_BUFF_WEAPON, qty: 1, ..Default::default() });
+    w.bag.insert(30, Slot { ref_id: 8, qty: 50, ..Default::default() }); // HP potions
+    let mut p = Profile::default();
+    p.center = Some(w.me.pos);
+    p.buffs = vec![(BUFF, 672, 3)];
+    p.buff_swap = true;
+    (w, refs, p)
+}
+
+/// What the server does on 0x706D: the two slots trade contents.
+fn server_move(w: &mut World, (op, p): &(u16, Vec<u8>)) {
+    assert_eq!(*op, 0x706D);
+    let (src, dst) = (p[1], p[2]);
+    let a = w.bag.remove(&src);
+    let b = w.bag.remove(&dst);
+    if let Some(a) = a {
+        w.bag.insert(dst, a);
+    }
+    if let Some(b) = b {
+        w.bag.insert(src, b);
+    }
+}
+
+#[test]
+fn wears_the_buff_weapon_casts_and_wears_the_combat_weapon_again() {
+    let (mut w, refs, p) = setup(11);
+    let mut bot = Bot::new(p, w.me.pos);
+    let mut t = Instant::now();
+    let mut step = |bot: &mut Bot, w: &World| {
+        t += Duration::from_millis(400);
+        (bot.tick(w, &refs, None, t), t)
+    };
+    // Stand still and start the cycle.
+    let (f, _) = step(&mut bot, &w);
+    assert_eq!(f, vec![cmd::move_to(1, w.me.pos)]);
+    // Wear the staff from slot 20.
+    let (f, _) = step(&mut bot, &w);
+    assert_eq!(f, vec![cmd::move_item(20, 6)]);
+    server_move(&mut w, &f[0]);
+    // Confirmed: equip step done, then the buff is cast on self.
+    let (f, _) = step(&mut bot, &w);
+    assert!(f.is_empty());
+    let (f, at) = step(&mut bot, &w);
+    assert_eq!(f, vec![cmd::skill(BUFF, None)]);
+    w.combat.last_cast_accept = Some((at, BUFF));
+    // Wait out the cast, then wear the bow again (it now sits in slot 20).
+    let mut back = vec![];
+    for _ in 0..6 {
+        let (f, _) = step(&mut bot, &w);
+        if !f.is_empty() {
+            back = f;
+            break;
+        }
+    }
+    assert_eq!(back, vec![cmd::move_item(20, 6)]);
+    server_move(&mut w, &back[0]);
+    let (_, _) = step(&mut bot, &w);
+    assert_eq!(w.bag[&6].ref_id, COMBAT_WEAPON);
+    assert!(bot.events.iter().any(|e| e.contains("combat weapon back in slot 6")), "{:?}", bot.events);
+}
+
+#[test]
+fn two_handed_buff_weapon_takes_the_shield_off_first_and_puts_it_back() {
+    let (mut w, refs, p) = setup(11);
+    // Combat gear: a one-handed dark staff (kind 10) with a shield.
+    w.bag.insert(6, Slot { ref_id: ONE_HAND_BUFF_WEAPON, qty: 1, ..Default::default() });
+    w.bag.remove(&21);
+    w.bag.insert(22, Slot { ref_id: COMBAT_WEAPON, qty: 1, ..Default::default() });
+    w.bag.insert(7, Slot { ref_id: SHIELD, qty: 1, ..Default::default() });
+    let mut bot = Bot::new(p, w.me.pos);
+    let mut t = Instant::now();
+    let mut sent = vec![];
+    for i in 0..40 {
+        t += Duration::from_millis(400);
+        let f = bot.tick(&w, &refs, None, t);
+        for fr in &f {
+            if fr.0 == 0x706D {
+                server_move(&mut w, fr);
+                sent.push((fr.1[1], fr.1[2]));
+            } else if fr.0 == 0x72CD {
+                w.combat.last_cast_accept = Some((t, BUFF));
+            }
+        }
+        if i > 3 && bot.events.iter().any(|e| e.contains("weapon cycle:")) {
+            break;
+        }
+    }
+    // Shield off to the first free bag slot (13), staff on, then dark staff and shield back.
+    assert_eq!(sent, vec![(7, 13), (20, 6), (20, 6), (13, 7)], "{:?}", bot.events);
+    assert_eq!(w.bag[&6].ref_id, ONE_HAND_BUFF_WEAPON);
+    assert_eq!(w.bag[&7].ref_id, SHIELD);
+}
+
+#[test]
+fn no_fitting_weapon_skips_the_cycle_without_casting() {
+    let (mut w, refs, p) = setup(12); // needs a crossbow; none carried
+    w.bag.remove(&20);
+    w.bag.remove(&21);
+    let mut bot = Bot::new(p, w.me.pos);
+    let f = bot.tick(&w, &refs, None, Instant::now());
+    assert!(f.iter().all(|fr| fr.0 != 0x72CD), "must not cast a buff the worn weapon cannot");
+    assert!(bot.events.iter().any(|e| e.contains("weapon cycle skipped")), "{:?}", bot.events);
+}
+
+#[test]
+fn no_swap_while_attacked() {
+    let (mut w, refs, p) = setup(11);
+    let now = Instant::now();
+    w.combat.attackers.insert(400_001, now);
+    let mut bot = Bot::new(p, w.me.pos);
+    let f = bot.tick(&w, &refs, None, now);
+    assert!(f.iter().all(|fr| fr.0 != 0x706D && fr.0 != 0x0009));
+}
+
+#[test]
+fn an_unconfirmed_restore_move_is_sent_again_not_claimed_done() {
+    let (mut w, refs, p) = setup(11);
+    let mut bot = Bot::new(p, w.me.pos);
+    let mut t = Instant::now();
+    let mut restores = 0;
+    let mut done_at_restore = None;
+    for i in 0..80 {
+        t += Duration::from_millis(400);
+        let f = bot.tick(&w, &refs, None, t);
+        for fr in &f {
+            if fr.0 == 0x72CD {
+                w.combat.last_cast_accept = Some((t, BUFF));
+            } else if fr.0 == 0x706D {
+                let staff_on = w.bag.get(&6).map(|s| s.ref_id) == Some(BUFF_WEAPON);
+                if staff_on && fr.1[2] == 6 {
+                    restores += 1;
+                    // The first restore move is never answered; the second one is.
+                    if restores >= 2 {
+                        server_move(&mut w, fr);
+                    }
+                } else {
+                    server_move(&mut w, fr);
+                }
+            }
+        }
+        if restores == 1 && done_at_restore.is_none() {
+            done_at_restore = Some(i);
+            assert!(!bot.events.iter().any(|e| e.contains("back in slot 6")), "{:?}", bot.events);
+        }
+        if bot.events.iter().any(|e| e.starts_with("weapon cycle:")) {
+            break;
+        }
+    }
+    assert_eq!(restores, 2, "the restore move goes out again: {:?}", bot.events);
+    assert!(bot.events.iter().any(|e| e.contains("restore move 20→6 not confirmed") && e.contains("combat weapon back in slot 6")), "{:?}", bot.events);
+    assert_eq!(w.bag[&6].ref_id, COMBAT_WEAPON);
+}
+
+#[test]
+fn a_restore_never_confirmed_ends_saying_the_weapon_is_not_worn() {
+    let (mut w, refs, p) = setup(11);
+    let mut bot = Bot::new(p, w.me.pos);
+    let mut t = Instant::now();
+    let mut restores = 0;
+    for _ in 0..200 {
+        t += Duration::from_millis(400);
+        let f = bot.tick(&w, &refs, None, t);
+        for fr in &f {
+            if fr.0 == 0x72CD {
+                w.combat.last_cast_accept = Some((t, BUFF));
+            } else if fr.0 == 0x706D {
+                if w.bag.get(&6).map(|s| s.ref_id) == Some(BUFF_WEAPON) {
+                    restores += 1; // never answered
+                } else {
+                    server_move(&mut w, fr);
+                }
+            }
+        }
+        if bot.events.iter().any(|e| e.starts_with("weapon cycle:")) {
+            break;
+        }
+    }
+    assert_eq!(restores, 3, "{:?}", bot.events);
+    assert!(bot.events.iter().any(|e| e.contains("combat weapon still not worn: move 20→6 not confirmed 3 times")), "{:?}", bot.events);
+    assert!(!bot.events.iter().any(|e| e.contains("back in slot 6") || e.contains("back on")), "{:?}", bot.events);
+}
+
+const ATTACK: u32 = 8769;
+
+/// A wizard: the attack rotation needs a two-handed staff (kind 11); no buffs.
+fn wizard() -> (World, RefView, Profile) {
+    let (mut w, mut refs, mut p) = setup(11);
+    refs.local.skills.insert(
+        ATTACK,
+        SkillRef { group: 900, level: 1, name: "Fire".into(), action_ms: 500, target_required: true, weapon_kinds: [11, 255], ..Default::default() },
+    );
+    w.combat.learned = vec![ATTACK];
+    p.buffs = vec![];
+    p.rotations.insert("normal".into(), vec![(ATTACK, 0)]);
+    w.bag.remove(&6);
+    (w, refs, p)
+}
+
+#[test]
+fn guard_wears_a_fitting_staff_when_the_weapon_slot_is_empty() {
+    let (mut w, refs, p) = wizard();
+    let mut bot = Bot::new(p, w.me.pos);
+    let mut t = Instant::now();
+    let mut moves = vec![];
+    for _ in 0..20 {
+        t += Duration::from_millis(400);
+        for fr in bot.tick(&w, &refs, None, t) {
+            if fr.0 == 0x706D {
+                moves.push((fr.1[1], fr.1[2]));
+                server_move(&mut w, &fr);
+            }
+        }
+        if bot.events.iter().any(|e| e.starts_with("weapon guard: combat weapon back")) {
+            break;
+        }
+    }
+    assert_eq!(moves, vec![(20, 6)], "{:?}", bot.events);
+    assert_eq!(w.bag[&6].ref_id, BUFF_WEAPON);
+    assert!(bot.events.iter().any(|e| e.contains("weapon guard: no weapon worn; wearing Staff from slot 20")), "{:?}", bot.events);
+}
+
+#[test]
+fn guard_swaps_out_a_weapon_the_rotation_cannot_use() {
+    let (mut w, refs, p) = wizard();
+    w.bag.insert(6, Slot { ref_id: COMBAT_WEAPON, qty: 1, ..Default::default() }); // a bow
+    let mut bot = Bot::new(p, w.me.pos);
+    let mut t = Instant::now();
+    let mut moves = vec![];
+    for _ in 0..20 {
+        t += Duration::from_millis(400);
+        for fr in bot.tick(&w, &refs, None, t) {
+            if fr.0 == 0x706D {
+                moves.push((fr.1[1], fr.1[2]));
+                server_move(&mut w, &fr);
+            }
+        }
+    }
+    assert_eq!(moves, vec![(20, 6)], "{:?}", bot.events);
+    assert!(bot.events.iter().any(|e| e.contains("Bow cannot cast the attack skills")), "{:?}", bot.events);
+}
+
+#[test]
+fn guard_waits_while_attacked() {
+    let (w0, refs, p) = wizard();
+    let mut w = w0;
+    let mut bot = Bot::new(p, w.me.pos);
+    let mut t = Instant::now();
+    for _ in 0..20 {
+        t += Duration::from_millis(400);
+        w.combat.attackers.insert(400_001, t);
+        let f = bot.tick(&w, &refs, None, t);
+        assert!(f.iter().all(|fr| fr.0 != 0x706D), "{f:?}");
+    }
+    assert!(!bot.events.iter().any(|e| e.contains("weapon guard")), "{:?}", bot.events);
+}
+
+#[test]
+fn guard_does_nothing_when_the_right_weapon_is_worn() {
+    let (mut w, refs, p) = wizard();
+    w.bag.remove(&20);
+    w.bag.insert(6, Slot { ref_id: BUFF_WEAPON, qty: 1, ..Default::default() });
+    let mut bot = Bot::new(p, w.me.pos);
+    let mut t = Instant::now();
+    for _ in 0..20 {
+        t += Duration::from_millis(400);
+        let f = bot.tick(&w, &refs, None, t);
+        assert!(f.iter().all(|fr| fr.0 != 0x706D && fr.0 != 0x0009), "{f:?}");
+    }
+    assert!(!bot.events.iter().any(|e| e.contains("weapon guard")), "{:?}", bot.events);
+}

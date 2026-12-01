@@ -1,0 +1,356 @@
+//! Editing a character's bot profile from the deck (profile_rules.rs holds the rules): the record file
+//! (`headless\profiles\<hex name>.json`), copies of it, and the current values (after defaults) for the
+//! settings panel.
+//!
+//! Added here: the Item Mall buyer, `hunt.travel`, the party heals (`party.support`) and zero-setup
+//! leveling's switches (`leveling.*`), so the deck can set them. Mastery and stat-point settings are not
+//! edited: leveling's build (training.rs) decides those.
+
+use std::path::PathBuf;
+
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::{json, Map, Value};
+
+use crate::profile_rules::{self, is_name, is_place, is_skill, is_skills, Answer};
+
+/// The rotation lists the bot reads (bot.rs: titan uses unique, a party giant giant).
+const ROTATION_LISTS: &[&str] = &["normal", "champion", "giant", "party", "elite", "unique"];
+
+/// The settings this deck adds to the ones `profile_rules` knows.
+fn added(path: &str, v: &Value) -> Answer {
+    let whole = |lo: i64, hi: i64| v.as_i64().is_some_and(|n| n >= lo && n <= hi);
+    let ok = match path.split('.').collect::<Vec<_>>()[..] {
+        ["macro", "rotations", list] if ROTATION_LISTS.contains(&list) => is_skills(v),
+        ["macro", "buffs"] => is_skills(v),
+        ["macro", "imbue"] => is_skill(v),
+        ["macro", "imbueBeforeAttack"] | ["hunt", "travel"] => v.is_boolean(),
+        ["mall", "on"] | ["mall", "hp" | "mp" | "damageInc" | "damageAbs" | "reverse" | "pet", "on"] => v.is_boolean(),
+        ["mall", "budgetSilk"] => whole(0, 1_000_000),
+        ["mall", "hp" | "mp" | "damageInc" | "damageAbs" | "reverse", "low"] => whole(0, 10000),
+        ["mall", "hp" | "mp" | "damageInc" | "damageAbs" | "reverse", "target"] => whole(1, 10000),
+        // Zero-setup leveling (leveling.rs, training.rs), and the return point's town (written by the bot).
+        ["leveling", "on" | "spots" | "gear" | "accessories" | "sellOld" | "move" | "skills"] => v.is_boolean(),
+        ["leveling", "reserve"] => whole(0, 1_000_000_000),
+        ["leveling", "home"] => is_name(v),
+        // The level from which leveling goes back as the player's own characters do (0 never), and the
+        // last return-scroll point (written by the bot).
+        ["leveling", "regularFrom"] => whole(0, 140),
+        ["leveling", "recall"] => is_place(v),
+        // Auto-equip (town.rs auto_equip): absent means leveling.on.
+        ["items", "autoEquip"] => v.is_boolean(),
+        ["party", "support", "enabled"] => v.is_boolean(),
+        ["party", "support", "range"] => whole(5, 60),
+        ["party", "support", "heal" | "group" | "mpHeal" | "mpGroup", "pct"] => whole(10, 95),
+        ["party", "support", "heal" | "mpHeal", "self"] => v.is_boolean(),
+        ["party", "support", "group" | "mpGroup", "count"] => whole(2, 8),
+        ["party", "support", "heal" | "group" | "mpHeal" | "mpGroup", "id" | "group"] => whole(0, 1_000_000),
+        // Gold storage (exchange.rs): this character keeps the deck's gold.
+        ["goldStorage", "on"] => v.is_boolean(),
+        _ => return Answer::NotMine,
+    };
+    if ok {
+        Answer::Yes
+    } else {
+        Answer::No
+    }
+}
+
+/// Put (path, value) edits into a raw profile; one refused edit refuses them all.
+pub fn apply_edits(profile: &mut Value, edits: &[(String, Value)]) -> Result<()> {
+    profile_rules::apply(profile, edits, &added)
+}
+
+/// Apply edits to a character's stored record and save it: the new record.
+pub fn edit(character: &str, edits: &[(String, Value)]) -> Result<Value> {
+    profile_rules::edit(character, edits, &added)
+}
+
+/// A backup file becomes the character's record.
+pub fn import(character: &str, text: &str, file_name: &str) -> Result<Value> {
+    profile_rules::import(character, text, file_name)
+}
+
+pub fn file_for(character: &str) -> Result<PathBuf> {
+    crate::profile::path_for(character).ok_or_else(|| anyhow!("LOCALAPPDATA is not set"))
+}
+
+/// The stored record ({character, ..., profile}).
+pub fn load_record(character: &str) -> Result<Value> {
+    let file = file_for(character)?;
+    let text = std::fs::read_to_string(&file).with_context(|| format!("No settings for {character} (import them in NIX Deck first)"))?;
+    let v: Value = serde_json::from_str(&text).context("The settings file is not JSON")?;
+    if !v["profile"].is_object() {
+        bail!("The settings file has no profile");
+    }
+    Ok(v)
+}
+
+/// A readable name from a skill codename: SKILL_CH_WATER_RESURRECTION_D_04 → "Water Resurrection D 4".
+pub fn pretty(codename: &str) -> String {
+    let parts: Vec<&str> = codename.split('_').filter(|p| !p.is_empty()).collect();
+    let skip = |p: &str| matches!(p, "SKILL" | "CH" | "EU" | "MALL");
+    parts
+        .iter()
+        .filter(|p| !skip(p))
+        .map(|p| {
+            if let Ok(n) = p.parse::<u32>() {
+                n.to_string()
+            } else if p.len() == 1 {
+                p.to_string()
+            } else {
+                let lower = p.to_lowercase();
+                let mut c = lower.chars();
+                c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The learned skills a picker offers: per group the highest learned level, with what it is for
+/// (attack: needs a monster target; buff: lasts on the caster).
+pub fn learned_skills(learned: &[u32], refs: &crate::refs::RefView) -> Vec<Value> {
+    let mut best: std::collections::HashMap<u32, (u32, u32)> = std::collections::HashMap::new();
+    for &id in learned {
+        let Some(s) = refs.skill(id) else { continue };
+        if s.basic_attack {
+            continue;
+        }
+        let e = best.entry(s.group).or_insert((s.level, id));
+        if s.level > e.0 {
+            *e = (s.level, id);
+        }
+    }
+    let mut out: Vec<Value> = best
+        .into_iter()
+        .filter_map(|(group, (level, id))| {
+            let s = refs.skill(id)?;
+            let attack = s.target_required && !s.target_self && s.targets & 4 != 0;
+            let buff = !attack && s.duration_ms > 0;
+            // Castable on a party member (ally 16, party 32), and without a target, for the heal pickers.
+            let friend = !s.ground && s.target_required && s.targets & (16 | 32) != 0;
+            let area = !s.ground && !s.target_required;
+            Some(json!({ "id": id, "group": group, "level": level, "name": pretty(&s.name), "code": &*s.name, "attack": attack, "buff": buff, "friend": friend, "area": area, "mp": s.mp }))
+        })
+        .collect();
+    out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    out
+}
+
+/// A new character's settings (Create characters): the template's, with zero-setup leveling on and
+/// starting from Jangan (its return point), its own rotation and buffs to come from leveling, and
+/// nothing that belongs to the template's play: no party to join, no Item Mall purchases.
+pub fn new_leveler(template: &str, character: &str) -> Result<()> {
+    copy(template, character)?;
+    let towns = crate::town::towns();
+    let arrival = towns.iter().find(|t| t.key == "CH").ok_or_else(|| anyhow!("no Jangan in the town table"))?.arrival;
+    // The level 1 spot near Jangan, so the first walk out of town is the long one along the game's
+    // route corridors (the town's own short straight walk catches on the palace stairs).
+    let jangan = crate::leveling::Spots::default().spot(&crate::leveling::data().spots, 1, &arrival, &arrival, &arrival).map(|p| p.spot.pos).unwrap_or(arrival);
+    let mut edits: Vec<(String, Value)> = vec![
+        ("leveling.on".into(), json!(true)),
+        ("potion.speedScroll".into(), json!(true)),
+        ("leveling.home".into(), json!("CH")),
+        // Gear before gold: a new character's income would not clear the usual 5000 for a long time.
+        ("leveling.reserve".into(), json!(1000)),
+        // Party mobs give the most XP and gold (x9 gold heaps); the template may have them off.
+        ("hunt.classes.party".into(), json!(true)),
+        ("hunt.center".into(), json!({ "regionId": jangan.region, "x": jangan.x, "y": jangan.y, "z": jangan.z })),
+        ("party.joinMain".into(), json!(false)),
+        ("party.autoRecruit".into(), json!(false)),
+        ("party.autoAcceptMatching".into(), json!(false)),
+        ("party.support.enabled".into(), json!(false)),
+        // The Item Mall buys only the pickup pet (88 silk); the template's bags and scrolls stay off.
+        ("mall.on".into(), json!(false)),
+        ("mall.pet.on".into(), json!(true)),
+        ("mall.budgetSilk".into(), json!(88)),
+        ("mall.reverse.on".into(), json!(false)),
+        ("macro.buffs".into(), json!([])),
+    ];
+    for c in ROTATION_LISTS {
+        edits.push((format!("macro.rotations.{c}"), json!([])));
+    }
+    edit(character, &edits)?;
+    // The pickup pet collects once it is out (leveling buys one at level 5); until then the
+    // character picks up what the pet would (loot.rs pet_or_character).
+    profile_rules::update(character, |record| {
+        if let Some(pickup) = record["profile"]["hunt"]["pickup"].as_object_mut() {
+            pickup.insert("collector".into(), json!("pet"));
+            pickup.insert("by".into(), json!({}));
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// leveling.home is the game's return point for this character (the bot writes it when the
+/// server confirms one), and leveling.recall the game's last return-scroll point: game state, not
+/// settings. A copied or imported profile keeps the target's own, and never takes the source's.
+pub fn keep_own_home(before: Option<&Value>, profile: &mut Value) {
+    let own = |key: &str, ok: fn(&Value) -> bool| before.map(|b| b["profile"]["leveling"][key].clone()).filter(ok);
+    let kept = [("home", own("home", Value::is_string)), ("recall", own("recall", Value::is_object))];
+    if let Some(l) = profile.get_mut("leveling").and_then(Value::as_object_mut) {
+        for (key, value) in kept {
+            match value {
+                Some(v) => {
+                    l.insert(key.into(), v);
+                }
+                None => {
+                    l.remove(key);
+                }
+            }
+        }
+    }
+}
+
+/// NIX Deck "Copy bot settings": the source's profile becomes the target's, keeping the target's
+/// own town section (locked slots).
+pub fn copy(source: &str, target: &str) -> Result<()> {
+    let from = load_record(source)?;
+    let mut profile = from["profile"].clone();
+    profile_rules::update(target, |record| {
+        let before = record.is_object().then(|| record.clone());
+        if let Some(before) = before.as_ref().filter(|b| b["profile"]["town"].is_object()) {
+            profile["town"] = before["profile"]["town"].clone();
+        } else if let Some(p) = profile.as_object_mut() {
+            p.remove("town");
+        }
+        keep_own_home(before.as_ref(), &mut profile);
+        *record = json!({
+            "character": target,
+            "fileName": format!("copied from {source}"),
+            "version": from["version"],
+            "importedAt": crate::logfile::iso_now(),
+            "profile": profile,
+        });
+        Ok(())
+    })?;
+    Ok(())
+}
+
+fn at<'a>(v: &'a Value, path: &str) -> &'a Value {
+    path.split('.').fold(v, |n, k| &n[k])
+}
+
+/// The settings panel's values, after the native bot's defaults (profile.rs, town.rs, party.rs,
+/// mall.rs). `skills` names buffs by skill id.
+pub fn view(record: &Value, skill_name: &dyn Fn(u32) -> Option<String>) -> Value {
+    let p = &record["profile"];
+    let b = |path: &str, d: bool| at(p, path).as_bool().unwrap_or(d);
+    let n = |path: &str, d: i64| at(p, path).as_i64().unwrap_or(d);
+    let s = |path: &str, d: &str| at(p, path).as_str().unwrap_or(d).to_string();
+    let supply = |k: &str, low: i64, target: i64| json!({ "on": b(&format!("potion.restock.{k}.on"), false), "low": n(&format!("potion.restock.{k}.low"), low), "target": n(&format!("potion.restock.{k}.target"), target) });
+    let mall = |k: &str, low: i64, target: i64| json!({ "on": b(&format!("mall.{k}.on"), false), "low": n(&format!("mall.{k}.low"), low), "target": n(&format!("mall.{k}.target"), target) });
+    let heal = |k: &str, extra: &str, d: Value| {
+        let id = n(&format!("party.support.{k}.id"), 0);
+        let name = (id > 0).then(|| skill_name(id as u32).map(|n| pretty(&n))).flatten().unwrap_or_default();
+        let value = if d.is_boolean() { json!(b(&format!("party.support.{k}.{extra}"), false)) } else { json!(n(&format!("party.support.{k}.{extra}"), d.as_i64().unwrap_or(2))) };
+        json!({ "id": id, "group": n(&format!("party.support.{k}.group"), 0), "pct": n(&format!("party.support.{k}.pct"), 60), extra: value, "name": name })
+    };
+    // bot.rs: no classes set means every class; once any is set, a missing one is off.
+    let any = p["hunt"]["classes"].as_object().is_some_and(|m| !m.is_empty());
+    let classes: Map<String, Value> = profile_rules::monster_classes().iter().map(|c| (c.to_string(), json!(b(&format!("hunt.classes.{c}"), !any)))).collect();
+    let buffs: Vec<Value> = p["macro"]["buffs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| {
+            let id = x["id"].as_u64()? as u32;
+            Some(json!({ "group": x["group"], "id": id, "enabled": x["enabled"].as_bool().unwrap_or(true), "name": skill_name(id).map(|n| pretty(&n)).unwrap_or_default(), "entry": x }))
+        })
+        .collect();
+    json!({
+        "character": record["character"],
+        "editedAt": record["editedAt"],
+        "hunt": {
+            "center": p["hunt"]["center"],
+            "radius": n("hunt.radius", 300),
+            "onDeath": s("hunt.onDeath", "stop"),
+            "classes": classes,
+            "travel": b("hunt.travel", true),
+        },
+        "potion": {
+            "enabled": b("potion.enabled", true),
+            "hp": { "on": b("potion.hp.on", false), "pct": n("potion.hp.pct", 60) },
+            "mp": { "on": b("potion.mp.on", false), "pct": n("potion.mp.pct", 40) },
+            "vigor": { "on": b("potion.vigor.on", false), "hpPct": n("potion.vigor.hpPct", 0), "mpPct": n("potion.vigor.mpPct", 0) },
+            "cure": { "on": b("potion.cure.on", false) },
+            "speedScroll": b("potion.speedScroll", false),
+        },
+        "town": {
+            "enabled": b("potion.restock.town.enabled", false),
+            "storeSox": b("potion.restock.town.storeSox", true),
+            "sellBag": b("potion.restock.town.sellBag", false),
+            "sellStar": b("potion.restock.town.sellStar", false),
+            "petFull": b("potion.restock.town.petFull", true),
+            "petFree": n("potion.restock.town.petFree", 1),
+            "broken": b("potion.restock.town.broken", true),
+            "wear": { "on": b("potion.restock.town.wear.on", false), "pct": n("potion.restock.town.wear.pct", 15) },
+            "noXp": { "on": b("potion.restock.town.noXp.on", false), "minutes": n("potion.restock.town.noXp.minutes", 10) },
+            "every": { "on": b("potion.restock.town.every.on", false), "minutes": n("potion.restock.town.every.minutes", 60) },
+            "keep": s("potion.restock.town.keep", ""),
+            "storeLevels": s("potion.restock.town.storeLevels", ""),
+            "supplies": { "hp": supply("hp", 20, 0), "mp": supply("mp", 20, 0), "vigor": supply("vigor", 20, 0), "cure": supply("cure", 20, 0) },
+        },
+        "party": {
+            "joinMain": b("party.joinMain", false),
+            "mainName": s("party.mainName", ""),
+            "autoRecruit": b("party.autoRecruit", false),
+            "autoAcceptMatching": b("party.autoAcceptMatching", false),
+            "title": s("party.title", ""),
+            "min": n("party.min", 1),
+            "max": n("party.max", 90),
+            "purpose": n("party.purpose", 0),
+            "acceptNames": s("party.acceptNames", ""),
+            "acceptRes": b("party.acceptRes", false),
+            "autoRes": b("party.autoRes", false),
+            "resRadius": n("party.resRadius", 600),
+            "expShare": b("party.expShare", false),
+            "itemShare": b("party.itemShare", false),
+            "levelGroups": b("party.levelGroups", true),
+        },
+        "leveling": {
+            "on": b("leveling.on", false),
+            "spots": b("leveling.spots", true),
+            "gear": b("leveling.gear", true),
+            "accessories": b("leveling.accessories", true),
+            "sellOld": b("leveling.sellOld", true),
+            "move": b("leveling.move", true),
+            "skills": b("leveling.skills", true),
+            "reserve": n("leveling.reserve", 5000),
+            "regularFrom": n("leveling.regularFrom", 60),
+            "home": s("leveling.home", ""),
+        },
+        "items": {
+            "autoEquip": b("items.autoEquip", b("leveling.on", false)),
+        },
+        "support": {
+            "enabled": b("party.support.enabled", false),
+            "range": n("party.support.range", 30),
+            "heal": heal("heal", "self", json!(false)),
+            "group": heal("group", "count", json!(2)),
+            "mpHeal": heal("mpHeal", "self", json!(false)),
+            "mpGroup": heal("mpGroup", "count", json!(2)),
+        },
+        "mall": {
+            "on": b("mall.on", false),
+            "budgetSilk": n("mall.budgetSilk", 0),
+            "pet": { "on": b("mall.pet.on", false) },
+            "reverse": mall("reverse", 1, 5),
+            "resurrect": mall("resurrect", 5, 20),
+            "hp": mall("hp", 10, 1000),
+            "mp": mall("mp", 10, 1000),
+            "damageInc": mall("damageInc", 5, 20),
+            "damageAbs": mall("damageAbs", 5, 20),
+        },
+        "goldStorage": { "on": b("goldStorage.on", false) },
+        "buffs": buffs,
+        "rotations": ROTATION_LISTS.iter().map(|c| {
+            let list: Vec<Value> = p["macro"]["rotations"][*c].as_array().into_iter().flatten().filter_map(|x| {
+                let id = x["id"].as_u64()? as u32;
+                Some(json!({ "id": id, "group": x["group"], "name": skill_name(id).map(|n| pretty(&n)).unwrap_or_default() }))
+            }).collect();
+            (c.to_string(), Value::Array(list))
+        }).collect::<Map<String, Value>>(),
+    })
+}

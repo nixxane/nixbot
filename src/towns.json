@@ -1,0 +1,237 @@
+[
+ {
+  "key": "EU",
+  "name": "Constantinople",
+  "arrival": {
+   "regionId": 26959,
+   "x": 950.0,
+   "y": 84.0,
+   "z": 1070.0
+  },
+  "services": {
+   "storage": {
+    "refObjId": 7503,
+    "regionId": 26959,
+    "x": 1348.9,
+    "y": 80.0,
+    "z": 845.88
+   },
+   "vendor": {
+    "refObjId": 7497,
+    "regionId": 26959,
+    "x": 1338.79,
+    "y": 84.09,
+    "z": 1400.89
+   },
+   "smith": {
+    "refObjId": 7495,
+    "regionId": 26959,
+    "x": 784.69,
+    "y": 83.46,
+    "z": 1532.71
+   },
+   "trade": {
+    "refObjId": 7500,
+    "regionId": 26959,
+    "x": 351.01,
+    "y": 80.4,
+    "z": 228.24
+   },
+   "gate": {
+    "refObjId": 19074,
+    "regionId": 26959,
+    "x": 700.0,
+    "y": 80.0,
+    "z": 886.0
+   }
+  }
+ },
+ {
+  "key": "WC",
+  "name": "Donwhang",
+  "arrival": {
+   "regionId": 26265,
+   "x": 957.0,
+   "y": -80.0,
+   "z": 1508.0
+  },
+  "services": {
+   "storage": {
+    "refObjId": 2058,
+    "regionId": 26265,
+    "x": 1260.35,
+    "y": -105.81,
+    "z": 696.9
+   },
+   "vendor": {
+    "refObjId": 2053,
+    "regionId": 26265,
+    "x": 597.25,
+    "y": -106.46,
+    "z": 1134.97
+   },
+   "smith": {
+    "refObjId": 2051,
+    "regionId": 26265,
+    "x": 1197.69,
+    "y": -106.67,
+    "z": 1217.7
+   },
+   "trade": {
+    "refObjId": 2059,
+    "regionId": 26265,
+    "x": 393.06,
+    "y": -106.62,
+    "z": 1560.31
+   },
+   "gate": {
+    "refObjId": 2095,
+    "regionId": 26521,
+    "x": 962.0,
+    "y": -105.81,
+    "z": 8.0
+   }
+  }
+ },
+ {
+  "key": "KT",
+  "name": "Hotan",
+  "arrival": {
+   "regionId": 23687,
+   "x": 1138.0,
+   "y": 250.0,
+   "z": 153.0
+  },
+  "services": {
+   "storage": {
+    "refObjId": 2083,
+    "regionId": 23687,
+    "x": 1134.28,
+    "y": 243.75,
+    "z": 610.79
+   },
+   "vendor": {
+    "refObjId": 2074,
+    "regionId": 23687,
+    "x": 832.16,
+    "y": 243.86,
+    "z": 1093.64
+   },
+   "smith": {
+    "refObjId": 2072,
+    "regionId": 23687,
+    "x": 501.58,
+    "y": 243.58,
+    "z": 766.27
+   },
+   "trade": {
+    "refObjId": 2077,
+    "regionId": 23687,
+    "x": 1515.55,
+    "y": 243.99,
+    "z": 904.55
+   },
+   "gate": {
+    "refObjId": 2096,
+    "regionId": 23687,
+    "x": 1131.0,
+    "y": 243.75,
+    "z": 488.0
+   }
+  }
+ },
+ {
+  "key": "CH",
+  "name": "Jangan",
+  "arrival": {
+   "regionId": 25000,
+   "x": 969.0,
+   "y": 0.0,
+   "z": 1369.0
+  },
+  "services": {
+   "storage": {
+    "refObjId": 2014,
+    "regionId": 25000,
+    "x": 980.35,
+    "y": -32.52,
+    "z": 989.19
+   },
+   "vendor": {
+    "refObjId": 2005,
+    "regionId": 25000,
+    "x": 1584.08,
+    "y": 0.0,
+    "z": 1407.29
+   },
+   "smith": {
+    "refObjId": 2003,
+    "regionId": 25000,
+    "x": 332.73,
+    "y": 0.0,
+    "z": 1406.7
+   },
+   "trade": {
+    "refObjId": 2010,
+    "regionId": 25000,
+    "x": 1760.32,
+    "y": 11.0,
+    "z": 480.22
+   },
+   "gate": {
+    "refObjId": 2094,
+    "regionId": 25000,
+    "x": 1254.0,
+    "y": -32.52,
+    "z": 1374.0
+   }
+  }
+ },
+ {
+  "key": "CA",
+  "name": "Samarkand",
+  "arrival": {
+   "regionId": 27244,
+   "x": 270.0,
+   "y": 180.0,
+   "z": 1421.0
+  },
+  "services": {
+   "storage": {
+    "refObjId": 7537,
+    "regionId": 27244,
+    "x": 563.43,
+    "y": 180.0,
+    "z": 1131.66
+   },
+   "vendor": {
+    "refObjId": 7532,
+    "regionId": 27243,
+    "x": 1426.07,
+    "y": 180.0,
+    "z": 1851.0
+   },
+   "smith": {
+    "refObjId": 7530,
+    "regionId": 27499,
+    "x": 1762.61,
+    "y": 180.0,
+    "z": 809.78
+   },
+   "trade": {
+    "refObjId": 7535,
+    "regionId": 27244,
+    "x": 837.14,
+    "y": 180.0,
+    "z": 1823.25
+   },
+   "gate": {
+    "refObjId": 19075,
+    "regionId": 27499,
+    "x": 1917.0,
+    "y": 180.0,
+    "z": 108.0
+   }
+  }
+ }
+]

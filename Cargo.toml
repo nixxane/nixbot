@@ -1,0 +1,42 @@
+[package]
+name = "nix-native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+default-run = "nix-native"
+description = "Headless client for OpenSRO in Rust: the protocol, navigation and a bot, without a browser"
+license = "AGPL-3.0-or-later"
+
+[workspace]
+members = [".", "app"]
+default-members = ["."]
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync", "signal"] }
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
+futures-util = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
+serde_json = "1"
+anyhow = "1"
+sha2 = "0.11"
+hex = "0.4"
+base64 = "0.22"
+flate2 = "1"
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+  "Win32_Foundation",
+  "Win32_Security_Cryptography",
+  "Win32_System_Memory",
+  "Win32_System_ProcessStatus",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+]
+
+[profile.release]
+debug = 1

@@ -1,0 +1,96 @@
+//! Accounts and settings files the deck writes (fleet.rs, profile_edit.rs), all in a temporary
+//! folder (NIXDECK_DATA_DIR): never the player's own accounts.json or profiles. One test, run
+//! alone, because the folder is a process-wide setting.
+
+use nix_native::{fleet, profile_edit, sys};
+use serde_json::{json, Value};
+
+#[test]
+fn accounts_and_settings_files() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("deck-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // SAFETY: the only test in this binary; nothing else reads the environment concurrently.
+    unsafe { std::env::set_var("NIXDECK_DATA_DIR", &dir) };
+
+    // DPAPI round trip with NIX Deck's entropy.
+    let sealed = sys::protect("hunter2").unwrap();
+    assert_ne!(sealed, "hunter2");
+    assert_eq!(sys::unprotect(&sealed).unwrap(), "hunter2");
+
+    // A new account needs a login; one field alone is refused.
+    let new = |login: &str, password: &str| fleet::AccountInput { label: "Alt".into(), character: "altChar".into(), login: login.into(), password: password.into(), ..Default::default() };
+    assert!(fleet::save_account(&new("", "")).is_err());
+    assert!(fleet::save_account(&new("me", "")).is_err());
+    let id = fleet::save_account(&new("me@example.test", "pw1")).unwrap();
+    assert_eq!(id.len(), 12);
+    let rows: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(dir.join("accounts.json")).unwrap()).unwrap();
+    assert_eq!(rows[0]["LoadBot"], true, "NIX Deck's defaults");
+    assert_eq!(sys::unprotect(rows[0]["LoginProtected"].as_str().unwrap()).unwrap(), "me@example.test");
+
+    // An edit with no login keeps the saved one and any field the deck does not know.
+    let mut rows2 = rows.clone();
+    rows2[0]["BotProfile"] = json!("farm");
+    std::fs::write(dir.join("accounts.json"), serde_json::to_string(&rows2).unwrap()).unwrap();
+    fleet::save_account(&fleet::AccountInput { id: Some(id.clone()), label: "Alt 2".into(), group: "Farm".into(), ..Default::default() }).unwrap();
+    let acc = fleet::saved_accounts().unwrap().into_iter().find(|a| a.id == id).unwrap();
+    assert_eq!((acc.label.as_str(), acc.group.as_str(), acc.has_login), ("Alt 2", "Farm", true));
+    let raw: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(dir.join("accounts.json")).unwrap()).unwrap();
+    assert_eq!(raw[0]["BotProfile"], "farm");
+    assert!(dir.join("accounts.json.bak").exists(), "the previous list is kept");
+
+    // Settings: a backup imports, keeping the stored town section; a copy overwrites another.
+    let backup = json!({ "app": "sro-bot-lean", "version": "1.2.227", "profile": { "hunt": { "radius": 400 }, "potion": { "hp": { "on": true, "pct": 70 } } } }).to_string();
+    assert!(profile_edit::import("altChar", "{}", "x.json").is_err());
+    assert!(profile_edit::import("altChar", "not json", "x.json").is_err());
+    profile_edit::import("altChar", &backup, "alt.json").unwrap();
+    let rec = profile_edit::load_record("altChar").unwrap();
+    assert_eq!((rec["version"].as_str(), rec["profile"]["hunt"]["radius"].as_i64()), (Some("1.2.227"), Some(400)));
+    profile_edit::edit("altChar", &[("potion.hp.pct".into(), json!(80))]).unwrap();
+    profile_edit::copy("altChar", "twinChar").unwrap();
+    let twin = profile_edit::load_record("twinChar").unwrap();
+    assert_eq!((twin["character"].as_str(), twin["profile"]["potion"]["hp"]["pct"].as_i64()), (Some("twinChar"), Some(80)));
+    assert_eq!(twin["fileName"], "copied from altChar");
+
+    // The return-point town is the character's own: a copy keeps the target's, never the source's.
+    profile_edit::edit("altChar", &[("leveling.home".into(), json!("WC")), ("hunt.classes.party".into(), json!(true))]).unwrap();
+    profile_edit::copy("altChar", "twinChar").unwrap();
+    let twin = profile_edit::load_record("twinChar").unwrap();
+    assert!(twin["profile"]["leveling"]["home"].is_null(), "no home of its own: none copied");
+    assert_eq!(twin["profile"]["hunt"]["classes"]["party"], json!(true), "the settings still copy");
+    profile_edit::edit("twinChar", &[("leveling.home".into(), json!("KT"))]).unwrap();
+    profile_edit::copy("altChar", "twinChar").unwrap();
+    assert_eq!(profile_edit::load_record("twinChar").unwrap()["profile"]["leveling"]["home"], json!("KT"));
+    let with_home = json!({ "app": "sro-bot-lean", "version": "1.2.227", "profile": { "leveling": { "on": true, "home": "CH" } } }).to_string();
+    profile_edit::import("twinChar", &with_home, "home.json").unwrap();
+    assert_eq!(profile_edit::load_record("twinChar").unwrap()["profile"]["leveling"]["home"], json!("KT"), "an import keeps it too");
+
+    // So is the last return-scroll point (leveling.recall): never the source's, the target's kept.
+    let source_recall = json!({ "regionId": 23664, "x": 200.0, "y": 0.0, "z": 900.0 });
+    profile_edit::edit("altChar", &[("leveling.recall".into(), source_recall.clone()), ("leveling.regularFrom".into(), json!(55))]).unwrap();
+    assert!(profile_edit::edit("altChar", &[("leveling.recall".into(), json!("here"))]).is_err(), "a point, or refused");
+    let fresh = json!({ "app": "sro-bot-lean", "version": "1.2.227", "profile": { "leveling": { "on": true } } }).to_string();
+    profile_edit::import("freshChar", &fresh, "fresh.json").unwrap();
+    profile_edit::copy("altChar", "freshChar").unwrap();
+    let fresh = profile_edit::load_record("freshChar").unwrap();
+    assert!(fresh["profile"]["leveling"]["recall"].is_null(), "no recall point of its own: none copied");
+    assert_eq!(fresh["profile"]["leveling"]["regularFrom"], json!(55), "the setting copies");
+    let own_recall = json!({ "regionId": 23687, "x": 1138.0, "y": 243.0, "z": 153.0 });
+    profile_edit::edit("twinChar", &[("leveling.recall".into(), own_recall.clone())]).unwrap();
+    profile_edit::copy("altChar", "twinChar").unwrap();
+    let twin = profile_edit::load_record("twinChar").unwrap();
+    assert_eq!(twin["profile"]["leveling"]["recall"], own_recall, "the target's own is kept");
+    assert_eq!(twin["profile"]["leveling"]["home"], json!("KT"), "with its home");
+    let with_recall = json!({ "app": "sro-bot-lean", "version": "1.2.227", "profile": { "leveling": { "on": true, "recall": source_recall } } }).to_string();
+    profile_edit::import("twinChar", &with_recall, "recall.json").unwrap();
+    assert_eq!(profile_edit::load_record("twinChar").unwrap()["profile"]["leveling"]["recall"], own_recall, "an import keeps it too");
+
+    // A spot picked on the map: no height yet; a height that is not a number is still refused.
+    profile_edit::edit("twinChar", &[("hunt.center".into(), json!({ "regionId": 23916, "x": 1351.0, "z": 494.0 }))]).unwrap();
+    assert!(profile_edit::load_record("twinChar").unwrap()["profile"]["hunt"]["center"]["y"].is_null());
+    assert!(profile_edit::edit("twinChar", &[("hunt.center".into(), json!({ "regionId": 23916, "x": 1.0, "y": "high", "z": 2.0 }))]).is_err());
+
+    fleet::remove_account(&id).unwrap();
+    assert!(fleet::saved_accounts().unwrap().iter().all(|a| a.id != id));
+    let _ = std::fs::remove_dir_all(&dir);
+}

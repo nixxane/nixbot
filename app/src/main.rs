@@ -1,0 +1,561 @@
+//! NIX Deck: the window (Tauri) over the nix-native core.
+//!
+//! The core runs every character in this process (fleet.rs); the window gets a snapshot pushed
+//! once a second ("snapshot" event) and calls start / stop. Play opens a character in a game
+//! window (the game's web client, logged in by game.js); closing it gives the character back to
+//! the bot. Updates come from the project's GitHub releases (nix_native::update).
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+use nix_native::{
+    fleet::Fleet,
+    update::{self, Found},
+};
+use serde_json::Value;
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+
+const API: &str = "https://opensro.online/api";
+/// The game's web client.
+const GAME_URL: &str = "https://opensro.online/play";
+/// The page script that logs the game window in (SessionBridge + AutoLogin + WorldLoadWatch).
+const GAME_SCRIPT: &str = include_str!("game.js");
+/// How long a headless character may take to leave the world before it is cut.
+const STOP_WAIT: Duration = Duration::from_secs(30);
+
+/// NIXDECK_WEB_LOGIN=off: for measuring with a test account, the game window never logs in and
+/// going back to headless only closes it (nothing is sent to the game's servers).
+fn dry_run() -> bool {
+    std::env::var("NIXDECK_WEB_LOGIN").is_ok_and(|v| v == "off")
+}
+
+fn game_label(id: &str) -> String {
+    // Window labels take letters, digits, '-', '/', ':' and '_'.
+    format!("game-{}", id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect::<String>())
+}
+
+/// The accounts whose game window is open.
+fn web_open_ids(app: &AppHandle) -> Vec<String> {
+    let windows = app.webview_windows();
+    nix_native::fleet::saved_accounts().unwrap_or_default().into_iter().filter(|a| windows.contains_key(&game_label(&a.id))).map(|a| a.id).collect()
+}
+
+fn snapshot_of(app: &AppHandle, fleet: &Fleet) -> Value {
+    let mut s = fleet.snapshot();
+    s["web"] = serde_json::json!(web_open_ids(app));
+    s["update"] = serde_json::json!(UPDATE.lock().unwrap().line.clone());
+    s
+}
+
+#[tauri::command]
+fn snapshot(app: AppHandle, fleet: State<Arc<Fleet>>) -> Value {
+    snapshot_of(&app, &fleet)
+}
+
+/// Headless → game window: the headless session leaves the world (character select) and ends,
+/// then a game window opens and logs the same account and character in with the saved login.
+/// Game windows share one WebView2 environment of their own (game_data_dir), which ends with
+/// the last of them.
+#[tauri::command]
+async fn web_open(app: AppHandle, fleet: State<'_, Arc<Fleet>>, id: String) -> Result<(), String> {
+    let label = game_label(&id);
+    if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    let account = nix_native::fleet::saved_accounts().map_err(|e| format!("{e:#}"))?.into_iter().find(|a| a.id == id).ok_or("No such account")?;
+    // A character the VPS runs would be taken from it (BYE 6 there).
+    nix_native::fleet::check_not_remote(&account).map_err(|e| format!("{e:#}"))?;
+    let login = nix_native::fleet::login_for(&account, API).map_err(|e| format!("{e:#}"))?;
+    fleet.stop_and_wait(&id, STOP_WAIT).await;
+    let url: tauri::Url = GAME_URL.parse().map_err(|e| format!("{e}"))?;
+    let creds = serde_json::json!({ "id": login.id, "password": login.password, "server": login.server, "character": login.character });
+    // Measuring with a test account: the page script attaches but never logs in.
+    let creds = if dry_run() { serde_json::json!({ "dry": true }) } else { creds };
+    let script = GAME_SCRIPT.replace("/*NIXDECK_LOGIN*/null", &creds.to_string());
+    let title = format!("NIX Deck · {}", if account.character.is_empty() { &account.label } else { &account.character });
+    let blank: tauri::Url = "about:blank".parse().map_err(|e| format!("{e}"))?;
+    let w = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(blank))
+        .title(title)
+        .inner_size(1280.0, 800.0)
+        .data_directory(game_data_dir())
+        .initialization_script(script)
+        .build()
+        .map_err(|e| format!("{e}"))?;
+    // The game restores its last login from a cookie, which may belong to another account (the
+    // game windows share one data folder): clear it first, so this window logs in as this account.
+    if let Ok(cookies) = w.cookies_for_url(url.clone()) {
+        for c in cookies {
+            let _ = w.delete_cookie(c);
+        }
+    }
+    w.navigate(url).map_err(|e| format!("{e}"))?;
+    let _ = app.emit("snapshot", snapshot_of(&app, &fleet));
+    Ok(())
+}
+
+/// Game window → headless: the window closes (its renderer process ends with it); its Destroyed
+/// event gives the character back to the bot (back_to_bot). With no window open, at once.
+#[tauri::command]
+async fn web_close(app: AppHandle, id: String) -> Result<(), String> {
+    match app.get_webview_window(&game_label(&id)) {
+        Some(w) => w.destroy().map_err(|e| format!("{e}"))?,
+        None => back_to_bot(&app, &id).await,
+    }
+    Ok(())
+}
+
+/// The bot takes the character again once the game's connection has closed: settings and the
+/// day's stats carried on. A start already under way (two closes at once) is left alone.
+async fn back_to_bot(app: &AppHandle, id: &str) {
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let fleet = app.state::<Arc<Fleet>>().inner().clone();
+    if CLOSING.load(Ordering::Relaxed) || dry_run() || fleet.is_running(id) {
+        return;
+    }
+    if let Err(e) = fleet.start_keeping(id) {
+        nix_native::logfile::note(&character_of(id), &format!("back to the bot after the game window: {e:#}"));
+    }
+    let _ = app.emit("snapshot", snapshot_of(app, &fleet));
+}
+
+fn character_of(id: &str) -> String {
+    nix_native::fleet::saved_accounts().unwrap_or_default().into_iter().find(|a| a.id == id).map(|a| if a.character.is_empty() { a.label } else { a.character }).unwrap_or_default()
+}
+
+/// Set once the deck is closing (or restarting for an update): game windows closing then do not
+/// hand their characters back to the bot.
+static CLOSING: AtomicBool = AtomicBool::new(false);
+
+/// Close the deck: the window says so, game windows close, every running character leaves the
+/// world (each at most STOP_WAIT, all at once), then the program ends. A second close request
+/// while waiting ends it at once.
+fn close_deck(app: AppHandle) {
+    if CLOSING.swap(true, Ordering::Relaxed) {
+        app.exit(0);
+        return;
+    }
+    let fleet = app.state::<Arc<Fleet>>().inner().clone();
+    let ids: Vec<String> = fleet.snapshot()["accounts"].as_array().into_iter().flatten().filter(|a| a["running"] == true).filter_map(|a| a["id"].as_str().map(String::from)).collect();
+    let _ = app.emit("closing", ids.len());
+    for (label, w) in app.webview_windows() {
+        if label != "main" {
+            let _ = w.destroy();
+        }
+    }
+    tauri::async_runtime::spawn(async move {
+        let waits: Vec<_> = ids.into_iter().map(|id| {
+            let fleet = fleet.clone();
+            tauri::async_runtime::spawn(async move { fleet.stop_and_wait(&id, STOP_WAIT).await })
+        }).collect();
+        for w in waits {
+            let _ = w.await;
+        }
+        app.exit(0);
+    });
+}
+
+#[tauri::command]
+async fn start(fleet: State<'_, Arc<Fleet>>, id: String, town_now: Option<bool>) -> Result<(), String> {
+    fleet.start(&id, town_now.unwrap_or(false)).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn stop(fleet: State<Arc<Fleet>>, id: String) {
+    fleet.stop(&id);
+}
+
+#[tauri::command]
+fn profile_view(fleet: State<Arc<Fleet>>, id: String) -> Result<Value, String> {
+    fleet.profile_view(&id).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn profile_edit(fleet: State<Arc<Fleet>>, id: String, edits: Vec<(String, Value)>) -> Result<Value, String> {
+    fleet.profile_edit(&id, &edits).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn skills(fleet: State<Arc<Fleet>>, id: String) -> Value {
+    fleet.skills(&id)
+}
+
+#[tauri::command]
+fn save_account(fleet: State<Arc<Fleet>>, input: nix_native::fleet::AccountInput) -> Result<String, String> {
+    fleet.save_account(&input).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn remove_account(fleet: State<Arc<Fleet>>, id: String) -> Result<(), String> {
+    fleet.remove_account(&id).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn profile_import(fleet: State<Arc<Fleet>>, id: String, text: String, file_name: String) -> Result<Value, String> {
+    fleet.profile_import(&id, &text, &file_name).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn profile_copy(fleet: State<Arc<Fleet>>, from: String, to: Vec<String>) -> Result<usize, String> {
+    fleet.profile_copy(&from, &to).map_err(|e| format!("{e:#}"))
+}
+
+/// Open the character's log file in the default text viewer.
+#[tauri::command]
+fn open_log(fleet: State<Arc<Fleet>>, id: String) -> Result<(), String> {
+    let path = fleet.log_path(&id).map_err(|e| format!("{e:#}"))?;
+    let opener = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener).arg(&path).spawn().map_err(|e| format!("{e}"))?;
+    Ok(())
+}
+
+// ───────────────────────────── updates ─────────────────────────────
+
+/// The update check's state, for the window.
+struct UpdateState {
+    line: String,
+    /// A release waiting for a quiet moment to install.
+    ready: Option<update::Release>,
+    ready_since: Option<Instant>,
+}
+
+static UPDATE: Mutex<UpdateState> = Mutex::new(UpdateState { line: String::new(), ready: None, ready_since: None });
+
+/// The characters to start again after an update restart.
+const RESUME: &str = "update-resume.json";
+
+fn data_dir() -> std::path::PathBuf {
+    nix_native::paths::data_dir().unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+fn set_line(line: String) {
+    UPDATE.lock().unwrap().line = line;
+}
+
+#[tauri::command]
+fn update_info() -> Value {
+    let s = update::settings(&data_dir());
+    let line = UPDATE.lock().unwrap().line.clone();
+    serde_json::json!({ "version": update::current(), "releaseBuild": update::release_build(), "line": line, "check": s.check, "auto": s.auto })
+}
+
+#[tauri::command]
+fn save_update_settings(check: bool, auto: bool) -> Result<(), String> {
+    let path = data_dir().join("update.json");
+    std::fs::write(&path, serde_json::json!({ "check": check, "auto": auto }).to_string()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// "Install now": the latest release without the day's wait, at the next quiet moment.
+#[tauri::command]
+async fn install_update_now() -> Result<String, String> {
+    let r = update::latest().await.map_err(|e| format!("{e:#}"))?;
+    if !update::newer(&r.version, update::current()) {
+        return Ok(format!("Up to date (latest release {})", r.version));
+    }
+    let v = r.version.clone();
+    let mut u = UPDATE.lock().unwrap();
+    u.ready = Some(r);
+    u.ready_since = Some(Instant::now());
+    Ok(format!("{v} installs at the next quiet moment"))
+}
+
+/// The daily check: a release a day old is installed by a release build with `auto` on.
+async fn update_checks() {
+    loop {
+        let s = update::settings(&data_dir());
+        if !s.check {
+            set_line(format!("{} · update checks off", update::current()));
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            continue;
+        }
+        let auto = s.auto && update::release_build();
+        let next = match update::check(update::unix_now()).await {
+            Ok(Found::UpToDate) => {
+                set_line(format!("{} · up to date", update::current()));
+                update::EVERY
+            }
+            Ok(Found::Waiting(r, wait)) => {
+                set_line(format!("{} · {} is out; {} in {}h{:02}m", update::current(), r.version, if auto { "installed" } else { "ready" }, wait / 3600, wait / 60 % 60));
+                Duration::from_secs(wait.max(60)).min(update::EVERY)
+            }
+            Ok(Found::Ready(r)) if auto => {
+                let mut u = UPDATE.lock().unwrap();
+                u.line = format!("{} · {} is out: installing at a quiet moment", update::current(), r.version);
+                u.ready = Some(r);
+                u.ready_since = Some(Instant::now());
+                return;
+            }
+            Ok(Found::Ready(r)) => {
+                let how = if update::release_build() { "Updates → Install now" } else { "a build from source" };
+                set_line(format!("{} · {} is out ({how})", update::current(), r.version));
+                update::EVERY
+            }
+            Err(e) => {
+                let e: String = e.to_string().chars().take(80).collect();
+                set_line(format!("{} · update check failed ({e})", update::current()));
+                Duration::from_secs(3600)
+            }
+        };
+        tokio::time::sleep(next).await;
+    }
+}
+
+/// No character in town, on a trip, trading or depositing, and no game window open.
+fn quiet(app: &AppHandle, fleet: &Fleet) -> bool {
+    let snap = fleet.snapshot();
+    web_open_ids(app).is_empty()
+        && snap["accounts"].as_array().into_iter().flatten().all(|a| a["running"] != true || a["phase"] != "world" || update::free_to_restart(a["bot"]["status"].as_str().unwrap_or("")))
+}
+
+/// A release is ready and the moment is quiet (or an hour has passed): install it, take every
+/// character out of the world, and start the new version, which starts the same characters again.
+async fn install_when_quiet(app: AppHandle, fleet: Arc<Fleet>) {
+    let r = {
+        let u = UPDATE.lock().unwrap();
+        let Some(r) = u.ready.clone() else { return };
+        let waited = u.ready_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(3600));
+        if !waited && !quiet(&app, &fleet) {
+            return;
+        }
+        r
+    };
+    UPDATE.lock().unwrap().ready = None;
+    set_line(format!("{} · installing {}", update::current(), r.version));
+    if let Err(e) = update::apply(&r, "nix-deck").await {
+        set_line(format!("{} · {} failed: {e:#}", update::current(), r.version));
+        return;
+    }
+    set_line(format!("{} in place: restarting", r.version));
+    CLOSING.store(true, Ordering::Relaxed);
+    let ids: Vec<String> = fleet.snapshot()["accounts"].as_array().into_iter().flatten().filter(|a| a["running"] == true).filter_map(|a| a["id"].as_str().map(String::from)).collect();
+    let _ = std::fs::write(data_dir().join(RESUME), serde_json::to_string(&ids).unwrap_or_default());
+    for (label, w) in app.webview_windows() {
+        if label != "main" {
+            let _ = w.destroy();
+        }
+    }
+    for id in &ids {
+        fleet.stop_and_wait(id, STOP_WAIT).await;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).args(std::env::args().skip(1)).spawn();
+    }
+    app.exit(0);
+}
+
+/// After an update restart: the characters that were running start again, a few seconds apart.
+fn resume_after_update(fleet: Arc<Fleet>) {
+    let file = data_dir().join(RESUME);
+    let Ok(text) = std::fs::read_to_string(&file) else { return };
+    let _ = std::fs::remove_file(&file);
+    let ids: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
+    tauri::async_runtime::spawn(async move {
+        for (i, id) in ids.iter().enumerate() {
+            tokio::time::sleep(Duration::from_secs(if i < 8 { 1 } else { 7 })).await;
+            let _ = fleet.start(id, false);
+        }
+    });
+}
+
+/// The data folder and the folder for logs and caches, set before any thread starts: the library
+/// reads them from the environment. Elsewhere than Windows the data folder is ~/.local/share/nixdeck.
+fn folders() {
+    let data = nix_native::paths::data_dir().unwrap_or_else(|| {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("."));
+        home.join(".local").join("share").join("nixdeck")
+    });
+    let _ = std::fs::create_dir_all(&data);
+    // SAFETY: at the start of main, before the runtime or any window starts a thread.
+    unsafe {
+        if nix_native::paths::data_dir().is_none() {
+            std::env::set_var("NIXDECK_DATA_DIR", &data);
+        }
+        if std::env::var_os("NIXDECK_OUT_DIR").is_none_or(|d| d.is_empty()) {
+            std::env::set_var("NIXDECK_OUT_DIR", data.join("out"));
+        }
+    }
+}
+
+#[tauri::command]
+fn inventory(fleet: State<Arc<Fleet>>, id: String) -> Value {
+    fleet.inventory(&id)
+}
+
+#[tauri::command]
+fn stock(fleet: State<Arc<Fleet>>) -> Value {
+    fleet.stock()
+}
+
+#[tauri::command]
+fn alert_settings(fleet: State<Arc<Fleet>>) -> Value {
+    fleet.alert_settings()
+}
+
+#[tauri::command]
+fn save_alert_settings(fleet: State<Arc<Fleet>>, settings: Value) -> Result<Value, String> {
+    fleet.save_alert_settings(&settings).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn gold_settings(fleet: State<Arc<Fleet>>) -> Value {
+    fleet.gold_settings()
+}
+
+#[tauri::command]
+fn save_gold_settings(fleet: State<Arc<Fleet>>, settings: Value) -> Result<Value, String> {
+    fleet.save_gold_settings(&settings).map_err(|e| format!("{e:#}"))
+}
+
+/// "Deposit gold now" for these accounts (exchange.rs): the names asked.
+#[tauri::command]
+fn deposit_now(fleet: State<Arc<Fleet>>, ids: Vec<String>) -> Result<Vec<String>, String> {
+    fleet.deposit_now(&ids).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn test_alert(fleet: State<'_, Arc<Fleet>>, webhook: String) -> Result<(), String> {
+    fleet.test_alert(&webhook).await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn game_logins(fleet: State<'_, Arc<Fleet>>) -> Result<Value, String> {
+    fleet.game_logins().await.map_err(|e| format!("{e:#}"))
+}
+
+/// One account's game login only (Create characters for the selected account).
+#[tauri::command]
+async fn game_login(fleet: State<'_, Arc<Fleet>>, id: String) -> Result<Value, String> {
+    fleet.game_login(&id).await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn create_characters(fleet: State<'_, Arc<Fleet>>, id: String, count: usize, model: String, weapon: u8, armour: u8, group: String, template: String) -> Result<Value, String> {
+    fleet.create_characters(&id, count, &model, weapon, armour, &group, &template).await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn map_tile(fleet: State<'_, Arc<Fleet>>, rx: u8, rz: u8) -> Result<Value, String> {
+    fleet.map_tile(rx, rz).await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn save_map_tile(fleet: State<Arc<Fleet>>, rx: u8, rz: u8, png: String) -> Result<(), String> {
+    fleet.save_map_tile(rx, rz, &png).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn chat(fleet: State<Arc<Fleet>>, id: String) -> Value {
+    fleet.chat(&id, 300)
+}
+
+#[tauri::command]
+fn send_chat(fleet: State<Arc<Fleet>>, id: String, channel: u8, target: String, text: String) -> Result<(), String> {
+    fleet.send_chat(&id, channel, &target, &text).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn reset_stats(fleet: State<Arc<Fleet>>) {
+    fleet.reset_stats();
+}
+
+#[tauri::command]
+fn stop_all(fleet: State<Arc<Fleet>>) {
+    fleet.stop_all();
+}
+
+/// Where the webview keeps its profile: NIX Deck's own data folder, or next to the exe when that
+/// cannot be written.
+fn webview_data_dir() -> std::path::PathBuf {
+    let writable = |d: &std::path::Path| std::fs::create_dir_all(d).is_ok() && std::fs::write(d.join(".probe"), b"ok").is_ok();
+    let d = data_dir().join("deck-webview");
+    if writable(&d) {
+        return d;
+    }
+    let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_default();
+    exe.join("deck-data")
+}
+
+/// The game windows' own WebView2 folder, beside the deck's: one environment (browser, GPU and
+/// network processes) that every game window shares, and that ends completely when the last
+/// game window closes, so going back to headless gives all of its memory back.
+fn game_data_dir() -> std::path::PathBuf {
+    let deck = webview_data_dir();
+    let name = format!("{}-game", deck.file_name().and_then(|n| n.to_str()).unwrap_or("webview"));
+    deck.with_file_name(name)
+}
+
+fn main() {
+    folders();
+    if let Ok(exe) = std::env::current_exe() {
+        update::clean_up(&exe);
+    }
+    let fleet = Arc::new(Fleet::new(API).expect("http client"));
+    resume_after_update(fleet.clone());
+    tauri::Builder::default()
+        .manage(fleet)
+        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, update_info, save_update_settings, install_update_now])
+        .setup(|app| {
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title(format!("NIX Deck {}", update::current()))
+                .inner_size(1320.0, 820.0)
+                .min_inner_size(900.0, 560.0)
+                .data_directory(webview_data_dir())
+                .build()?;
+            tauri::async_runtime::spawn(update_checks());
+            let handle = app.handle().clone();
+            let fleet = app.state::<Arc<Fleet>>().inner().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(1));
+                let mut n = 0u64;
+                loop {
+                    tick.tick().await;
+                    let _ = handle.emit("snapshot", snapshot_of(&handle, &fleet));
+                    // Alerts and the watchdog every 5 s (NIX Deck's poll).
+                    n += 1;
+                    if n % 5 == 0 {
+                        fleet.watch();
+                        install_when_quiet(handle.clone(), fleet.clone()).await;
+                    }
+                }
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            let app = window.app_handle().clone();
+            match event {
+                // Closing the deck: every character leaves the world cleanly first, then it ends.
+                tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
+                    api.prevent_close();
+                    close_deck(app);
+                }
+                // A game window closed, by its X or by Back to bot: the character goes back to the bot.
+                tauri::WindowEvent::Destroyed if window.label().starts_with("game-") => {
+                    if CLOSING.load(Ordering::Relaxed) || dry_run() {
+                        return;
+                    }
+                    let label = window.label().to_string();
+                    let Some(id) = nix_native::fleet::saved_accounts().unwrap_or_default().into_iter().find(|a| game_label(&a.id) == label).map(|a| a.id) else { return };
+                    tauri::async_runtime::spawn(async move {
+                        back_to_bot(&app, &id).await;
+                    });
+                }
+                _ => {}
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("NIX Deck");
+}

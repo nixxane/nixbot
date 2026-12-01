@@ -1,0 +1,93 @@
+name: release
+# Every push to main: Windows, Linux and macOS builds, tested, published as the rolling "dev"
+# pre-release (testers download it; the updater ignores pre-releases).
+# A tag v<version> (the version in Cargo.toml): the same builds as a real release, which installed
+# copies update to (src/update.rs reads <program>-<target>[.exe] and SHA256SUMS).
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  # A newer push replaces a dev build still running; a tag's release always finishes.
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe: .exe
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            exe: ""
+          - os: macos-14
+            target: aarch64-apple-darwin
+            exe: ""
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }}
+      - name: Linux libraries for the window (WebKitGTK)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev
+      - name: The tag is the crate's version
+        if: github.ref_type == 'tag'
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          test "v$v" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME is not v$v"; exit 1; }
+      - run: mkdir -p scratch/data scratch/local
+      - run: cargo test --locked --workspace
+        env:
+          NIXDECK_DATA_DIR: ${{ github.workspace }}/scratch/data
+          LOCALAPPDATA: ${{ github.workspace }}/scratch/local
+      - run: cargo build --release --locked --workspace --target ${{ matrix.target }}
+        env:
+          NIX_RELEASE_BUILD: "1"
+      - name: Collect
+        run: |
+          mkdir dist
+          for p in nix-deck nix-fleet nix-native nix-export; do
+            cp "target/${{ matrix.target }}/release/$p${{ matrix.exe }}" "dist/$p-${{ matrix.target }}${{ matrix.exe }}"
+          done
+          py=$(command -v python3 || command -v python)
+          "$py" tools/third_party.py ${{ matrix.target }} > "dist/THIRD-PARTY-${{ matrix.target }}.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cp LICENSE NOTICE.md dist/
+      - run: cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      - name: Release (a tag)
+        if: github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Dev build (a push to main)
+        if: github.ref_type == 'branch'
+        run: |
+          gh release delete dev --cleanup-tag --yes || true
+          short=$(git rev-parse --short HEAD)
+          gh release create dev dist/* --prerelease --target "$GITHUB_SHA" \
+            --title "Dev build $(date -u +%Y-%m-%d) ($short)" \
+            --notes "Built from $short on every push to main, for testing. Not an update: installed copies update only to tagged releases. macOS: the first time, right-click the program and choose Open (it is not signed)."
+        env:
+          GH_TOKEN: ${{ github.token }}

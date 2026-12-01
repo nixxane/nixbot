@@ -1,0 +1,212 @@
+//! Character creation (chargen.rs) against a stand-in for the game's HTTP API, and the deck rows
+//! it adds (fleet.rs), in a temporary folder (NIXDECK_DATA_DIR): never the player's own accounts.
+
+use std::sync::{Arc, Mutex};
+
+use nix_native::{
+    chargen::{self, Dice, Made},
+    client::Login,
+    fleet, sys,
+};
+use serde_json::{json, Value};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+
+#[test]
+fn names_are_pronounceable_and_fit_the_server() {
+    let mut d = Dice::default();
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..500 {
+        let n = chargen::random_name(&mut d);
+        assert!((4..=12).contains(&n.len()), "{n}");
+        assert!(n.chars().all(|c| c.is_ascii_alphabetic()), "{n}");
+        assert!(n.chars().next().unwrap().is_ascii_uppercase(), "{n}");
+        seen.insert(n);
+    }
+    assert!(seen.len() > 450, "names repeat too often: {}", seen.len());
+}
+
+#[test]
+fn requests_pass_the_server_creation_rules() {
+    // loadout.go CharacterCreationValid for China: a model of the catalogue, height and volume
+    // 0..4, weapon 1..5 selected, protector 1..3 with armorSelected.
+    let mut d = Dice::default();
+    for (w, _) in chargen::WEAPONS {
+        for (a, _) in chargen::ARMOURS {
+            let r = chargen::create_request("Velmarin", None, w, a, &mut d);
+            assert!(chargen::MODELS.contains(&r["modelCodename"].as_str().unwrap()));
+            assert!(r["heightIndex"].as_u64().unwrap() <= 4 && r["volumeIndex"].as_u64().unwrap() <= 4);
+            assert_eq!((r["weaponIndex"].as_u64(), r["protectorIndex"].as_u64()), (Some(w as u64), Some(a as u64)));
+            assert_eq!((r["armorSelected"].as_bool(), r["weaponSelected"].as_bool()), (Some(true), Some(true)));
+        }
+    }
+    // A chosen model is kept; the default build is a sword (with its shield) in clothes.
+    let r = chargen::create_request("Velmarin", Some("CHAR_CH_WOMAN_FOX"), chargen::DEFAULT_WEAPON, chargen::DEFAULT_ARMOUR, &mut d);
+    assert_eq!((r["modelCodename"].as_str(), r["weaponIndex"].as_u64(), r["protectorIndex"].as_u64()), (Some("CHAR_CH_WOMAN_FOX"), Some(1), Some(3)));
+}
+
+/// One request the stand-in saw: path, bearer token, JSON body.
+type Seen = Arc<Mutex<Vec<(String, String, Value)>>>;
+
+/// The game's title and character API, enough for a creation: one server, a login, a roster with
+/// `existing` characters, the first name taken, every creation accepted.
+async fn stand_in(existing: Vec<&'static str>) -> (String, Seen) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen: Seen = Arc::default();
+    let log = seen.clone();
+    tokio::spawn(async move {
+        let mut overlaps = 0;
+        let mut busy = 0;
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else { return };
+            let mut buf = vec![];
+            let mut chunk = [0u8; 4096];
+            let (head, body) = loop {
+                let n = sock.read(&mut chunk).await.unwrap();
+                buf.extend_from_slice(&chunk[..n]);
+                if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..i]).to_string();
+                    let len: usize = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap())).unwrap_or(0);
+                    while buf.len() < i + 4 + len {
+                        let n = sock.read(&mut chunk).await.unwrap();
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    break (head, buf[i + 4..i + 4 + len].to_vec());
+                }
+            };
+            let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+            let token = head.lines().find_map(|l| l.strip_prefix("authorization: Bearer ").or(l.strip_prefix("Authorization: Bearer "))).unwrap_or("").to_string();
+            let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            log.lock().unwrap().push((path.clone(), token, body.clone()));
+            let reply = match path.as_str() {
+                "/title/servers" => json!([{ "id": "s1", "name": "Main", "operating": true }]),
+                // The server's login budget spent once: 429, then accepted.
+                "/title/login" if body["password"] == "busy" && busy == 0 => {
+                    busy += 1;
+                    let text = r#"{"ok":false,"code":"RATE_LIMITED","message":"Too many login attempts.","nativeTitleStatus":5}"#;
+                    let resp = format!("HTTP/1.1 429 Too Many Requests
+retry-after: 6
+content-type: application/json
+content-length: {}
+connection: close
+
+{text}", text.len());
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    continue;
+                }
+                "/title/login" if body["password"] == "pw" || body["password"] == "busy" => json!({ "ok": true, "sessionToken": "tok", "divisionId": "d1", "transportUrl": "" }),
+                "/title/login" => json!({ "ok": false, "code": 401, "message": "wrong password" }),
+                "/character/list" => json!({ "characters": existing.iter().map(|n| json!({ "name": n })).collect::<Vec<_>>() }),
+                "/character/name-overlap" => {
+                    overlaps += 1;
+                    if overlaps == 1 { json!({ "action": 4, "nativeResult": 0, "nativeErrorCode": 0x11 }) } else { json!({ "action": 4, "nativeResult": 1 }) }
+                }
+                "/character/create" => json!({ "action": 1, "nativeResult": 1, "character": { "name": body["characterName"] } }),
+                _ => json!({}),
+            };
+            let text = reply.to_string();
+            let resp = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}", text.len());
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+    (base, seen)
+}
+
+fn login(api: &str, password: &str) -> Login {
+    Login { label: "main".into(), api: api.into(), id: "me".into(), password: password.into(), server: String::new(), character: String::new(), hunt: false, town_now: false, stop: None }
+}
+
+#[tokio::test]
+async fn fills_the_free_slots_with_checked_names() {
+    let (api, seen) = stand_in(vec!["cedarMoss"]).await;
+    let http = reqwest::Client::new();
+    assert_eq!(chargen::list(http.clone(), &login(&api, "pw")).await.unwrap(), vec!["cedarMoss"]);
+    // Asked for 5: the login has 3 free slots.
+    let (before, made) = chargen::create(http.clone(), &login(&api, "pw"), 5, None, 4, 2).await.unwrap();
+    assert_eq!(before, vec!["cedarMoss"]);
+    assert_eq!(made.len(), 3, "{made:?}");
+    assert!(made.iter().all(|m| matches!(m, Made::Created(_))), "{made:?}");
+    let seen = seen.lock().unwrap();
+    let creates: Vec<&Value> = seen.iter().filter(|(p, ..)| p == "/character/create").map(|(_, _, b)| b).collect();
+    assert_eq!(creates.len(), 3);
+    for b in &creates {
+        assert_eq!((b["weaponIndex"].as_u64(), b["protectorIndex"].as_u64(), b["divisionId"].as_str()), (Some(4), Some(2), Some("d1")));
+    }
+    // The first name was taken: four name checks for three characters, each signed in.
+    assert_eq!(seen.iter().filter(|(p, ..)| p == "/character/name-overlap").count(), 4);
+    assert!(seen.iter().filter(|(p, ..)| p.starts_with("/character/")).all(|(_, t, _)| t == "tok"));
+    // A refused login creates nothing; a bad choice is refused before signing in.
+    drop(seen);
+    assert!(chargen::create(http.clone(), &login(&api, "nope"), 1, None, 4, 2).await.unwrap_err().to_string().contains("login refused"));
+    assert!(chargen::create(http.clone(), &login(&api, "pw"), 1, None, 9, 2).await.is_err());
+    assert!(chargen::create(http, &login(&api, "pw"), 1, Some("CHAR_EU_MAN_X"), 1, 3).await.is_err());
+}
+
+#[tokio::test]
+async fn a_busy_server_is_waited_out() {
+    let (api, seen) = stand_in(vec!["cedarMoss"]).await;
+    let t0 = std::time::Instant::now();
+    assert_eq!(chargen::list(reqwest::Client::new(), &login(&api, "busy")).await.unwrap(), vec!["cedarMoss"]);
+    assert!(t0.elapsed() >= std::time::Duration::from_secs(6), "waited the server's Retry-After");
+    assert_eq!(seen.lock().unwrap().iter().filter(|(p, ..)| p == "/title/login").count(), 2);
+}
+
+#[tokio::test]
+async fn a_full_login_creates_nothing() {
+    let (api, seen) = stand_in(vec!["a1", "a2", "a3", "a4"]).await;
+    let (_, made) = chargen::create(reqwest::Client::new(), &login(&api, "pw"), 4, None, 5, 3).await.unwrap();
+    assert!(made.is_empty());
+    assert!(!seen.lock().unwrap().iter().any(|(p, ..)| p == "/character/create"));
+}
+
+#[test]
+fn new_rows_share_the_login_and_logins_group_the_rows() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("chargen-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // SAFETY: the only test in this binary that reads the environment.
+    unsafe { std::env::set_var("NIXDECK_DATA_DIR", &dir) };
+    let add = |label: &str, login: &str| fleet::save_account(&fleet::AccountInput { label: label.into(), character: label.into(), login: login.into(), password: "pw".into(), ..Default::default() }).unwrap();
+    let a = add("cedarMoss", "Login1");
+    add("hollowfern", "login2");
+    add("Torbelaine", "LOGIN1 ");
+    let groups = fleet::logins_of(&fleet::saved_accounts().unwrap());
+    let labels: Vec<Vec<String>> = groups.iter().map(|g| g.iter().map(|x| x.label.clone()).collect()).collect();
+    assert_eq!(labels, vec![vec!["cedarMoss".to_string(), "Torbelaine".to_string()], vec!["hollowfern".to_string()]]);
+
+    let ids = fleet::add_character_rows(&a, &["Quendolan".into(), "Velmarin".into()], "Leveling").unwrap();
+    assert_eq!(ids.len(), 2);
+    let rows: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(dir.join("accounts.json")).unwrap()).unwrap();
+    let new = rows.iter().find(|r| r["Character"] == "Velmarin").unwrap();
+    assert_eq!((new["Label"].as_str(), new["Group"].as_str()), (Some("Velmarin"), Some("Leveling")));
+    assert_eq!(sys::unprotect(new["LoginProtected"].as_str().unwrap()).unwrap(), "Login1");
+    assert_eq!(fleet::logins_of(&fleet::saved_accounts().unwrap())[0].len(), 4);
+
+    // The new character's bot settings: the template's, leveling on from Jangan, no party or mall.
+    let template = json!({ "character": "pebbleMint", "profile": {
+        "hunt": { "center": { "regionId": 23687, "x": 1.0, "y": 0.0, "z": 2.0 }, "radius": 600, "pickup": { "enabled": true, "gold": true, "collector": "pet", "by": { "gold": "pet" } } },
+        "potion": { "hp": { "on": true, "pct": 72 } },
+        "party": { "joinMain": true, "mainName": "amberDusk" },
+        "mall": { "on": true, "budgetSilk": 500 },
+        "macro": { "rotations": { "normal": [{ "id": 19696, "group": 776 }] }, "buffs": [{ "id": 3409, "group": 335 }] } } });
+    let file = nix_native::profile::path_for("pebbleMint").unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, template.to_string()).unwrap();
+    nix_native::profile_edit::new_leveler("pebbleMint", "Velmarin").unwrap();
+    let p = nix_native::profile::load("Velmarin");
+    assert!(p.found && p.leveling.on);
+    assert_eq!(p.home_town.as_deref(), Some("CH"));
+    assert_eq!(p.hp_pct, Some(72), "the template's potions");
+    // Starts at the level 1 spot near Jangan (not at the return point inside the town).
+    let jangan = nix_native::town::towns().iter().find(|t| t.key == "CH").unwrap().arrival;
+    let center = p.center.unwrap();
+    assert!(center.region != 23687 && jangan.dist(&center).is_some_and(|d| d > 0.0 && d < 50_000.0), "{center:?}");
+    assert!(!p.party.join_main && !p.mall.on);
+    assert!(p.buffs.is_empty() && p.rotations.values().all(|r| r.is_empty()));
+    assert!(p.pickup.collector_pet && p.pickup.pet_or_character, "the pet collects once out; the character until then");
+    assert!(p.mall.pet && p.mall.budget == 88 && !p.mall.on && p.speed_scroll);
+    let _ = std::fs::remove_dir_all(&dir);
+}
