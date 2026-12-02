@@ -48,6 +48,10 @@ jobs:
         env:
           NIXDECK_DATA_DIR: ${{ github.workspace }}/scratch/data
           LOCALAPPDATA: ${{ github.workspace }}/scratch/local
+          # No debugging data in the test build: the runner's disk holds two full builds only so.
+          CARGO_PROFILE_DEV_DEBUG: "0"
+      - name: Room for the release build
+        run: rm -rf target/debug
       - run: cargo build --release --locked --workspace --target ${{ matrix.target }}
         env:
           NIX_RELEASE_BUILD: "1"
