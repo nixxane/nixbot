@@ -51,6 +51,8 @@ jobs:
       - run: cargo build --release --locked --workspace --target ${{ matrix.target }}
         env:
           NIX_RELEASE_BUILD: "1"
+          # Downloads without the debugging data (Linux and macOS keep it in the program file).
+          CARGO_PROFILE_RELEASE_STRIP: debuginfo
       - name: Collect
         run: |
           mkdir dist

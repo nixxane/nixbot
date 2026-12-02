@@ -27,6 +27,13 @@ serde = { version = "1", features = ["derive"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Saved logins in the system's password store (sys.rs keystore).
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service = { version = "5", features = ["rt-async-io-crypto-rust"] }
+
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.62"
 features = [

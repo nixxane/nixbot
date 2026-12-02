@@ -97,9 +97,17 @@ The programs are in `target/release` (or `target/<target>/release` with `--targe
 `NIXDECK_DATA_DIR` overrides both, and `nix-fleet --data <dir>` overrides that. To run `nix-fleet` on the accounts
 the window made on Linux or macOS: `nix-fleet run --data ~/.local/share/nixdeck`.
 
-- `accounts.json`: the accounts. Logins are encrypted for the Windows user on Windows; on Linux and macOS they are
-  stored as `plain:` plus base64, which is **not encryption**: the file must be readable by you only
-  (`chmod 600`, which `nix-fleet` checks).
+- `accounts.json`: the accounts. Where the logins are kept:
+  - **Windows:** in the file, encrypted for your Windows user (DPAPI).
+  - **macOS:** in the **Keychain** (service `nixbot`); the file holds only a reference.
+  - **Linux with a desktop:** in its keyring (GNOME Keyring, KWallet, through the Secret Service); the file holds
+    only a reference.
+  - **No keyring** (a server) and files from `nix-export`: in the file as `plain:` plus base64, which is **not
+    encryption**. NIX Deck writes the file readable by you only (`chmod 600`), and `nix-fleet` refuses one that
+    others can read.
+
+  The account dialog says which of these applies on your system. A login saved in a keyring can be read only on
+  that computer, by your user: to move accounts to a server, use `nix-export` there.
 - `headless/profiles/`: each character's bot settings.
 - `out/logs/<date>/<character>.log`: the logs (`NIXDECK_OUT_DIR` puts `out` elsewhere).
 

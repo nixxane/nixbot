@@ -140,12 +140,13 @@ fn save_accounts(rows: &[Value]) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(rows)?).with_context(|| format!("Cannot write {}", tmp.display()))?;
+    // Readable by the owner only (Unix): the file may hold logins (sys.rs).
     if path.exists() {
-        std::fs::copy(&path, path.with_extension("json.bak")).context("Cannot keep the previous accounts as .bak")?;
+        let bak = path.with_extension("json.bak");
+        std::fs::copy(&path, &bak).context("Cannot keep the previous accounts as .bak")?;
+        sys::make_private(&bak).with_context(|| format!("Cannot make {} private", bak.display()))?;
     }
-    std::fs::rename(&tmp, &path).with_context(|| format!("Cannot save {}", path.display()))?;
+    sys::write_private(&path, serde_json::to_string_pretty(rows)?.as_bytes()).with_context(|| format!("Cannot save {}", path.display()))?;
     Ok(())
 }
 
@@ -206,8 +207,11 @@ pub fn save_account(input: &AccountInput) -> Result<String> {
         row["MuteAlerts"] = json!(m);
     }
     if !login.is_empty() {
+        // The replaced login's password-store items go (sys.rs forget).
+        let old: Vec<String> = ["LoginProtected", "PasswordProtected"].iter().filter_map(|k| row[*k].as_str().map(String::from)).collect();
         row["LoginProtected"] = json!(crate::sys::protect(login)?);
         row["PasswordProtected"] = json!(crate::sys::protect(password)?);
+        old.iter().for_each(|s| crate::sys::forget(s));
         // Unverified marks a login made by "Create a game account"; one typed in here is the player's own.
         row["Unverified"] = json!(false);
     }
@@ -264,11 +268,14 @@ pub fn set_character(id: &str, character: &str) -> Result<()> {
 pub fn remove_account(id: &str) -> Result<()> {
     let mut rows = accounts_raw()?;
     let before = rows.len();
+    let gone: Vec<String> = rows.iter().filter(|a| a["Id"].as_str() == Some(id)).flat_map(|a| ["LoginProtected", "PasswordProtected"].map(|k| a[k].as_str().map(String::from))).flatten().collect();
     rows.retain(|a| a["Id"].as_str() != Some(id));
     if rows.len() == before {
         bail!("No such account");
     }
-    save_accounts(&rows)
+    save_accounts(&rows)?;
+    gone.iter().for_each(|s| crate::sys::forget(s));
+    Ok(())
 }
 
 /// The login for an account, decrypted with this Windows user's DPAPI key.
@@ -1075,7 +1082,7 @@ impl Fleet {
             })
             .collect();
         let in_world = rows.iter().filter(|r| r["phase"] == "world" && r["running"] == true).count();
-        json!({ "memory": { "workingSetMB": ws, "privateMB": private }, "inWorld": in_world, "accounts": rows, "dataError": self.data_error, "protocolNote": crate::client::protocol_note() })
+        json!({ "memory": { "workingSetMB": ws, "privateMB": private }, "inWorld": in_world, "accounts": rows, "dataError": self.data_error, "protocolNote": crate::client::protocol_note(), "secretStorage": sys::storage_text() })
     }
 }
 

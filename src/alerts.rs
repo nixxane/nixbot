@@ -121,10 +121,17 @@ pub fn load() -> Settings {
 pub fn save(s: &Settings) -> Result<()> {
     let Some(path) = settings_path() else { return Ok(()) };
     let mut doc = raw();
-    doc["WebhookProtected"] = match s.webhook.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
-        Some(w) => json!(crate::sys::protect(w)?),
-        None => Value::Null,
-    };
+    let old = doc["WebhookProtected"].as_str().map(String::from);
+    let unchanged = old.as_deref().and_then(|o| crate::sys::unprotect(o).ok()) == s.webhook.as_deref().map(str::trim).map(String::from);
+    if !unchanged {
+        doc["WebhookProtected"] = match s.webhook.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+            Some(w) => json!(crate::sys::protect(w)?),
+            None => Value::Null,
+        };
+        if let Some(o) = &old {
+            crate::sys::forget(o);
+        }
+    }
     doc["AlertsOff"] = json!(s.off);
     doc["WatchdogOn"] = json!(s.watchdog_on);
     doc["WatchdogMinutes"] = json!(s.watchdog_minutes.clamp(3, 180));
@@ -132,9 +139,8 @@ pub fn save(s: &Settings) -> Result<()> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(&doc)?)?;
-    std::fs::rename(&tmp, &path)?;
+    // Readable by the owner only (Unix): it may hold the webhook (sys.rs).
+    crate::sys::write_private(&path, serde_json::to_string_pretty(&doc)?.as_bytes())?;
     Ok(())
 }
 
