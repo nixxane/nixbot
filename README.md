@@ -24,7 +24,7 @@ characters from 1 by itself (spots, gear, skills, masteries, moving town).
 
 Builds are on the [Releases](../../releases) page:
 
-- **dev**: built from every push to `main`, for testing.
+- **dev**: built from every push to `main`, for testing (Windows and Linux; macOS comes with the releases).
 - **v…**: releases. Installed copies update to these by themselves (see Updates).
 
 | System | Files |

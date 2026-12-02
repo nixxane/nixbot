@@ -1,5 +1,5 @@
 name: release
-# Every push to main: Windows, Linux and macOS builds, tested, published as the rolling "dev"
+# Every push to main: Windows and Linux builds, tested, published as the rolling "dev"
 # pre-release (testers download it; the updater ignores pre-releases).
 # A tag v<version> (the version in Cargo.toml): the same builds as a real release, which installed
 # copies update to (src/update.rs reads <program>-<target>[.exe] and SHA256SUMS).
@@ -17,17 +17,11 @@ jobs:
   build:
     strategy:
       fail-fast: true
+      # macOS only for a tag (a release): its runner minutes count ten times, and the dev build on
+      # every push used up a private repository's monthly minutes in a day. Mac testers get the
+      # releases, which their copies install by themselves.
       matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            exe: .exe
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            exe: ""
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            exe: ""
+        include: ${{ fromJSON(github.ref_type == 'tag' && '[{"os":"windows-latest","target":"x86_64-pc-windows-msvc","exe":".exe"},{"os":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu","exe":""},{"os":"macos-latest","target":"aarch64-apple-darwin","exe":""}]' || '[{"os":"windows-latest","target":"x86_64-pc-windows-msvc","exe":".exe"},{"os":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu","exe":""}]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -97,6 +91,6 @@ jobs:
           short=$(git rev-parse --short HEAD)
           gh release create dev dist/* --prerelease --target "$GITHUB_SHA" \
             --title "Dev build $(date -u +%Y-%m-%d) ($short)" \
-            --notes "Built from $short on every push to main, for testing. Not an update: installed copies update only to tagged releases. macOS: the first time, right-click the program and choose Open (it is not signed)."
+            --notes "Built from $short on every push to main, for testing (Windows and Linux; macOS builds come with the releases). Not an update: installed copies update only to tagged releases."
         env:
           GH_TOKEN: ${{ github.token }}
