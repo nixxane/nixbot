@@ -340,10 +340,23 @@ fn the_leader_picks_for_the_highest_and_the_member_follows() {
     groups::report(report("GrpLeadTest", 20, "CH"), t0);
     groups::report(report("GrpMemberTest", 15, "CH"), t0);
     let mut t = t0 + groups::REPLAN + Duration::from_secs(1);
-    for _ in 0..30 {
+    // The plan is process-wide (other tests' bots report to it too, and may have planned last):
+    // up to two replans, as the carry test waits.
+    // Once grouped, the 30 ticks the plan used to get (the member's reports follow).
+    let mut left: Option<u32> = None;
+    for _ in 0..180 {
         a.tick(&wa, &r, None, t);
         b.tick(&wb, &r, None, t);
         t += Duration::from_millis(500);
+        if left.is_none() && a.group.as_ref().is_some_and(|v| v.lead && v.min == 15) && b.group.as_ref().is_some_and(|v| !v.lead) {
+            left = Some(30);
+        }
+        if let Some(n) = left.as_mut() {
+            *n -= 1;
+            if *n == 0 {
+                break;
+            }
+        }
     }
     assert!(a.group.as_ref().is_some_and(|v| v.lead && v.min == 15), "{:?}", a.group);
     assert!(b.group.as_ref().is_some_and(|v| !v.lead && v.leader == "GrpLeadTest"), "{:?}", b.group);
