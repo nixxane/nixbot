@@ -152,7 +152,7 @@ Tests read and write the data folder: on a machine with real accounts, set `NIXD
 scratch folders first. Ignored tests need the network, the game's own data files or a long measurement. "SPEC" in
 test comments means the written specification a part was made from, which is not in this repository.
 
-Working on the code: see [AGENTS.md](AGENTS.md).
+Working on the code: see [AGENTS.md](AGENTS.md). Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Support
 
