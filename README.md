@@ -5,8 +5,7 @@ The NIX native client.
 A headless client and bot for OpenSRO servers, in Rust. It logs in, enters the world and plays a character
 without a browser or the game's scripts.
 
-**Use it only where the server's rules allow bots.** It is not affiliated with or endorsed by OpenSRO or the owners
-of Silkroad Online. Automated play can get an account banned; that is your own risk.
+**Use it only where the server's rules allow bots.**
 
 ## What is in it
 
