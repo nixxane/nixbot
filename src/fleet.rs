@@ -4,7 +4,7 @@
 //! Parts (sending chat) are ported from OpenSRO (AGPL-3.0-or-later), translated to Rust and changed: NOTICE.md.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -255,6 +255,23 @@ pub fn add_character_rows(source_id: &str, names: &[String], group: &str) -> Res
     }
     save_accounts(&rows)?;
     Ok(ids)
+}
+
+/// The rows in a new order (NIX Deck's drag; the order is the start order of Start all), and the
+/// dragged row `moved` into `group`. `ids` must name every row once; nothing else changes.
+pub fn reorder(ids: &[String], moved: &str, group: &str) -> Result<()> {
+    if group.chars().count() > 64 || group.chars().any(char::is_control) {
+        bail!("Group: up to 64 printable characters");
+    }
+    let rows = accounts_raw()?;
+    let mut by_id: HashMap<String, Value> = rows.iter().filter_map(|a| Some((a["Id"].as_str()?.to_string(), a.clone()))).collect();
+    if ids.len() != rows.len() || ids.iter().any(|i| !by_id.contains_key(i)) || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+        bail!("The account list changed meanwhile: try again");
+    }
+    let mut out: Vec<Value> = ids.iter().map(|i| by_id.remove(i).unwrap()).collect();
+    let row = out.iter_mut().find(|a| a["Id"].as_str() == Some(moved)).ok_or_else(|| anyhow!("No such account"))?;
+    row["Group"] = json!(group.trim());
+    save_accounts(&out)
 }
 
 /// Save the character a row enters (Character), nothing else.
@@ -619,7 +636,12 @@ impl Fleet {
 
     /// "Reset stats": every character's counters start again from zero (nothing stops).
     pub fn reset_stats(&self) {
-        for r in self.running.lock().unwrap().values() {
+        self.reset_stats_of(None)
+    }
+
+    /// One account's counters from zero (`Some(id)`), or every account's (`None`).
+    pub fn reset_stats_of(&self, id: Option<&str>) {
+        for (_, r) in self.running.lock().unwrap().iter().filter(|(k, _)| id.is_none_or(|i| i == k.as_str())) {
             let mut l = r.live.lock().unwrap();
             l.stats_offset = l.stats_carried.plus(l.stats_session);
         }

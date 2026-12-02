@@ -311,3 +311,23 @@ async fn a_logins_other_characters_are_added_in_one_step() {
     drop(deck);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The deck's drag: the rows in the new order (the start order of Start all), the dragged one in
+/// its new group; a list that does not name every row once is refused and changes nothing.
+#[test]
+fn rows_are_reordered_and_the_dragged_one_changes_group() {
+    let (_guard, dir) = data_dir("reorder");
+    let add = |label: &str, group: &str| fleet::save_account(&fleet::AccountInput { label: label.into(), login: format!("L-{label}"), password: "pw".into(), group: group.into(), character: label.into(), ..Default::default() }).unwrap();
+    let (a, b, c) = (add("Wiz", "EU"), add("Buffer", "EU"), add("Solo", ""));
+    let order = || fleet::saved_accounts().unwrap().into_iter().map(|r| (r.label, r.group)).collect::<Vec<_>>();
+    // The buffer before the wizard; the lone character into the party's group, last.
+    fleet::reorder(&[b.clone(), a.clone(), c.clone()], &b, "EU").unwrap();
+    fleet::reorder(&[b.clone(), a.clone(), c.clone()], &c, "EU").unwrap();
+    assert_eq!(order(), [("Buffer".into(), "EU".into()), ("Wiz".into(), "EU".into()), ("Solo".into(), "EU".into())]);
+    // Missing, unknown or doubled rows: refused.
+    assert!(fleet::reorder(&[b.clone(), a.clone()], &a, "EU").is_err());
+    assert!(fleet::reorder(&[b.clone(), a.clone(), "nope".into()], &a, "EU").is_err());
+    assert!(fleet::reorder(&[b.clone(), b.clone(), a.clone()], &a, "EU").is_err());
+    assert_eq!(order()[0].0, "Buffer");
+    let _ = std::fs::remove_dir_all(&dir);
+}

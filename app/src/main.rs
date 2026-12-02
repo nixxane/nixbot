@@ -199,6 +199,12 @@ fn remove_account(fleet: State<Arc<Fleet>>, id: String) -> Result<(), String> {
     fleet.remove_account(&id).map_err(|e| format!("{e:#}"))
 }
 
+/// The rows in the order dragged (the start order), the dragged one into `group`.
+#[tauri::command]
+fn reorder(ids: Vec<String>, moved: String, group: String) -> Result<(), String> {
+    nix_native::fleet::reorder(&ids, &moved, &group).map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 fn profile_import(fleet: State<Arc<Fleet>>, id: String, text: String, file_name: String) -> Result<Value, String> {
     fleet.profile_import(&id, &text, &file_name).map_err(|e| format!("{e:#}"))
@@ -509,8 +515,8 @@ fn send_chat(fleet: State<Arc<Fleet>>, id: String, channel: u8, target: String, 
 }
 
 #[tauri::command]
-fn reset_stats(fleet: State<Arc<Fleet>>) {
-    fleet.reset_stats();
+fn reset_stats(fleet: State<Arc<Fleet>>, id: Option<String>) {
+    fleet.reset_stats_of(id.as_deref());
 }
 
 #[tauri::command]
@@ -549,7 +555,7 @@ fn main() {
     resume_after_update(fleet.clone());
     tauri::Builder::default()
         .manage(fleet)
-        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, add_login_characters, update_info, save_update_settings, install_update_now, tipjar_shown, open_kofi])
+        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, add_login_characters, reorder, update_info, save_update_settings, install_update_now, tipjar_shown, open_kofi])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(format!("NIX Deck {}", update::current()))

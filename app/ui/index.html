@@ -31,6 +31,14 @@
   aside { background: var(--panel); border-right: 1px solid var(--border); overflow: auto; padding: 8px 0; }
   .group { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; padding: 10px 14px 4px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .group .gbtn { display: flex; gap: 4px; }
+  .group .gsum { text-transform: none; letter-spacing: 0; font-variant-numeric: tabular-nums; margin-left: 6px; }
+  /* Drag a row to change the order (Start all goes top to bottom) or its group. */
+  .acct .grip { color: var(--muted); cursor: grab; opacity: 0; width: 8px; margin-left: -6px; user-select: none; }
+  .acct:hover .grip { opacity: 1; }
+  .acct.dragging { opacity: .4; }
+  .acct.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+  .acct.drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+  .group.drop-into { color: var(--accent); }
   .group button { padding: 1px 7px; font-size: 11px; text-transform: none; letter-spacing: 0; }
   .log h2 { display: flex; align-items: center; justify-content: space-between; }
   .log h2 button { padding: 2px 9px; font-size: 11px; font-weight: 400; }
@@ -154,6 +162,11 @@
   table.stats td, table.stats th { padding: 5px 10px; }
   th.num { text-align: right; }
   table.stats tr.total td { font-weight: 700; border-top: 1px solid var(--border); }
+  table.stats th[data-sort] { cursor: pointer; user-select: none; }
+  table.stats th[data-sort]:hover { color: var(--text); }
+  table.stats tr.mine td { background: var(--select); }
+  table.stats .rs { padding: 0 4px; background: none; color: var(--muted); }
+  table.stats .rs:hover { color: var(--text); background: none; }
   fieldset.wide { grid-column: span 2; }
   .f select { max-width: 260px; }
   @media (max-width: 700px) { main { grid-template-columns: 1fr; } aside { display: none; } }
@@ -167,6 +180,7 @@
   <div class="spacer"></div>
   <button class="primary" data-addacct>+ Add account</button>
   <button id="createbtn" title="Fill the free character slots of your game logins with new characters">Create characters</button>
+  <button id="statsbtn" title="Every character's stats in one table, with the totals">Stats</button>
   <button id="alertsbtn" title="Discord alerts: webhook and which alerts to send">Alerts</button>
   <button id="watchdogbtn" title="Flag a character that hunts but earns nothing">Watchdog</button>
   <button id="goldbtn" title="One character keeps the gold; the others hand theirs over by exchange on their town trips">Gold storage</button>
@@ -251,6 +265,7 @@ async function previewInvoke(cmd, args) {
     await new Promise(r => setTimeout(r, 400));
     return structuredClone(previewLogins);
   }
+  if (cmd === "reorder") return;
   if (cmd === "add_login_characters") {
     await new Promise(r => setTimeout(r, 300));
     const src = snap.accounts.find(a => a.id === args.id);
@@ -315,7 +330,7 @@ async function previewInvoke(cmd, args) {
     return structuredClone(previewView);
   }
 }
-let snap = { accounts: [], memory: {}, inWorld: 0 }, selected = null;
+let snap = { accounts: [], memory: {}, inWorld: 0 }, selected = null, dragId = null;
 // Browser preview only: the game logins and their characters.
 const previewLogins = [
   { id: "1", labels: ["Mireva"], group: "Main", characters: [{ name: "Mireva", inDeck: true }], free: 3, error: null },
@@ -378,7 +393,8 @@ function render() {
   // Nothing can be saved: say so at once, rather than as each save fails.
   $("dataerror").hidden = !snap.dataError;
   if (snap.dataError) $("dataerror").innerHTML = `<b>NIX Deck cannot save its files</b> (accounts, settings, alerts, stock, map tiles): ${esc(snap.dataError)}.`;
-  $("mem").textContent = snap.memory?.privateMB != null ? `${snap.memory.privateMB} MB` : "–";
+  // 0: this system did not say (sys.rs memory), not an empty process.
+  $("mem").textContent = snap.memory?.privateMB > 0 ? `${snap.memory.privateMB} MB` : "–";
   const goldSum = snap.accounts.reduce((t, a) => t + (Number(a.me?.gold) || 0), 0);
   $("goldsum").textContent = goldSum ? short(goldSum) : "–";
   // A newer server protocol says so first (some actions wait); else an update that is out.
@@ -396,13 +412,18 @@ function render() {
     if (!groups.has(key)) groups.set(key, [name, []]);
     groups.get(key)[1].push(a);
   }
-  $("accounts").innerHTML = [...groups.values()].map(([g, list]) => {
+  if (!dragId) $("accounts").innerHTML = [...groups.values()].map(([g, list]) => {
     // A group's own Start all / Stop all (one party at a time).
     const startable = list.filter(a => a.hasLogin && !a.remote && !a.running && !(snap.web || []).includes(a.id)).map(a => a.id), running = list.filter(a => a.running).map(a => a.id);
     const gbtn = (running.length ? `<button data-deposit="${esc(running.join(","))}" title="Every running character of ${esc(g)}: the next town trip now, and its gold above the keep amount to the storage character">Deposit</button>` : "") +
       (running.length ? `<button data-gstop="${esc(running.join(","))}" title="Stop every running character of ${esc(g)}">Stop all</button>` : "") +
-      (startable.length ? `<button class="primary" data-gstart="${esc(startable.join(","))}" title="Start every character of ${esc(g)}">Start all</button>` : "");
-    return `<div class="group"><span>${esc(g)}</span><span class="gbtn">${gbtn}</span></div>` + list.map(a => {
+      (startable.length ? `<button class="primary" data-gstart="${esc(startable.join(","))}" title="Start every character of ${esc(g)}, top to bottom (drag the rows to change the order)">Start all</button>` : "");
+    // The group's totals: online, hunting, gold and gold per hour.
+    const online = list.filter(a => a.running).length, hunting = list.filter(a => a.running && stateOf(a)[0] === "world" && /^hunting/.test(a.bot?.status || "")).length;
+    const gold = list.reduce((t, a) => t + (Number(a.me?.gold) || 0), 0);
+    const gph = list.reduce((t, a) => t + (a.stats?.ms >= 60000 ? a.stats.gold * 3600000 / a.stats.ms : 0), 0);
+    const sum = `${online}/${list.length}${online ? ` · ${hunting} hunting` : ""}${gold ? ` · ${short(gold)}` : ""}${gph ? ` · ${short(gph)}/h` : ""}`;
+    return `<div class="group" data-dropgroup="${esc(list[0].group || "")}"><span>${esc(g)}<span class="gsum">${sum}</span></span><span class="gbtn">${gbtn}</span></div>` + list.map(a => {
     const [cls, text] = stateOf(a);
     // In a game window: one button back to the bot. Otherwise Play opens the game window (the
     // bot's session leaves the world first) beside Start / Stop.
@@ -416,7 +437,7 @@ function render() {
       ? `<button data-stop="${esc(a.id)}">Stop</button>` : `<button class="primary" data-start="${esc(a.id)}">Start</button>`;
     const name = a.me?.name || a.character || a.label;
     const gph = a.stats?.ms >= 60000 ? short(a.stats.gold * 3600000 / a.stats.ms) + "/h" : "";
-    return `<div class="acct ${a.id === selected ? "sel" : ""}" data-sel="${esc(a.id)}"><span class="dot ${cls}"></span>
+    return `<div class="acct ${a.id === selected ? "sel" : ""}" data-sel="${esc(a.id)}" data-drag="${esc(a.id)}" draggable="true"><span class="grip" title="Drag to change the order (Start all goes top to bottom) or the group">⠿</span><span class="dot ${cls}"></span>
       <span class="name"><b>${esc(name)}</b> <small>${a.me?.level ? "lv " + a.me.level : esc(a.label !== name ? a.label : "")}</small><span class="phase c-${cls}">${esc(text)}</span></span>
       ${a.chatUnread ? `<span class="badge ${a.chatUnreadGm ? "gm" : ""}" title="${a.chatUnreadGm ? "A GM spoke · " : ""}${a.chatUnread} unread in Chat">${a.chatUnreadGm ? "GM " : ""}${a.chatUnread}</span>` : ""}
       <span class="gold">${gph}</span><button class="edit" data-edit="${esc(a.id)}" title="Edit account">✎</button>${btn}${web}</div>`;
@@ -450,20 +471,21 @@ function render() {
     const lines = (a.bot?.events || []).slice().reverse();
     $("log").innerHTML = (a.error ? `<span class="err">${esc(a.error)}</span>\n` : "") + (lines.length ? esc(lines.join("\n")) : '<span class="muted">Nothing yet.</span>');
   } else {
-    // No character selected: Stats still works (it covers every character); the others wait.
+    // No character selected: the character's own tabs wait (Stats: the whole table).
     if (tab === "settings" || tab === "inventory" || tab === "chat") tab = "log";
+    if (tab === "stats") tab = "allstats";
     $("logtitle").innerHTML = `<span class="tabs"><button class="${tab === "log" ? "on" : ""}" data-tab="log">Log</button><button class="${tab === "stats" ? "on" : ""}" data-tab="stats">Stats</button><button class="${tab === "storage" ? "on" : ""}" data-tab="storage">Storage</button><button class="${tab === "map" ? "on" : ""}" data-tab="map">Map</button>
       <span>&nbsp;Select a character to see its log and settings</span></span>`;
     $("log").innerHTML = "";
   }
   $("log").hidden = tab !== "log";
   $("settings").hidden = tab !== "settings";
-  $("statsview").hidden = tab !== "stats";
+  $("statsview").hidden = tab !== "stats" && tab !== "allstats";
   $("invview").hidden = tab !== "inventory";
   $("stockview").hidden = tab !== "storage";
   $("mapview").hidden = tab !== "map";
   $("chatview").hidden = tab !== "chat";
-  if (tab === "stats") drawStats();
+  if (tab === "stats" || tab === "allstats") drawStats(tab === "stats" ? a : null);
   if (tab === "inventory" && a) loadInventory(a.id);
   if (tab === "storage") loadStock();
   if (tab === "map") drawMap();
@@ -475,21 +497,44 @@ function render() {
 // ───────────── Stats: hunting time, kills, XP, gold, deaths, potions, items, SoX ─────────────
 const hm = ms => { const m = Math.floor(ms / 60000); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`; };
 const perHour = (v, ms) => ms >= 60000 ? fmt(Math.round(v * 3600000 / ms)) : "–";
-function statCells(name, s) {
-  return [name, hm(s.ms), fmt(s.kills), perHour(s.kills, s.ms), fmt(s.xp), perHour(s.xp, s.ms), fmt(s.gold), perHour(s.gold, s.ms),
-    fmt(s.deaths), fmt(s.potions), fmt(s.items), fmt(s.sox)];
-}
-function drawStats() {
-  const rows = snap.accounts.filter(a => a.stats && (a.stats.ms > 0 || a.stats.kills > 0)).map(a => [a.me?.name || a.character || a.label, a.stats]);
-  const keys = ["ms", "xp", "gold", "kills", "deaths", "potions", "items", "sox"];
-  const all = rows.reduce((t, [, s]) => Object.fromEntries(keys.map(k => [k, (t[k] || 0) + (s[k] || 0)])), {});
-  const head = ["Character", "Hunting", "Kills", "Kills/h", "XP", "XP/h", "Gold", "Gold/h", "Deaths", "Potions", "Items", "SoX"];
-  const tr = (cells, bold) => `<tr${bold ? ' class="total"' : ""}>${cells.map((c, i) => `<td class="${i ? "num" : ""}">${esc(c)}</td>`).join("")}</tr>`;
-  const body = rows.length ? rows.map(([n, s]) => tr(statCells(n, s))).join("") + (rows.length > 1 ? tr(statCells("All characters", all), true) : "")
-    : `<tr><td colspan="12" class="empty">No hunting yet: stats appear once a bot is hunting.</td></tr>`;
-  $("statsview").innerHTML = `<div class="tools"><button data-resetstats title="Every character's counters start again from zero; nothing stops">Reset stats</button>
+// Stats: one character (its own tab) or every character with the totals (the top bar's Stats).
+// Click a heading to sort; ↺ starts one character's counters again.
+const STAT_COLS = [
+  ["Character", r => r.name, r => r.name],
+  ["Group", r => (r.group || "").toLowerCase(), r => r.group || ""],
+  ["Hunting", r => r.s.ms, r => hm(r.s.ms)],
+  ["Kills", r => r.s.kills, r => fmt(r.s.kills)],
+  ["Kills/h", r => rate(r.s.kills, r.s.ms), r => perHour(r.s.kills, r.s.ms)],
+  ["XP", r => r.s.xp, r => fmt(r.s.xp)],
+  ["XP/h", r => rate(r.s.xp, r.s.ms), r => perHour(r.s.xp, r.s.ms)],
+  ["Gold", r => r.s.gold, r => fmt(r.s.gold)],
+  ["Gold/h", r => rate(r.s.gold, r.s.ms), r => perHour(r.s.gold, r.s.ms)],
+  ["Deaths", r => r.s.deaths, r => fmt(r.s.deaths)],
+  ["Potions", r => r.s.potions, r => fmt(r.s.potions)],
+  ["Items", r => r.s.items, r => fmt(r.s.items)],
+  ["SoX", r => r.s.sox, r => fmt(r.s.sox)],
+  ["Moon", r => r.s.moon || 0, r => fmt(r.s.moon || 0)],
+  ["Sun", r => r.s.sun || 0, r => fmt(r.s.sun || 0)],
+];
+const rate = (n, ms) => ms >= 60000 ? n * 3600000 / ms : 0;
+let statSort = { col: -1, desc: true };
+function drawStats(one) {
+  const pick = one ? [one] : snap.accounts.filter(a => a.stats && (a.stats.ms > 0 || a.stats.kills > 0));
+  const rows = pick.filter(a => a.stats).map(a => ({ id: a.id, name: a.me?.name || a.character || a.label, group: (a.group || "").trim(), s: a.stats }));
+  if (statSort.col >= 0) {
+    const v = STAT_COLS[statSort.col][1];
+    rows.sort((x, y) => { const p = v(x), q = v(y); const c = typeof p === "string" ? p.localeCompare(q) : p - q; return statSort.desc ? -c : c; });
+  }
+  const keys = ["ms", "xp", "gold", "kills", "deaths", "potions", "items", "sox", "moon", "sun"];
+  const all = { name: "All characters", group: "", s: rows.reduce((t, r) => Object.fromEntries(keys.map(k => [k, (t[k] || 0) + (r.s[k] || 0)])), {}) };
+  const cols = one ? STAT_COLS.filter(c => c[0] !== "Group") : STAT_COLS;
+  const tr = (r, cls, reset) => `<tr class="${cls}">${cols.map((c, i) => `<td class="${i ? "num" : ""}">${esc(c[2](r))}</td>`).join("")}<td>${reset ? `<button class="rs" data-resetone="${esc(r.id)}" title="${esc(r.name)}'s counters from zero">↺</button>` : ""}</td></tr>`;
+  const body = rows.length ? rows.map(r => tr(r, r.id === selected && !one ? "mine" : "", true)).join("") + (!one && rows.length > 1 ? tr(all, "total", false) : "")
+    : `<tr><td colspan="${cols.length + 1}" class="empty">${one ? `${esc(one.label)} has not hunted since the deck started.` : "No hunting yet: stats appear once a bot is hunting."}</td></tr>`;
+  const head = cols.map(c => { const i = STAT_COLS.indexOf(c); return `<th class="${i ? "num" : ""}" data-sort="${i}" title="Sort">${c[0]}${statSort.col === i ? (statSort.desc ? " ▾" : " ▴") : ""}</th>`; }).join("");
+  $("statsview").innerHTML = `<div class="tools">${one ? "" : `<b style="align-self:center">All characters</b><button data-resetstats title="Every character's counters start again from zero; nothing stops">Reset all stats</button>`}
     <span class="hint" style="font-size:11px;color:var(--muted);align-self:center">Counted while hunting (town trips too), since the deck started or the last reset. Reconnects carry over.</span></div>
-    <table class="stats"><thead><tr>${head.map((h, i) => `<th class="${i ? "num" : ""}">${h}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table>`;
+    <table class="stats"><thead><tr>${head}<th></th></tr></thead><tbody>${body}</tbody></table>`;
 }
 
 // ───────────── Inventory (the selected character) and Storage (every character's stock files) ─────────────
@@ -1239,6 +1284,58 @@ document.addEventListener("click", e => {
 }, true);
 document.addEventListener("keydown", e => { if (e.key === "Escape") ctx.hidden = true; });
 $("alertsbtn").addEventListener("click", () => openAlerts().catch(err => alert(err)));
+$("statsbtn").addEventListener("click", () => { tab = "allstats"; render(); });
+$("statsview").addEventListener("click", async e => {
+  const th = e.target.closest("[data-sort]");
+  if (th) { const c = Number(th.dataset.sort); statSort = statSort.col === c ? { col: c, desc: !statSort.desc } : { col: c, desc: c > 1 }; drawStats(tab === "stats" ? snap.accounts.find(x => x.id === selected) : null); return; }
+  const one = e.target.closest("[data-resetone]");
+  if (one) {
+    const id = one.dataset.resetone;
+    await invoke("reset_stats", { id });
+    if (tauri) snap = await invoke("snapshot"); else { const a = snap.accounts.find(x => x.id === id); if (a?.stats) Object.keys(a.stats).forEach(k => a.stats[k] = 0); }
+    render();
+  }
+});
+
+// Drag a row: the new order (Start all goes top to bottom) and, dropped in another group, its group.
+const clearDrop = () => document.querySelectorAll(".drop-before,.drop-after,.drop-into").forEach(x => x.classList.remove("drop-before", "drop-after", "drop-into"));
+$("accounts").addEventListener("dragstart", e => {
+  const row = e.target.closest("[data-drag]");
+  if (!row) return;
+  dragId = row.dataset.drag; row.classList.add("dragging");
+  e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", dragId);
+});
+$("accounts").addEventListener("dragover", e => {
+  if (!dragId) return;
+  const row = e.target.closest("[data-drag]"), grp = e.target.closest("[data-dropgroup]");
+  if (!row && !grp) return;
+  e.preventDefault(); clearDrop();
+  if (row) { const r = row.getBoundingClientRect(); row.classList.add(e.clientY < r.top + r.height / 2 ? "drop-before" : "drop-after"); }
+  else grp.classList.add("drop-into");
+});
+$("accounts").addEventListener("dragend", () => { dragId = null; clearDrop(); render(); });
+$("accounts").addEventListener("drop", async e => {
+  if (!dragId) return;
+  e.preventDefault();
+  const moved = dragId, row = e.target.closest("[data-drag]"), grp = e.target.closest("[data-dropgroup]");
+  const ids = snap.accounts.map(a => a.id).filter(id => id !== moved);
+  let at, group;
+  if (row && row.dataset.drag !== moved) {
+    const target = snap.accounts.find(a => a.id === row.dataset.drag), r = row.getBoundingClientRect();
+    at = ids.indexOf(target.id) + (e.clientY < r.top + r.height / 2 ? 0 : 1); group = target.group || "";
+  } else if (grp) {
+    group = grp.dataset.dropgroup;
+    const first = snap.accounts.find(a => a.id !== moved && (a.group || "").trim().toLowerCase() === group.trim().toLowerCase());
+    at = first ? ids.indexOf(first.id) : ids.length;
+  } else { dragId = null; clearDrop(); render(); return; }
+  ids.splice(at, 0, moved);
+  dragId = null; clearDrop();
+  // Shown at once; saved by the core (fleet.rs reorder).
+  const byId = new Map(snap.accounts.map(a => [a.id, a]));
+  snap.accounts = ids.map(id => byId.get(id)); byId.get(moved).group = group;
+  render();
+  try { await invoke("reorder", { ids, moved, group }); } catch (err) { alert(err); if (tauri) { snap = await invoke("snapshot"); render(); } }
+});
 $("watchdogbtn").addEventListener("click", () => openWatchdog().catch(err => alert(err)));
 $("updatesbtn").addEventListener("click", () => openUpdates().catch(err => alert(err)));
 $("goldbtn").addEventListener("click", () => openGold().catch(err => alert(err)));

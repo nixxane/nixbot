@@ -332,8 +332,21 @@ mod os {
         Ok(super::plain(value))
     }
 
+    /// macOS has no /proc: (resident MB, physical footprint MB) from proc_pid_rusage. The
+    /// footprint is what Activity Monitor shows as Memory, the closest to private bytes.
+    #[cfg(target_os = "macos")]
+    pub fn memory() -> (f64, f64) {
+        let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+        let ok = unsafe { libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, (&mut info as *mut libc::rusage_info_v2).cast()) };
+        if ok != 0 {
+            return (0.0, 0.0);
+        }
+        (super::mb(info.ri_resident_size), super::mb(info.ri_phys_footprint))
+    }
+
     /// (resident MB, anonymous resident MB) from /proc/self/status: the closest to Windows'
     /// working set and private bytes.
+    #[cfg(not(target_os = "macos"))]
     pub fn memory() -> (f64, f64) {
         let Ok(text) = std::fs::read_to_string("/proc/self/status") else { return (0.0, 0.0) };
         let kb = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)).and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0);
