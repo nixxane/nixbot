@@ -211,6 +211,25 @@ mod keystore {
     pub fn delete(_: &str) {}
 }
 
+/// Freed heap memory the allocator still holds goes back to the system. glibc keeps what a big
+/// parse freed (the references JSON: ~300 MB at its peak, 14 MB kept) unless asked; elsewhere
+/// there is nothing to do. A few milliseconds: called after big loads and once a minute.
+pub fn trim_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+/// Fewer heaps for the allocator (glibc gives each busy thread its own, up to 8 per core, and each
+/// keeps what its thread freed). Call first in main, before any thread starts.
+pub fn limit_arenas() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
+}
+
 /// (working set MB, private bytes MB) of this process.
 pub fn memory() -> (f64, f64) {
     os::memory()

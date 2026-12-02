@@ -499,6 +499,7 @@ fn game_data_dir() -> std::path::PathBuf {
 }
 
 fn main() {
+    nix_native::sys::limit_arenas();
     folders();
     if let Ok(exe) = std::env::current_exe() {
         update::clean_up(&exe);
@@ -526,6 +527,9 @@ fn main() {
                     let _ = handle.emit("snapshot", snapshot_of(&handle, &fleet));
                     // Alerts and the watchdog every 5 s (NIX Deck's poll).
                     n += 1;
+                    if n % 60 == 0 {
+                        tokio::task::spawn_blocking(nix_native::sys::trim_memory);
+                    }
                     if n % 5 == 0 {
                         fleet.watch();
                         install_when_quiet(handle.clone(), fleet.clone()).await;

@@ -66,6 +66,7 @@ struct Opts {
 }
 
 fn main() {
+    nix_native::sys::limit_arenas();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().cloned().unwrap_or_default();
     let opts = match parse(&args) {
@@ -273,6 +274,7 @@ async fn run(o: Opts) -> Result<()> {
     };
     let mut restart = false;
     let mut tick = tokio::time::interval(Duration::from_secs(5));
+    let mut ticks = 0u64;
     let stop_reason = loop {
         tokio::select! {
             Some(v) = async { match update_rx.as_mut() { Some(rx) => rx.recv().await, None => std::future::pending().await } } => {
@@ -281,6 +283,11 @@ async fn run(o: Opts) -> Result<()> {
             }
             _ = tick.tick() => {
                 fleet.watch();
+                // Once a minute, freed memory goes back to the system (sys.rs trim_memory).
+                ticks += 1;
+                if ticks % 12 == 0 {
+                    tokio::task::spawn_blocking(nix_native::sys::trim_memory);
+                }
                 if let Err(e) = write_status(&status_file, &status_of(&fleet, &ids, started)) {
                     eprintln!("status not written: {e:#}");
                 }

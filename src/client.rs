@@ -903,6 +903,8 @@ pub async fn shared_assets(http: &reqwest::Client, api: &str) -> Result<Arc<crat
             let origin = format!("{}://{}", u.scheme(), u.host_str().unwrap_or(""));
             let cache = crate::paths::out_dir().join("asset-cache");
             let a = crate::assets::Assets::open(http.clone(), &origin, Some(cache)).await?;
+            // The manifest's parse is freed: its memory goes back (sys.rs trim_memory).
+            crate::sys::trim_memory();
             // The route graph checks its corridors against the same collision.
             crate::route::set_assets(a.clone());
             Ok::<_, anyhow::Error>(a)
@@ -924,8 +926,9 @@ async fn enter_result(p: &[u8], base: &str, http: &reqwest::Client) -> Result<(V
     if ok != 1 {
         bail!("EnterWorld refused: native error {err:#x}");
     }
-    let blob: Value = serde_json::from_slice(r.take(n)?)?;
-    let bootstrap = blob["bootstrap"].clone();
+    let mut blob: Value = serde_json::from_slice(r.take(n)?)?;
+    // Taken out, not copied: it is several MB parsed, for every character's entry.
+    let bootstrap = blob.get_mut("bootstrap").map(Value::take).unwrap_or(Value::Null);
     // Contract 3 (opensro #4421) only lets an entry that states a held constants digest omit the
     // snapshots; this client states none, so its answer is the full one, laid out as in 2.
     if !matches!(bootstrap["protocolVersion"].as_u64(), Some(2 | 3)) || bootstrap["nativeResult"] != 1 {
@@ -992,8 +995,16 @@ async fn references(meta: &Value, base: &str, http: &reqwest::Client) -> Result<
     let mut refs = Refs::default();
     refs.add(&v);
     drop(v);
+    drop(bytes);
+    // The JSON tree (~300 MB for a 27 MB file) is freed: its memory goes back (sys.rs trim_memory).
+    crate::sys::trim_memory();
     let refs = Arc::new(refs);
-    refs::shared_cache().lock().unwrap().insert(sha, refs.clone());
+    {
+        // Only the newest references stay cached: sessions on an older one keep their own copy.
+        let mut cache = refs::shared_cache().lock().unwrap();
+        cache.clear();
+        cache.insert(sha, refs.clone());
+    }
     Ok(refs)
 }
 
