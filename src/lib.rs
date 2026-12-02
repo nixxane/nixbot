@@ -43,6 +43,7 @@ pub mod support;
 pub mod support_pick;
 pub mod sys;
 pub mod telegram;
+pub mod tipjar;
 pub mod town;
 pub mod town_gear;
 pub mod town_return;

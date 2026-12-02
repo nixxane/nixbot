@@ -6,6 +6,8 @@ you play any of them yourself.
 
 **Use it only where the server's rules allow bots.**
 
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-support-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/nix100)
+
 ## What is in it
 
 | Program | What it does |
@@ -156,6 +158,10 @@ Working on the code: see [AGENTS.md](AGENTS.md).
 
 nixbot is free, and every feature stays free. If it saves you time, you can buy me a coffee on
 [Ko-fi](https://ko-fi.com/nix100).
+
+The window asks once: a small card after your characters have botted 100 hours together, or when one reaches level
+90, whichever comes first. It never comes back, the hours are counted on your computer only (`tipjar.json` in the
+data folder) and nothing is sent anywhere. The headless fleet never asks.
 
 ## Licence
 

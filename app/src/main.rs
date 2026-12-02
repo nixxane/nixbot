@@ -17,6 +17,7 @@ use std::{
 
 use nix_native::{
     fleet::Fleet,
+    tipjar::{self, Moment, TipJar},
     update::{self, Found},
 };
 use serde_json::Value;
@@ -212,6 +213,11 @@ fn profile_copy(fleet: State<Arc<Fleet>>, from: String, to: Vec<String>) -> Resu
 #[tauri::command]
 fn open_log(fleet: State<Arc<Fleet>>, id: String) -> Result<(), String> {
     let path = fleet.log_path(&id).map_err(|e| format!("{e:#}"))?;
+    open_with_system(path.as_os_str())
+}
+
+/// A file or web address opened by the system (its viewer, the default browser).
+fn open_with_system(what: &std::ffi::OsStr) -> Result<(), String> {
     let opener = if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {
@@ -219,8 +225,37 @@ fn open_log(fleet: State<Arc<Fleet>>, id: String) -> Result<(), String> {
     } else {
         "xdg-open"
     };
-    std::process::Command::new(opener).arg(&path).spawn().map_err(|e| format!("{e}"))?;
+    std::process::Command::new(opener).arg(what).spawn().map_err(|e| format!("{e}"))?;
     Ok(())
+}
+
+// ───────────────────────────── the tip jar ─────────────────────────────
+
+/// The Ko-fi card's state (tipjar.rs), counted once a second from the snapshot.
+static TIPJAR: Mutex<Option<TipJar>> = Mutex::new(None);
+
+/// The snapshot counted, and the card added to it when it is due.
+fn tipjar_tick(s: &mut Value) {
+    let mut t = TIPJAR.lock().unwrap();
+    let t = t.get_or_insert_with(|| TipJar::open(Some(data_dir())));
+    t.tick(s);
+    if let Some(m) = t.due() {
+        s["tipjar"] = serde_json::json!({ "moment": if m == Moment::Level90 { "level90" } else { "hours" }, "hours": t.hours() });
+    }
+}
+
+/// The card was shown: never again.
+#[tauri::command]
+fn tipjar_shown() {
+    if let Some(t) = TIPJAR.lock().unwrap().as_mut() {
+        t.shown();
+    }
+}
+
+/// The tip jar in the default browser (the card's button and the Updates window's link).
+#[tauri::command]
+fn open_kofi() -> Result<(), String> {
+    open_with_system(std::ffi::OsStr::new(tipjar::URL))
 }
 
 // ───────────────────────────── updates ─────────────────────────────
@@ -508,7 +543,7 @@ fn main() {
     resume_after_update(fleet.clone());
     tauri::Builder::default()
         .manage(fleet)
-        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, update_info, save_update_settings, install_update_now])
+        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, update_info, save_update_settings, install_update_now, tipjar_shown, open_kofi])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(format!("NIX Deck {}", update::current()))
@@ -524,7 +559,9 @@ fn main() {
                 let mut n = 0u64;
                 loop {
                     tick.tick().await;
-                    let _ = handle.emit("snapshot", snapshot_of(&handle, &fleet));
+                    let mut s = snapshot_of(&handle, &fleet);
+                    tipjar_tick(&mut s);
+                    let _ = handle.emit("snapshot", s);
                     // Alerts and the watchdog every 5 s (NIX Deck's poll).
                     n += 1;
                     if n % 60 == 0 {

@@ -137,6 +137,14 @@
   .modal[hidden] { display: none; }
   .box { background: #313338; border: none; border-radius: 8px; padding: 18px 20px; width: min(460px, 92vw); max-height: 86vh; overflow: auto; }
   .box h3 { margin: 0 0 10px; font-size: 15px; }
+  /* The Ko-fi card (tipjar.rs): once, in a corner, never in the way. */
+  .tipjar { position: fixed; right: 16px; bottom: 16px; z-index: 5; width: min(330px, calc(100vw - 32px)); background: #313338; border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; box-shadow: 0 8px 24px rgb(0 0 0 / .4); }
+  .tipjar p { margin: 0 0 10px; font-size: 13px; }
+  .tipjar .actions { display: flex; gap: 8px; justify-content: flex-end; }
+  .tipjar .kofi { background: #ff5e5b; color: #fff; }
+  .tipjar .kofi:hover { background: #e54c49; }
+  .linkbtn { background: none; padding: 0; color: var(--accent); font-weight: 400; }
+  .linkbtn:hover { background: none; text-decoration: underline; }
   .box .f input[type=text], .box .f input[type=password] { width: 230px; }
   .box .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
   .box .actions .left { margin-right: auto; }
@@ -162,7 +170,7 @@
   <button id="alertsbtn" title="Discord alerts: webhook and which alerts to send">Alerts</button>
   <button id="watchdogbtn" title="Flag a character that hunts but earns nothing">Watchdog</button>
   <button id="goldbtn" title="One character keeps the gold; the others hand theirs over by exchange on their town trips">Gold storage</button>
-  <button id="updatesbtn" title="Updates: this version, and whether new ones install by themselves">Updates</button>
+  <button id="updatesbtn" title="About nixbot: this version, updates, and the tip jar">About &amp; Updates</button>
   <button class="danger" id="stopall">Stop all</button>
 </header>
 <div id="dataerror" class="dataerror" hidden></div>
@@ -174,6 +182,7 @@
   </section>
 </main>
 <div id="modal" class="modal" hidden><div class="box" id="modalbox"></div></div>
+<div id="tipjar" class="tipjar" role="status" hidden></div>
 <script>
 const tauri = window.__TAURI__;
 const invoke = tauri ? tauri.core.invoke : previewInvoke;
@@ -261,6 +270,8 @@ async function previewInvoke(cmd, args) {
   if (cmd === "alert_settings") return structuredClone(previewAlerts);
   if (cmd === "update_info") return { version: "0.1.0", releaseBuild: true, line: "0.1.0 · up to date", check: true, auto: true };
   if (cmd === "save_update_settings") return;
+  if (cmd === "tipjar_shown") return;
+  if (cmd === "open_kofi") { window.open("https://ko-fi.com/nix100", "_blank", "noopener"); return; }
   if (cmd === "install_update_now") return "Up to date (latest release 0.1.0)";
   if (cmd === "save_alert_settings") { Object.assign(previewAlerts, args.settings); return structuredClone(previewAlerts); }
   if (cmd === "test_alert") { if (!/^https:\/\/(\w+\.)?discord(app)?\.com\/api\/webhooks\//.test(args.webhook)) throw "That is not a Discord webhook URL."; return; }
@@ -338,7 +349,22 @@ function partyCell(p) {
 const uptime = s => s == null ? "–" : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}m`;
 const count = (status, re) => (String(status || "").match(re) || [])[1] ?? "";
 
+// The Ko-fi card: shown the first time the core says it is due, then never again (tipjar.rs).
+let tipjarShown = false;
+function showTipJar() {
+  if (tipjarShown || !snap.tipjar) return;
+  tipjarShown = true;
+  invoke("tipjar_shown").catch(() => {});
+  const t = snap.tipjar;
+  const why = t.moment === "level90" ? "A character of yours just reached level 90." : `nixbot has run your characters for ${t.hours} hours.`;
+  $("tipjar").innerHTML = `<p><b>${why}</b> It's free and stays free. If it has been useful, a coffee keeps it going.</p>
+    <p style="font-size:11px;color:var(--muted)">This shows once and never again.</p>
+    <div class="actions"><button data-tipclose>No thanks</button><button class="kofi" data-kofi>Ko-fi</button></div>`;
+  $("tipjar").hidden = false;
+}
+
 function render() {
+  showTipJar();
   $("inworld").textContent = snap.inWorld ?? 0;
   // Nothing can be saved: say so at once, rather than as each save fails.
   $("dataerror").hidden = !snap.dataError;
@@ -1025,11 +1051,12 @@ async function openAlerts() {
 }
 async function openUpdates() {
   const u = await invoke("update_info");
-  $("modalbox").innerHTML = `<h3>Updates</h3>
+  $("modalbox").innerHTML = `<h3>About &amp; Updates</h3>
     <div class="hint" style="font-size:12px;margin-bottom:8px">This is NIX Deck ${esc(u.version)}${u.releaseBuild ? "" : ", built from source (it only tells you about new releases)"}.<br>${esc(u.line || "")}</div>
     <div class="f"><label for="up-check">Look for new versions (GitHub, once a day)</label><input type="checkbox" id="up-check" ${u.check ? "checked" : ""}></div>
     <div class="f"><label for="up-auto">Install them by themselves, a day after release</label><input type="checkbox" id="up-auto" ${u.auto ? "checked" : ""}></div>
     <div class="hint" style="font-size:11px;color:var(--muted);margin-top:8px">An update waits until no character is in town, trading or being played, takes the characters out of the world, restarts NIX Deck and starts them again.</div>
+    <div class="hint" style="font-size:12px;margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">nixbot is free and stays free. Tip jar: <button class="linkbtn" data-kofi>ko-fi.com/nix100</button></div>
     <div class="msg" id="up-msg"></div>
     <div class="actions">${u.releaseBuild ? `<button class="left" data-upnow>Install now</button>` : ""}<button data-accancel>Cancel</button><button class="primary" data-upsave>Save</button></div>`;
   $("modal").hidden = false;
@@ -1316,6 +1343,10 @@ document.addEventListener("click", async e => {
   selected = t.dataset.sel; render();
 });
 $("stopall").addEventListener("click", () => invoke("stop_all"));
+document.addEventListener("click", e => {
+  if (e.target.closest("[data-kofi]")) { invoke("open_kofi").catch(err => alert(err)); $("tipjar").hidden = true; }
+  else if (e.target.closest("[data-tipclose]")) $("tipjar").hidden = true;
+});
 
 if (tauri) {
   tauri.event.listen("snapshot", e => { snap = e.payload; render(); });
@@ -1346,6 +1377,9 @@ if (tauri) {
       bot: { status: "hunting · target Wing Tribe Attacker · kills 13 · loot 0 (pet 12)", events: [] } },
     { id: "3", label: "Saren", group: "", character: "Saren", hasLogin: true, running: false, phase: "" },
     { id: "4", label: "Kelwin", group: "", character: "", hasLogin: false, running: false, phase: "" }] };
+  // ?tipjar=hours or ?tipjar=level90 shows the Ko-fi card.
+  const tip = new URLSearchParams(location.search).get("tipjar");
+  if (tip) snap.tipjar = { moment: tip, hours: 100 };
   selected = "1";
   render();
 }
