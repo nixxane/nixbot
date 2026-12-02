@@ -1,14 +1,20 @@
 //! This process's memory, and the saved logins (and the alert webhook):
 //! - Windows: encrypted for the Windows user (DPAPI).
-//! - macOS: in the Keychain; Linux with a desktop: in its keyring (Secret Service). The file then
-//!   holds `keystore:` and the item's name only.
+//! - macOS and a Linux desktop: `sealed:` in the file, encrypted (ChaCha20-Poly1305) with one key
+//!   kept in the Keychain or the desktop's keyring (Secret Service). One item for every login: macOS
+//!   asks once per program (and per update of it) to let it read that key, not once per login.
+//!   Logins saved before were each a store item, `keystore:` + its name: still read.
 //! - Elsewhere (a server with no keyring) and in a VPS export: `plain:` + base64, NOT encrypted: such
 //!   a file must be readable by its owner only (`write_private`).
 
 use anyhow::{anyhow, Result};
 
-/// A secret kept in the system's password store: `KEYSTORE` + the item's name.
+/// A secret kept in the system's password store: `KEYSTORE` + the item's name (saved before
+/// `SEALED`; read, never written now).
 pub const KEYSTORE: &str = "keystore:";
+
+/// A secret encrypted with the key in the password store: `SEALED` + base64 of nonce and ciphertext.
+pub const SEALED: &str = "sealed:";
 
 /// A secret stored without encryption (`nix-export` writes these for a Linux host). Base64
 /// never contains ':', so it cannot be mistaken for a DPAPI blob.
@@ -25,6 +31,9 @@ pub fn unprotect(stored: &str) -> Result<String> {
     if let Some(b64) = stored.strip_prefix(PLAIN) {
         return Ok(String::from_utf8(b64_decode(b64)?)?);
     }
+    if let Some(b64) = stored.strip_prefix(SEALED) {
+        return unseal(b64);
+    }
     if let Some(name) = stored.strip_prefix(KEYSTORE) {
         return keystore::get(name);
     }
@@ -38,7 +47,7 @@ pub fn protect(value: &str) -> Result<String> {
 }
 
 /// A saved secret no longer needed (an account removed, a login or webhook replaced): its
-/// password-store item is deleted. Other kinds live in the file only.
+/// password-store item is deleted. Other kinds (`sealed:` too) live in the file only.
 pub fn forget(stored: &str) {
     if let Some(name) = stored.strip_prefix(KEYSTORE) {
         keystore::delete(name);
@@ -51,9 +60,9 @@ pub fn storage_text() -> &'static str {
         "encrypted for your Windows user"
     } else if store_on() {
         if cfg!(target_os = "macos") {
-            "in the macOS Keychain (the accounts file holds only a reference to it)"
+            "in the accounts file, encrypted with a key kept in the macOS Keychain"
         } else {
-            "in your desktop's keyring (Secret Service; the accounts file holds only a reference to it)"
+            "in the accounts file, encrypted with a key kept in your desktop's keyring (Secret Service)"
         }
     } else {
         "in the accounts file, readable by you only but NOT encrypted: no keyring was found on this system"
@@ -96,23 +105,73 @@ pub fn make_private(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A new password-store item name: 24 hex characters, unique enough for one user's logins.
-#[allow(dead_code)]
-fn new_item_name() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
-    let a = h.finish();
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u64(a ^ std::process::id() as u64);
-    format!("{a:016x}{:08x}", h.finish() as u32)
-}
-
 /// The password store is used when there is one, unless NIXBOT_KEYSTORE=off (logins then stay in
 /// the private accounts file, as on a server). CI sets it: macOS asks before another program (the
 /// tests start nix-export) reads a Keychain item, and nobody is there to answer.
 fn store_on() -> bool {
     std::env::var("NIXBOT_KEYSTORE").map_or(true, |v| v != "off") && keystore::available()
+}
+
+/// The item that holds the sealing key.
+#[cfg(unix)]
+const KEY_ITEM: &str = "key";
+
+/// The sealing key, from the password store; made and stored the first time. Kept for the process
+/// once read (one Keychain prompt per program); a failure is not kept, so a later try may work.
+#[cfg(unix)]
+fn key() -> Result<[u8; 32]> {
+    static KEY: std::sync::Mutex<Option<[u8; 32]>> = std::sync::Mutex::new(None);
+    let mut k = KEY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = *k {
+        return Ok(k);
+    }
+    // One process at a time decides whether the key exists: two first saves must not make two keys.
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(std::env::temp_dir().join("nixbot-key.lock"))?;
+    lock.lock()?;
+    let found: [u8; 32] = match keystore::find(KEY_ITEM)? {
+        Some(text) => b64_decode(text.trim())?.try_into().map_err(|_| anyhow!("the stored nixbot key is damaged"))?,
+        None => {
+            use base64::Engine;
+            use chacha20poly1305::{aead::OsRng, ChaCha20Poly1305, KeyInit};
+            let new: [u8; 32] = ChaCha20Poly1305::generate_key(&mut OsRng).into();
+            keystore::create(KEY_ITEM, &base64::engine::general_purpose::STANDARD.encode(new))?;
+            new
+        }
+    };
+    *k = Some(found);
+    Ok(found)
+}
+
+/// A secret encrypted with the store's key, as `SEALED` + base64(nonce, ciphertext).
+#[cfg(unix)]
+fn seal(value: &str) -> Result<String> {
+    use base64::Engine;
+    use chacha20poly1305::{
+        aead::{Aead, AeadCore, OsRng},
+        ChaCha20Poly1305, Key, KeyInit,
+    };
+    let c = ChaCha20Poly1305::new(Key::from_slice(&key()?));
+    let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
+    let mut out = nonce.to_vec();
+    out.extend(c.encrypt(&nonce, value.as_bytes()).map_err(|_| anyhow!("sealing the login failed"))?);
+    Ok(format!("{SEALED}{}", base64::engine::general_purpose::STANDARD.encode(out)))
+}
+
+#[cfg(unix)]
+fn unseal(b64: &str) -> Result<String> {
+    use chacha20poly1305::{aead::Aead, ChaCha20Poly1305, Key, KeyInit, Nonce};
+    let b = b64_decode(b64)?;
+    if b.len() < 12 + 16 {
+        anyhow::bail!("a damaged sealed login");
+    }
+    let c = ChaCha20Poly1305::new(Key::from_slice(&key()?));
+    let plain = c.decrypt(Nonce::from_slice(&b[..12]), &b[12..]).map_err(|_| anyhow!("this login was saved with another computer's or user's key: enter it again, or move accounts with nix-export"))?;
+    Ok(String::from_utf8(plain)?)
+}
+
+#[cfg(not(unix))]
+fn unseal(_: &str) -> Result<String> {
+    anyhow::bail!("this login was saved on a Mac or Linux desktop and can only be read there: export it with nix-export there")
 }
 
 /// The macOS Keychain: generic passwords of the service "nixbot".
@@ -121,16 +180,26 @@ mod keystore {
     use anyhow::Result;
     use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
 
+    /// errSecItemNotFound: no such item (any other error, a refused prompt included, is not "none").
+    const NOT_FOUND: i32 = -25300;
+
     const SERVICE: &str = "nixbot";
 
     pub fn available() -> bool {
         true
     }
 
-    pub fn put(value: &str) -> Result<String> {
-        let name = super::new_item_name();
-        set_generic_password(SERVICE, &name, value.as_bytes())?;
-        Ok(name)
+    pub fn find(name: &str) -> Result<Option<String>> {
+        match get_generic_password(SERVICE, name) {
+            Ok(b) => Ok(Some(String::from_utf8(b)?)),
+            Err(e) if e.code() == NOT_FOUND => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn create(name: &str, value: &str) -> Result<()> {
+        set_generic_password(SERVICE, name, value.as_bytes())?;
+        Ok(())
     }
 
     pub fn get(name: &str) -> Result<String> {
@@ -165,27 +234,30 @@ mod keystore {
         *A.get_or_init(|| connect().and_then(|ss| Ok(ss.get_default_collection().map(|_| ())?)).is_ok())
     }
 
-    pub fn put(value: &str) -> Result<String> {
+    pub fn create(name: &str, value: &str) -> Result<()> {
         let ss = connect()?;
         let c = ss.get_default_collection()?;
         c.ensure_unlocked()?;
-        let name = super::new_item_name();
-        c.create_item(&format!("nixbot login {name}"), attributes(&name), value.as_bytes(), true, "text/plain")?;
-        Ok(name)
+        c.create_item(&format!("nixbot {name}"), attributes(name), value.as_bytes(), false, "text/plain")?;
+        Ok(())
     }
 
-    pub fn get(name: &str) -> Result<String> {
+    pub fn find(name: &str) -> Result<Option<String>> {
         let ss = connect()?;
         let found = ss.search_items(attributes(name))?;
         let item = match found.unlocked.into_iter().next() {
             Some(i) => i,
             None => {
-                let i = found.locked.into_iter().next().ok_or_else(|| anyhow!("the keyring has no saved login {name}"))?;
+                let Some(i) = found.locked.into_iter().next() else { return Ok(None) };
                 i.ensure_unlocked()?;
                 i
             }
         };
-        Ok(String::from_utf8(item.get_secret()?)?)
+        Ok(Some(String::from_utf8(item.get_secret()?)?))
+    }
+
+    pub fn get(name: &str) -> Result<String> {
+        find(name)?.ok_or_else(|| anyhow!("the keyring has no saved login {name}"))
     }
 
     pub fn delete(name: &str) {
@@ -206,10 +278,6 @@ mod keystore {
         false
     }
 
-    #[allow(dead_code)]
-    pub fn put(_: &str) -> Result<String> {
-        bail!("no password store on this system")
-    }
 
     pub fn get(name: &str) -> Result<String> {
         bail!("the login {name} was saved in another system's password store")
@@ -257,8 +325,8 @@ mod os {
     /// The password store when there is one, else `plain:` (the file is written private).
     pub fn protect(value: &str) -> Result<String> {
         if super::store_on() {
-            if let Ok(name) = super::keystore::put(value) {
-                return Ok(format!("{}{name}", super::KEYSTORE));
+            if let Ok(sealed) = super::seal(value) {
+                return Ok(sealed);
             }
         }
         Ok(super::plain(value))

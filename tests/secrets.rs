@@ -19,7 +19,7 @@ fn a_login_saved_is_read_back_and_never_kept_readable() {
     let text = sys::storage_text();
     if stored.starts_with(sys::PLAIN) {
         assert!(text.contains("NOT encrypted"), "{text}");
-    } else if stored.starts_with(sys::KEYSTORE) {
+    } else if stored.starts_with(sys::SEALED) {
         assert!(text.contains("Keychain") || text.contains("keyring"), "{text}");
     } else {
         assert!(cfg!(windows) && text.contains("Windows user"), "{text}");
@@ -30,6 +30,26 @@ fn a_login_saved_is_read_back_and_never_kept_readable() {
     }
     // A `plain:` value from a VPS export reads on every system.
     assert_eq!(sys::unprotect(&sys::plain("vps")).unwrap(), "vps");
+}
+
+#[test]
+fn sealed_logins_are_new_each_time_and_tampering_is_caught() {
+    // A damaged value is an error on every system, never a panic.
+    assert!(sys::unprotect(&format!("{}AAAA", sys::SEALED)).is_err());
+    let a = sys::protect("same login").unwrap();
+    if !a.starts_with(sys::SEALED) {
+        return; // Windows, or no keyring here: nothing sealed.
+    }
+    // One key for every login: a second one seals with the same key, under a new nonce.
+    let b = sys::protect("same login").unwrap();
+    assert_ne!(a, b);
+    assert_eq!(sys::unprotect(&b).unwrap(), "same login");
+    use base64::Engine;
+    let e = base64::engine::general_purpose::STANDARD;
+    let mut raw = e.decode(&a[sys::SEALED.len()..]).unwrap();
+    *raw.last_mut().unwrap() ^= 1;
+    let err = sys::unprotect(&format!("{}{}", sys::SEALED, e.encode(raw))).unwrap_err().to_string();
+    assert!(err.contains("another computer"), "{err}");
 }
 
 #[test]

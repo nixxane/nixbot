@@ -26,6 +26,8 @@ serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# Logins sealed with one key kept in the password store (sys.rs seal).
+chacha20poly1305 = "0.10"
 
 # Saved logins in the system's password store (sys.rs keystore).
 [target.'cfg(target_os = "macos")'.dependencies]

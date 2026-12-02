@@ -99,9 +99,11 @@ the window made on Linux or macOS: `nix-fleet run --data ~/.local/share/nixdeck`
 
 - `accounts.json`: the accounts. Where the logins are kept:
   - **Windows:** in the file, encrypted for your Windows user (DPAPI).
-  - **macOS:** in the **Keychain** (service `nixbot`); the file holds only a reference.
-  - **Linux with a desktop:** in its keyring (GNOME Keyring, KWallet, through the Secret Service); the file holds
-    only a reference.
+  - **macOS:** in the file, encrypted with one key kept in the **Keychain** (service `nixbot`, item `key`).
+    macOS asks once whether nixbot may read it (choose **Always Allow**), and again after an update, since
+    the builds are not signed by Apple.
+  - **Linux with a desktop:** in the file, encrypted with one key kept in the keyring (GNOME Keyring, KWallet,
+    through the Secret Service).
   - **No keyring** (a server) and files from `nix-export`: in the file as `plain:` plus base64, which is **not
     encryption**. NIX Deck writes the file readable by you only (`chmod 600`), and `nix-fleet` refuses one that
     others can read.
