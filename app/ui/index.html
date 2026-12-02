@@ -185,6 +185,7 @@
   <button id="watchdogbtn" title="Flag a character that hunts but earns nothing">Watchdog</button>
   <button id="goldbtn" title="One character keeps the gold; the others hand theirs over by exchange on their town trips">Gold storage</button>
   <button id="updatesbtn" title="About nixbot: this version, updates, and the tip jar">About &amp; Updates</button>
+  <button id="startall" title="Start every character that is not running, group by group, top to bottom">Start all</button>
   <button class="danger" id="stopall">Stop all</button>
 </header>
 <div id="dataerror" class="dataerror" hidden></div>
@@ -1475,13 +1476,7 @@ document.addEventListener("click", async e => {
   if (!t) return;
   if (t.dataset.log) { try { await invoke("open_log", { id: t.dataset.log }); } catch (err) { alert(err); } return; }
   // Group start: one at a time, a moment apart (the login server limits bursts).
-  if (t.dataset.gstart) {
-    for (const id of t.dataset.gstart.split(",")) {
-      try { await invoke("start", { id }); } catch (err) { console.warn(err); }
-      await new Promise(r => setTimeout(r, 1500));
-    }
-    return;
-  }
+  if (t.dataset.gstart) return startInTurn(t.dataset.gstart.split(","));
   if (t.dataset.gstop) { for (const id of t.dataset.gstop.split(",")) await invoke("stop", { id }); return; }
   if (t.dataset.start) { e.stopPropagation(); try { await invoke("start", { id: t.dataset.start }); } catch (err) { alert(err); } return; }
   if (t.dataset.stop) { e.stopPropagation(); await invoke("stop", { id: t.dataset.stop }); return; }
@@ -1497,6 +1492,23 @@ document.addEventListener("click", async e => {
   selected = t.dataset.sel; render();
 });
 $("stopall").addEventListener("click", () => invoke("stop_all"));
+// Start one after another (the server takes one login every 6 s from an address; the core waits).
+async function startInTurn(ids) {
+  for (const id of ids) {
+    try { await invoke("start", { id }); } catch (err) { console.warn(err); }
+    await new Promise(r => setTimeout(r, 1500));
+  }
+}
+// Every character not running, as the list shows them: group by group, top to bottom (skipped as
+// in a group's Start all: no saved login, on a VPS, in a game window).
+$("startall").addEventListener("click", () => {
+  const groups = new Map();
+  for (const a of snap.accounts) { const k = ((a.group || "").trim() || "Accounts").toLowerCase(); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(a); }
+  const ids = [...groups.values()].flat().filter(a => a.hasLogin && !a.remote && !a.running && !(snap.web || []).includes(a.id)).map(a => a.id);
+  if (!ids.length) return alert("Every character with a saved login is running already.");
+  if (ids.length >= 30 && !confirm(`Start ${ids.length} characters? The server takes one login every 6 seconds, so the last one starts in about ${Math.ceil(ids.length * 6 / 60)} minutes.`)) return;
+  startInTurn(ids);
+});
 document.addEventListener("click", e => {
   if (e.target.closest("[data-kofi]")) { invoke("open_kofi").catch(err => alert(err)); $("tipjar").hidden = true; }
   else if (e.target.closest("[data-tipclose]")) $("tipjar").hidden = true;
