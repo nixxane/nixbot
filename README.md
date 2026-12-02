@@ -1,9 +1,8 @@
 # nixbot
 
-The NIX native client.
-
-A headless client and bot for OpenSRO servers, in Rust. It logs in, enters the world and plays a character
-without a browser or the game's scripts.
+The NIX native client: a headless client and bot for OpenSRO servers, in Rust. It logs in, enters the world and plays
+characters without a browser or the game's scripts, and a window (NIX Deck) runs them, edits their settings and lets
+you play any of them yourself.
 
 **Use it only where the server's rules allow bots.**
 
@@ -11,71 +10,136 @@ without a browser or the game's scripts.
 
 | Program | What it does |
 |---|---|
-| `nix-deck` | The window: add accounts, start and stop characters, edit their bot settings, read their logs, and **Play** a character in the game's web client (closing it gives the character back to the bot) |
-| `nix-fleet` | Runs saved characters with their bot profiles; optional control page and Telegram bot |
-| `nix-native` | Logs one or more characters in and measures memory; plays only with `--hunt` or `--town-now` |
+| `nix-deck` | The window: add accounts, create characters, start and stop them, edit their bot settings, read their logs, and **Play** a character in the game's web client (closing it gives the character back to the bot) |
+| `nix-fleet` | Runs saved characters with no window (a server, a VPS); optional control page and Telegram bot |
+| `nix-native` | Logs characters in and measures memory; plays only with `--hunt` or `--town-now` |
 | `nix-export` | Writes saved accounts and profiles for a Linux host (passwords in plain text) |
 
-The bot hunts, loots, uses potions and buffs, visits towns, walks and travels, works in parties and levels characters.
+The bot hunts, loots, uses potions and buffs, visits towns, walks and travels, works in parties, and levels new
+characters from 1 by itself (spots, gear, skills, masteries, moving town).
 
-## Build
+## Download
 
-Needs a stable Rust toolchain (tested with 1.99). On Linux also the OpenSSL headers (`libssl-dev`, `pkg-config`), and
-for the window WebKitGTK (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`). On Windows the window uses
-WebView2, which Windows 10 and 11 include.
+Builds are on the [Releases](../../releases) page:
+
+- **dev**: built from every push to `main`, for testing.
+- **v…**: releases. Installed copies update to these by themselves (see Updates).
+
+| System | Files |
+|---|---|
+| Windows 10/11 (x64) | `nix-deck-x86_64-pc-windows-msvc.exe`, `nix-fleet-…exe`, … |
+| Linux (x64, glibc 2.35 or newer) | `nix-deck-x86_64-unknown-linux-gnu`, `nix-fleet-…`, … |
+| macOS (Apple Silicon) | `nix-deck-aarch64-apple-darwin`, `nix-fleet-…`, … |
+
+- **Windows:** run the `.exe`. The window uses WebView2, which Windows 10 and 11 include.
+- **Linux:** `chmod +x` the files. The window needs WebKitGTK 4.1 and GTK 3 (Debian/Ubuntu:
+  `sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0`). `nix-fleet` needs neither.
+- **macOS:** `chmod +x` the files. They are not signed: the first time, right-click the program and choose
+  **Open**, or run `xattr -d com.apple.quarantine nix-deck-aarch64-apple-darwin`.
+
+`SHA256SUMS` lists every file's hash; `THIRD-PARTY-<target>.txt` the licences of the libraries in it.
+
+## Build from source
+
+Every system needs Rust (stable, from [rustup.rs](https://rustup.rs)); tested with 1.99.
+
+### Windows
+
+1. Install the **Visual Studio Build Tools** with "Desktop development with C++" (the MSVC linker and the Windows SDK).
+2. Install Rust with `rustup-init.exe` (the default `x86_64-pc-windows-msvc` toolchain).
+3. Build:
+
+   ```
+   cargo build --release --workspace
+   ```
+
+### Linux (Debian, Ubuntu)
 
 ```
+sudo apt install build-essential pkg-config libssl-dev
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev
 cargo build --release --workspace
 ```
 
-The programs are in `target/release`. `cargo build --release` alone builds the programs without the window (for a
-server).
+The second line is for the window only. On a server, skip it and build without the window:
+`cargo build --release`.
 
-## Accounts and profiles
+Other distributions: the same libraries by their names there (Fedora: `openssl-devel webkit2gtk4.1-devel
+gtk3-devel libsoup3-devel`; Arch: `openssl webkit2gtk-4.1 gtk3 libsoup3`).
 
-Everything is read from one data folder: `--data <dir>`, else `NIXDECK_DATA_DIR`, else `/var/lib/nixdeck` (Unix) or
-`%LOCALAPPDATA%\NixDeck` (Windows). (`nix-native` and `nix-export` take no `--data`.)
+### macOS
 
-- `accounts.json`: a list of objects with `Id` (any unique text), `Label`, `Group`, `Server`, `Character`,
-  `LoginProtected` and `PasswordProtected`. The last two are either encrypted for the Windows user (DPAPI) or
-  `plain:` followed by the base64 of the value. **Base64 is not encryption**: keep the file readable by you only
-  (Unix: `chmod 600`, which is required).
-- `headless/profiles/<hex of the character name>.json`: the character's bot profile.
+```
+xcode-select --install
+cargo build --release --workspace
+```
 
-`nix-deck` makes and edits these files; on a server, copy them over or use `nix-export`.
+The Command Line Tools are all it needs: the window uses the system's WebKit, and TLS uses the system's Security
+framework. On an Intel Mac the same command builds for Intel. For the other kind of Mac, add its target:
+
+```
+rustup target add x86_64-apple-darwin
+cargo build --release --workspace --target x86_64-apple-darwin
+```
+
+### After building
+
+The programs are in `target/release` (or `target/<target>/release` with `--target`). `cargo build --release` without
+`--workspace` builds everything but the window.
+
+## Where the data is
+
+| | Windows | Linux, macOS |
+|---|---|---|
+| `nix-deck` | `%LOCALAPPDATA%\NixDeck` | `~/.local/share/nixdeck` |
+| `nix-fleet` | `%LOCALAPPDATA%\NixDeck` | `/var/lib/nixdeck` (a service) |
+
+`NIXDECK_DATA_DIR` overrides both, and `nix-fleet --data <dir>` overrides that. To run `nix-fleet` on the accounts
+the window made on Linux or macOS: `nix-fleet run --data ~/.local/share/nixdeck`.
+
+- `accounts.json`: the accounts. Logins are encrypted for the Windows user on Windows; on Linux and macOS they are
+  stored as `plain:` plus base64, which is **not encryption**: the file must be readable by you only
+  (`chmod 600`, which `nix-fleet` checks).
+- `headless/profiles/`: each character's bot settings.
+- `out/logs/<date>/<character>.log`: the logs (`NIXDECK_OUT_DIR` puts `out` elsewhere).
+
+## Running on a server
 
 ```
 nix-fleet run --only <label> --dry-run
-nix-fleet run --only <label> --web 127.0.0.1:8080
+nix-fleet run --web 127.0.0.1:8080
 nix-fleet status
 ```
 
-The first line shows what would start, without logging in. Do not put the control page on a public address; use an
-SSH tunnel.
+`--dry-run` shows what would start, without logging in. `--only` and `--skip` pick accounts by label. The control page
+stays on `127.0.0.1`; reach it through an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 <server>`), never a public address.
+`nix-fleet` writes `status.json` in the data folder every 5 seconds; `nix-fleet status` prints it.
 
 ## Updates
 
-`nix-deck` and `nix-fleet` check GitHub for a new release at start and once a day. A downloaded release build installs a
-release once it is a day old: it waits until no character is in town, trading or depositing, takes them out of the
-world, swaps in the new file (checked against the release's SHA-256 list) and starts again. `nix-fleet update` takes
+`nix-deck` and `nix-fleet` check this repository's releases at start and once a day. A downloaded build installs a
+release once it is a day old: it waits until no character is in town, trading, depositing or being played, takes them
+out of the world, swaps in the new file (checked against `SHA256SUMS`) and starts them again. `nix-fleet update` takes
 the latest release at once. A build from source only reports new releases.
 
 `update.json` in the data folder turns this down: `{"auto": false}` only reports, `{"check": false}` never contacts
 GitHub.
 
 When the game server moves to a newer release protocol than a build knows, the characters keep hunting on it; gold
-trades, storage deposits and Item Mall buys wait until the update that knows it, and a character whose sessions keep
+trades, storage deposits and Item Mall buys wait for the update that knows it, and a character whose sessions keep
 failing on it stops.
 
 ## Tests
 
 ```
-cargo test
+cargo test --workspace
 ```
 
-Set `NIXDECK_DATA_DIR` and `LOCALAPPDATA` to scratch folders first if you keep real accounts on the machine. Ignored
-tests need the network, the game's own data files or a long measurement. "SPEC" in test comments means the written
-specification a part was made from, which is not in this repository.
+Tests read and write the data folder: on a machine with real accounts, set `NIXDECK_DATA_DIR` and `LOCALAPPDATA` to
+scratch folders first. Ignored tests need the network, the game's own data files or a long measurement. "SPEC" in
+test comments means the written specification a part was made from, which is not in this repository.
+
+Working on the code: see [AGENTS.md](AGENTS.md).
 
 ## Licence
 
