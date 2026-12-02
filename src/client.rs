@@ -563,6 +563,8 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
             eprintln!("{}: saved character {} not on the account; entering its only character {}", login.label, login.character, chars[0]);
         }
         chars[0].clone()
+    } else if chars.is_empty() {
+        bail!("this login has no character yet: make one with Create characters");
     } else {
         bail!("pick a character: {chars:?}");
     };

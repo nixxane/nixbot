@@ -162,13 +162,23 @@ async fn a_full_login_creates_nothing() {
     assert!(!seen.lock().unwrap().iter().any(|(p, ..)| p == "/character/create"));
 }
 
-#[test]
-fn new_rows_share_the_login_and_logins_group_the_rows() {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("chargen-{}", std::process::id()));
+/// The tests that point NIXDECK_DATA_DIR at their own folder take turns.
+static DATA_DIR: Mutex<()> = Mutex::new(());
+
+/// A fresh data folder for one test (NIXDECK_DATA_DIR), held until the guard drops.
+fn data_dir(name: &str) -> (std::sync::MutexGuard<'static, ()>, std::path::PathBuf) {
+    let guard = DATA_DIR.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    // SAFETY: the only test in this binary that reads the environment.
+    // SAFETY: only these tests read the environment, one at a time (the lock).
     unsafe { std::env::set_var("NIXDECK_DATA_DIR", &dir) };
+    (guard, dir)
+}
+
+#[test]
+fn new_rows_share_the_login_and_logins_group_the_rows() {
+    let (_guard, dir) = data_dir("chargen");
     let add = |label: &str, login: &str| fleet::save_account(&fleet::AccountInput { label: label.into(), character: label.into(), login: login.into(), password: "pw".into(), ..Default::default() }).unwrap();
     let a = add("cedarMoss", "Login1");
     add("hollowfern", "login2");
@@ -208,5 +218,53 @@ fn new_rows_share_the_login_and_logins_group_the_rows() {
     assert!(p.buffs.is_empty() && p.rotations.values().all(|r| r.is_empty()));
     assert!(p.pickup.collector_pet && p.pickup.pet_or_character, "the pet collects once out; the character until then");
     assert!(p.mall.pet && p.mall.budget == 88 && !p.mall.on && p.speed_scroll);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A fresh account: a login with no character yet, saved in the deck without one, and no character
+/// anywhere in the deck whose bot settings could be copied. Its first characters are made with the
+/// default settings, and its own row enters the first of them.
+#[tokio::test]
+async fn a_login_without_characters_gets_its_first_ones() {
+    let (api, seen) = stand_in(vec![]).await;
+    let (_guard, dir) = data_dir("chargen-first");
+    let id = fleet::save_account(&fleet::AccountInput { label: "freshStart".into(), login: "Login9".into(), password: "pw".into(), ..Default::default() }).unwrap();
+    let deck = fleet::Fleet::new(&api).unwrap();
+
+    // The dialog: the login signs in and shows four free slots, no error.
+    let logins = deck.game_login(&id).await.unwrap();
+    assert_eq!((logins[0]["free"].as_u64(), logins[0]["error"].is_null()), (Some(4), true), "{logins}");
+    assert!(logins[0]["characters"].as_array().unwrap().is_empty());
+
+    // No template: the bot's default settings.
+    let r = deck.create_characters(&id, 2, "", 1, 3, "Leveling", "").await.unwrap();
+    let made: Vec<String> = r["created"].as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_string()).collect();
+    assert_eq!((made.len(), r["failed"].as_array().map(Vec::len)), (2, Some(0)), "{r}");
+    assert_eq!(seen.lock().unwrap().iter().filter(|(p, ..)| p == "/character/create").count(), 2);
+
+    // The account's own row enters the first; one new row for the second, on the same login.
+    let rows = fleet::saved_accounts().unwrap();
+    assert_eq!(rows.len(), 2);
+    let own = rows.iter().find(|a| a.id == id).unwrap();
+    assert_eq!((own.label.as_str(), own.character.as_str()), ("freshStart", made[0].as_str()));
+    let other = rows.iter().find(|a| a.id != id).unwrap();
+    assert_eq!((other.character.as_str(), other.group.as_str()), (made[1].as_str(), "Leveling"));
+    assert_eq!(fleet::logins_of(&rows).len(), 1);
+
+    for n in &made {
+        let p = nix_native::profile::load(n);
+        assert!(p.found && p.leveling.on, "{n}: bot settings made");
+        assert_eq!(p.home_town.as_deref(), Some("CH"));
+        assert!(p.center.is_some() && !p.party.join_main && !p.mall.on && p.mall.pet && p.speed_scroll);
+        // Normal, champion and party monsters; not every class, and not party monsters only.
+        let on = |c: &str| p.classes.get(c) == Some(&true);
+        assert!(on("normal") && on("champion") && on("party") && !on("giant") && !on("unique") && !on("titan"), "{:?}", p.classes);
+    }
+
+    // A named template that does not exist is still refused, before anything is created.
+    let creates = seen.lock().unwrap().len();
+    assert!(deck.create_characters(&id, 1, "", 1, 3, "", "no-such-row").await.is_err());
+    assert_eq!(seen.lock().unwrap().len(), creates);
+    drop(deck);
     let _ = std::fs::remove_dir_all(&dir);
 }

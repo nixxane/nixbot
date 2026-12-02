@@ -142,6 +142,38 @@ pub fn learned_skills(learned: &[u32], refs: &crate::refs::RefView) -> Vec<Value
 /// nothing that belongs to the template's play: no party to join, no Item Mall purchases.
 pub fn new_leveler(template: &str, character: &str) -> Result<()> {
     copy(template, character)?;
+    make_leveler(character)
+}
+
+/// A new character's settings when the deck has no character to copy them from (a fresh account's
+/// first character): the bot's defaults, then what `new_leveler` sets. The monster classes are set
+/// here because a profile without them hunts every class, and the party switch `make_leveler` turns
+/// on would then leave party monsters as the only class; a level 1 character hunts normal, champion
+/// and party monsters (the settings page's usual choice), not giants, elites, uniques or titans.
+pub fn new_leveler_from_defaults(character: &str) -> Result<()> {
+    profile_rules::update(character, |record| {
+        let before = record.is_object().then(|| record.clone());
+        let classes: Map<String, Value> = profile_rules::monster_classes().iter().map(|c| (c.to_string(), json!(matches!(*c, "normal" | "champion" | "party")))).collect();
+        let mut profile = json!({ "hunt": { "classes": classes }, "leveling": {} });
+        // A record already under this name keeps its town section and return points, as a copy does.
+        if let Some(town) = before.as_ref().map(|b| &b["profile"]["town"]).filter(|t| t.is_object()) {
+            profile["town"] = town.clone();
+        }
+        keep_own_home(before.as_ref(), &mut profile);
+        *record = json!({
+            "character": character,
+            "fileName": "default settings",
+            "version": "",
+            "importedAt": crate::logfile::iso_now(),
+            "profile": profile,
+        });
+        Ok(())
+    })?;
+    make_leveler(character)
+}
+
+/// Zero-setup leveling's settings on a new character's record (`new_leveler`).
+fn make_leveler(character: &str) -> Result<()> {
     let towns = crate::town::towns();
     let arrival = towns.iter().find(|t| t.key == "CH").ok_or_else(|| anyhow!("no Jangan in the town table"))?.arrival;
     // The level 1 spot near Jangan, so the first walk out of town is the long one along the game's

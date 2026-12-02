@@ -760,13 +760,19 @@ impl Fleet {
 
     /// Create up to `count` characters on the login of account `id`, and add a deck row for each.
     /// `model` empty: a random model for each character. `template`: the account whose character's
-    /// bot settings the new characters start from (profile_edit::new_leveler, leveling on).
+    /// bot settings the new characters start from (profile_edit::new_leveler, leveling on); empty, the
+    /// bot's default settings (a fresh account has no character to copy them from).
     pub async fn create_characters(&self, id: &str, count: usize, model: &str, weapon: u8, armour: u8, group: &str, template: &str) -> Result<Value> {
         if group.chars().count() > 64 || group.chars().any(char::is_control) {
             bail!("Group: up to 64 printable characters");
         }
-        let source = Self::character_of(template).context("Pick the character whose bot settings the new ones start from")?;
-        crate::profile_edit::load_record(&source)?;
+        let source = match template.trim() {
+            "" => None,
+            t => Some(Self::character_of(t).context("Pick the character whose bot settings the new ones start from")?),
+        };
+        if let Some(source) = &source {
+            crate::profile_edit::load_record(source)?;
+        }
         let account = saved_accounts()?.into_iter().find(|a| a.id == id).ok_or_else(|| anyhow!("No such account"))?;
         let login = login_for(&account, &self.api)?;
         let model = Some(model.trim()).filter(|m| !m.is_empty());
@@ -783,9 +789,22 @@ impl Fleet {
                     set_character(&a.id, only)?;
                 }
             }
-            add_character_rows(id, &names, group)?;
+            // A login that had no character: the row it was added with (no character saved, so it
+            // could not start) enters the first new one, instead of a second row for that character.
+            let mut new_rows = names.as_slice();
+            if before.is_empty() && account.character.trim().is_empty() {
+                set_character(id, &names[0])?;
+                new_rows = &names[1..];
+            }
+            if !new_rows.is_empty() {
+                add_character_rows(id, new_rows, group)?;
+            }
             for n in &names {
-                if let Err(e) = crate::profile_edit::new_leveler(&source, n) {
+                let made = match &source {
+                    Some(source) => crate::profile_edit::new_leveler(source, n),
+                    None => crate::profile_edit::new_leveler_from_defaults(n),
+                };
+                if let Err(e) = made {
                     failed.push(format!("{n}: created, but its bot settings were not made: {e:#}"));
                 }
             }

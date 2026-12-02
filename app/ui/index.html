@@ -1076,11 +1076,13 @@ const MODELS = ["ADVENTURER", "BOGY", "FIGHTER", "MERCHANT", "MONK", "MONKEY", "
   .concat(["ADVENTURER", "ASSASSIN", "BOGY", "FIGHTER", "FOX", "KANGSI", "KISAENG", "MERCHANT", "NECROMENCERB", "NECROMENCERW", "NOBLEGIRL", "SCHOLAR", "WARRIOR"].map(m => "CHAR_CH_WOMAN_" + m));
 const modelName = c => { const [, sex, look] = c.match(/^CHAR_CH_(MAN|WOMAN)_(\w+)$/); return `${sex === "MAN" ? "Man" : "Woman"}: ${look[0]}${look.slice(1).toLowerCase()}`; };
 let creating = false;
-// The characters whose settings new ones may copy (the selected character first).
+// The characters whose settings new ones may copy (the selected character first), and the bot's
+// default settings: the only choice for a fresh account, which has no character to copy from.
 function templates() {
   const list = snap.accounts.filter(a => a.character);
   const pick = list.find(a => a.id === selected) || list[0];
-  return list.map(a => `<option value="${esc(a.id)}" ${a === pick ? "selected" : ""}>${esc(a.character)}${a.group ? " · " + esc(a.group) : ""}</option>`).join("");
+  return list.map(a => `<option value="${esc(a.id)}" ${a === pick ? "selected" : ""}>${esc(a.character)}${a.group ? " · " + esc(a.group) : ""}</option>`).join("")
+    + `<option value="" ${pick ? "" : "selected"}>Default settings</option>`;
 }
 async function openCreate(one) {
   const acct = one && snap.accounts.find(a => a.id === one);
@@ -1099,7 +1101,7 @@ async function openCreate(one) {
       <input type="number" id="cc-${esc(l.id)}" data-cc="${esc(l.id)}" min="0" max="${l.free}" value="${l.free}" style="width:56px" ${l.free ? "" : "disabled"}></div>`;
   };
   $("modalbox").innerHTML = `<h3>Create characters</h3>
-    <div class="hint" style="font-size:12px;margin-bottom:8px">A game login holds 4 characters, and all 4 can play at once. New characters are Chinese with a random name, height and build, and start in Jangan at level 1. By default they are INT nukers: a sword with its shield, in clothes. Each one gets its own row in the deck, on the same login, and the bot settings of the character you pick with zero-setup leveling on: it levels from Jangan by itself (spots, gear, masteries, skills, INT, moving town).</div>
+    <div class="hint" style="font-size:12px;margin-bottom:8px">A game login holds 4 characters, and all 4 can play at once. New characters are Chinese with a random name, height and build, and start in Jangan at level 1. By default they are INT nukers: a sword with its shield, in clothes. Each one gets its own row in the deck, on the same login (a login with no character yet: its own row takes the first), and the bot settings of the character you pick, or the default settings, with zero-setup leveling on: it levels from Jangan by itself (spots, gear, masteries, skills, INT, moving town).</div>
     <div class="f"><label for="cc-model">Character</label><select id="cc-model"><option value="">Random for each</option>${MODELS.map(m => `<option value="${m}">${esc(modelName(m))}</option>`).join("")}</select></div>
     <div class="f"><label for="cc-weapon">Starter weapon</label><select id="cc-weapon">${WEAPONS.map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select></div>
     <div class="f"><label for="cc-armour">Starter armour</label><select id="cc-armour">${ARMOURS.map(([k, t]) => `<option value="${k}">${t}</option>`).join("")}</select></div>
