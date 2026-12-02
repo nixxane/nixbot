@@ -118,6 +118,9 @@ pub struct Membership {
     invite_until: Option<Instant>,
     /// The last listing attempt sent.
     registered_at: Option<Instant>,
+    /// What our listing says (purpose, levels, title), as last sent: a leveling group's range moves
+    /// with its members, and a listing left at its first range turns leveled members away.
+    listed: Option<(u8, u8, u8, String)>,
     /// The application result (`Matching::result`) when our last application went out, while its
     /// answer is awaited: a change to "joined" is a join.
     result_before: Option<Option<(u8, u8)>>,
@@ -409,6 +412,16 @@ impl Membership {
             return None;
         }
         if let Some(id) = w.matching.own {
+            let want = (set.purpose, set.min, set.max, set.title.clone());
+            let valid = set.min >= 1 && set.max <= 90 && set.min <= set.max && (1..=50).contains(&set.title.encode_utf16().count());
+            let waited = self.registered_at.is_none_or(|t| now.saturating_duration_since(t) >= REGISTER_GAP);
+            if valid && waited && self.listed.as_ref().is_some_and(|l| *l != want) {
+                self.registered_at = Some(now);
+                notes.push(format!("updating the listing to levels {}-{}", set.min, set.max));
+                *message = notes.join("; ");
+                self.listed = Some(want);
+                return Some(party::modify(id, options, set.purpose, set.min, set.max, &set.title));
+            }
             notes.push(format!("listed ({id})"));
             *message = notes.join("; ");
             return None;
@@ -446,6 +459,7 @@ impl Membership {
             return None;
         }
         self.registered_at = Some(now);
+        self.listed = Some((set.purpose, set.min, set.max, set.title.clone()));
         notes.push(format!("listing the party \"{}\"", set.title));
         *message = notes.join("; ");
         Some(party::register(options, set.purpose, set.min, set.max, &set.title))

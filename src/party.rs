@@ -297,6 +297,14 @@ pub fn register(kind: u8, purpose: u8, min: u8, max: u8, title: &str) -> Frame {
     (0x76FF, p)
 }
 
+/// 0x73DC change our listing: the register body with the listing's id first (OpenSRO
+/// social/match wire.go PartyMatchRequest: EntryID, the live entry on a modify).
+pub fn modify(entry: u32, kind: u8, purpose: u8, min: u8, max: u8, title: &str) -> Frame {
+    let (_, mut p) = register(kind, purpose, min, max, title);
+    p[..4].copy_from_slice(&entry.to_le_bytes());
+    (0x73DC, p)
+}
+
 // ───────────────────────────── settings ─────────────────────────────
 
 #[derive(Debug, Clone, Default)]

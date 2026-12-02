@@ -441,6 +441,35 @@ fn the_main_itself_lists() {
 }
 
 /// 13. Listing from level 5, 30 s apart, never again once confirmed.
+/// A leveling group's levels move on: its listing is changed in place (0x73DC with the listing's
+/// id), once, and not again while the range stays.
+#[test]
+fn a_listing_follows_the_groups_levels() {
+    let r = refs();
+    let mut w = world();
+    w.me.level = 24;
+    let set = PartySettings { purpose: 1, min: 20, max: 26, ..leader_set() };
+    let mut p = Party::default();
+    let t0 = Instant::now();
+    assert_eq!(p.tick(&w, &r, &set, t0), Some(party::register(3, 1, 20, 26, "come along")));
+    let mut ack = vec![1];
+    ack.extend_from_slice(&77u32.to_le_bytes());
+    w.apply(0xB6FF, &ack, &r);
+    for n in (500..40_000).step_by(500) {
+        assert_eq!(p.tick(&w, &r, &set, ms(t0, n)), None, "the same range: nothing to send ({n})");
+    }
+    // The members level up: the group's range is now 25-31.
+    let moved = PartySettings { min: 25, max: 31, ..set.clone() };
+    let f = p.tick(&w, &r, &moved, ms(t0, 40_000));
+    assert_eq!(f, Some(party::modify(77, 3, 1, 25, 31, "come along")));
+    let f = f.unwrap();
+    assert_eq!((f.0, &f.1[..4], f.1[10], f.1[11]), (0x73DC, &77u32.to_le_bytes()[..], 25, 31), "the listing's id, then the new levels");
+    assert!(p.message.contains("updating the listing to levels 25-31"), "{}", p.message);
+    for n in (40_500..120_000).step_by(500) {
+        assert_eq!(p.tick(&w, &r, &moved, ms(t0, n)), None, "sent once ({n})");
+    }
+}
+
 #[test]
 fn listing_waits_for_level_five_and_its_answer() {
     let r = refs();
