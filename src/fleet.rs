@@ -758,6 +758,51 @@ impl Fleet {
         Ok(Value::Array(out))
     }
 
+    /// The characters already on the login of account `id` that the deck has no row for, added as
+    /// rows (same login, no retyping): `names` from `game_login`'s list, checked against the login
+    /// again. A row on this login with no character saved enters one of them instead of staying
+    /// unable to start: the character named like its label, else the first added. The new rows go
+    /// in `group`. Returns the names added.
+    pub async fn add_login_characters(&self, id: &str, names: &[String], group: &str) -> Result<Vec<String>> {
+        if group.chars().count() > 64 || group.chars().any(char::is_control) {
+            bail!("Group: up to 64 printable characters");
+        }
+        let account = saved_accounts()?.into_iter().find(|a| a.id == id).ok_or_else(|| anyhow!("No such account"))?;
+        let login = login_for(&account, &self.api)?;
+        let on_login = crate::chargen::list(self.http.clone(), &login).await?;
+        let same_login = logins_of(&saved_accounts()?).into_iter().find(|g| g.iter().any(|a| a.id == id)).unwrap_or_default();
+        let in_deck = |c: &str| same_login.iter().any(|a| a.character.eq_ignore_ascii_case(c));
+        // Only names the login has and the deck lacks, each once, in the login's spelling.
+        let mut wanted: Vec<String> = vec![];
+        for n in names {
+            let Some(c) = on_login.iter().find(|c| c.eq_ignore_ascii_case(n.trim())) else {
+                bail!("{n} is not a character of this login");
+            };
+            if !in_deck(c) && !wanted.iter().any(|w| w.eq_ignore_ascii_case(c)) {
+                wanted.push(c.clone());
+            }
+        }
+        // Rows of this login with no character saved: one character each.
+        for a in same_login.iter().filter(|a| a.character.trim().is_empty()) {
+            let pick = if let [only] = on_login.as_slice() {
+                // It entered that one already: saved in the row, not a second row for it.
+                wanted.retain(|w| !w.eq_ignore_ascii_case(only));
+                Some(only.clone())
+            } else {
+                wanted.iter().position(|w| w.eq_ignore_ascii_case(a.label.trim())).or(if wanted.is_empty() { None } else { Some(0) }).map(|i| wanted.remove(i))
+            };
+            if let Some(c) = pick {
+                set_character(&a.id, &c)?;
+            }
+        }
+        let mut added: Vec<String> = names.iter().filter_map(|n| on_login.iter().find(|c| c.eq_ignore_ascii_case(n.trim())).cloned()).filter(|c| !in_deck(c)).collect();
+        added.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        if !wanted.is_empty() {
+            add_character_rows(id, &wanted, group)?;
+        }
+        Ok(added)
+    }
+
     /// Create up to `count` characters on the login of account `id`, and add a deck row for each.
     /// `model` empty: a random model for each character. `template`: the account whose character's
     /// bot settings the new characters start from (profile_edit::new_leveler, leveling on); empty, the

@@ -249,10 +249,14 @@ async function previewInvoke(cmd, args) {
   if (cmd === "game_login") { const all = await previewInvoke("game_logins"); return all.filter(l => l.id === args.id || l.labels.includes(snap.accounts.find(a => a.id === args.id)?.label)); }
   if (cmd === "game_logins") {
     await new Promise(r => setTimeout(r, 400));
-    return [
-      { id: "1", labels: ["Mireva"], group: "Main", characters: [{ name: "Mireva", inDeck: true }], free: 3, error: null },
-      { id: "2", labels: ["Tobin", "Arlen"], group: "", characters: [{ name: "Tobin", inDeck: true }, { name: "Arlen", inDeck: true }, { name: "Oldalt", inDeck: false }], free: 1, error: null },
-      { id: "3", labels: ["Saren"], group: "", characters: [], free: 0, error: "login refused: 401 wrong password" }];
+    return structuredClone(previewLogins);
+  }
+  if (cmd === "add_login_characters") {
+    await new Promise(r => setTimeout(r, 300));
+    const src = snap.accounts.find(a => a.id === args.id);
+    args.names.forEach(n => snap.accounts.push({ id: n, label: n, group: args.group, character: n, hasLogin: true, running: false, phase: "" }));
+    previewLogins.forEach(l => l.characters.forEach(c => { if (args.names.includes(c.name)) c.inDeck = true; }));
+    return args.names;
   }
   if (cmd === "create_characters") {
     await new Promise(r => setTimeout(r, 500));
@@ -312,6 +316,11 @@ async function previewInvoke(cmd, args) {
   }
 }
 let snap = { accounts: [], memory: {}, inWorld: 0 }, selected = null;
+// Browser preview only: the game logins and their characters.
+const previewLogins = [
+  { id: "1", labels: ["Mireva"], group: "Main", characters: [{ name: "Mireva", inDeck: true }], free: 3, error: null },
+  { id: "2", labels: ["Tobin", "Arlen"], group: "", characters: [{ name: "Tobin", inDeck: true }, { name: "Arlen", inDeck: true }, { name: "Oldalt", inDeck: false }], free: 1, error: null },
+  { id: "3", labels: ["Saren"], group: "", characters: [], free: 0, error: "login refused: 401 wrong password" }];
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const fmt = n => n == null ? "–" : Number(n).toLocaleString("en-US");
@@ -1117,6 +1126,40 @@ function templates() {
   return list.map(a => `<option value="${esc(a.id)}" ${a === pick ? "selected" : ""}>${esc(a.character)}${a.group ? " · " + esc(a.group) : ""}</option>`).join("")
     + `<option value="" ${pick ? "" : "selected"}>Default settings</option>`;
 }
+// A login's characters the deck has no row for, added as rows in one step (fleet.rs
+// add_login_characters): after a new login is saved, and from Create characters.
+async function offerLoginCharacters(id, known) {
+  const acct = snap.accounts.find(a => a.id === id);
+  if (!known) {
+    $("modalbox").innerHTML = `<h3>This login's characters</h3><div class="hint" style="font-size:12px">Signing in to ${esc(acct?.label || "the login")} to list its characters…</div>
+      <div class="actions"><button data-accancel>Skip</button></div>`;
+    $("modal").hidden = false;
+  }
+  const logins = known || await invoke("game_login", { id });
+  const l = logins[0];
+  const missing = l && !l.error ? l.characters.filter(c => !c.inDeck).map(c => c.name) : [];
+  // One character and a row with none named: that row enters it anyway; nothing to ask.
+  if (!missing.length || (l.characters.length === 1 && !(acct?.character))) { if (!known) modal.close(); return; }
+  if ($("modal").hidden && !known) return;
+  $("modalbox").innerHTML = `<h3>Add this login's characters</h3>
+    <div class="hint" style="font-size:12px;margin-bottom:8px">${esc(acct?.label || "This login")} has ${missing.length === 1 ? "a character" : "characters"} the deck has no row for. Tick the ones to add: they use the same login, so nothing is typed again.${acct && !acct.character ? ` The row ${esc(acct.label)} has no character named: it enters one of them.` : ""}</div>
+    <div class="list">${missing.map((n, i) => `<div class="f"><label for="ae-${i}">${esc(n)}</label><input type="checkbox" id="ae-${i}" data-ae="${esc(n)}" checked></div>`).join("")}</div>
+    <div class="f"><label for="ae-group">Group for the new rows</label><input type="text" id="ae-group" value="${esc(acct?.group || "")}" maxlength="64"></div>
+    <div class="hint" style="font-size:11px;color:var(--muted)">The new rows have no bot settings yet: copy them from another character (Copy bot settings) or import them.</div>
+    <div class="msg" id="ae-msg"></div>
+    <div class="actions"><button data-accancel>Not now</button><button class="primary" data-aego="${esc(id)}">Add</button></div>`;
+  $("modal").hidden = false;
+}
+async function runAddExisting(id) {
+  const names = [...document.querySelectorAll("[data-ae]")].filter(c => c.checked).map(c => c.dataset.ae);
+  if (!names.length) { $("ae-msg").textContent = "Tick at least one character."; return; }
+  $("ae-msg").style.color = "var(--muted)"; $("ae-msg").textContent = "Adding…";
+  try {
+    const added = await invoke("add_login_characters", { id, names, group: $("ae-group").value });
+    modal.close(); if (tauri) snap = await invoke("snapshot"); render();
+    if (!added.length) alert("They were in the deck already.");
+  } catch (err) { $("ae-msg").style.color = ""; $("ae-msg").textContent = String(err); }
+}
 async function openCreate(one) {
   const acct = one && snap.accounts.find(a => a.id === one);
   $("modalbox").innerHTML = `<h3>Create characters</h3><div class="hint" style="font-size:12px">${acct
@@ -1129,7 +1172,8 @@ async function openCreate(one) {
   const total = logins.reduce((n, l) => n + l.free, 0);
   const row = l => {
     const chars = l.characters.map(c => c.inDeck ? esc(c.name) : `${esc(c.name)} <span title="On the login but not in the deck">(not in deck)</span>`).join(", ");
-    const what = l.error ? `<span style="color:var(--bad)">${esc(l.error)}</span>` : `${chars || "no characters"} · ${l.free} free`;
+    const missing = l.characters.filter(c => !c.inDeck).length;
+    const what = l.error ? `<span style="color:var(--bad)">${esc(l.error)}</span>` : `${chars || "no characters"} · ${l.free} free${missing ? ` · <button class="linkbtn" data-addexist="${esc(l.id)}">Add ${missing === 1 ? "it" : "them"} to the deck</button>` : ""}`;
     return `<div class="f"><label for="cc-${esc(l.id)}">${esc(l.labels.join(", "))}<br><span class="hint">${what}</span></label>
       <input type="number" id="cc-${esc(l.id)}" data-cc="${esc(l.id)}" min="0" max="${l.free}" value="${l.free}" style="width:56px" ${l.free ? "" : "disabled"}></div>`;
   };
@@ -1217,10 +1261,17 @@ $("modal").addEventListener("click", async e => {
   if (t.closest("[data-acsave]") !== null && t.closest("[data-acsave]")) {
     const id = t.closest("[data-acsave]").dataset.acsave || null;
     const input = { id, label: $("ac-label").value, group: $("ac-group").value, server: $("ac-server").value, character: $("ac-char").value, login: $("ac-login").value, password: $("ac-pass").value, mute: $("ac-mute").checked };
-    try { const saved = await invoke("save_account", { input }); selected = saved || selected; modal.close(); if (tauri) snap = await invoke("snapshot"); render(); }
+    try {
+      const saved = await invoke("save_account", { input }); selected = saved || selected; modal.close(); if (tauri) snap = await invoke("snapshot"); render();
+      // A new login: its other characters, if any, are offered as rows in one step.
+      if (!id && input.login && saved) offerLoginCharacters(saved, null).catch(() => {});
+    }
     catch (err) { $("ac-msg").textContent = String(err); }
     return;
   }
+  const ae = t.closest("[data-addexist]");
+  if (ae) return offerLoginCharacters(ae.dataset.addexist, null).catch(err => alert(err));
+  if (t.closest("[data-aego]")) return runAddExisting(t.closest("[data-aego]").dataset.aego);
   const rm = t.closest("[data-acremove]");
   if (rm) {
     // Two clicks: the first asks.

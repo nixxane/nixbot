@@ -477,6 +477,12 @@ async fn game_login(fleet: State<'_, Arc<Fleet>>, id: String) -> Result<Value, S
     fleet.game_login(&id).await.map_err(|e| format!("{e:#}"))
 }
 
+/// The login's characters the deck has no row for, added as rows (fleet.rs add_login_characters).
+#[tauri::command]
+async fn add_login_characters(fleet: State<'_, Arc<Fleet>>, id: String, names: Vec<String>, group: String) -> Result<Vec<String>, String> {
+    fleet.add_login_characters(&id, &names, &group).await.map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 async fn create_characters(fleet: State<'_, Arc<Fleet>>, id: String, count: usize, model: String, weapon: u8, armour: u8, group: String, template: String) -> Result<Value, String> {
     fleet.create_characters(&id, count, &model, weapon, armour, &group, &template).await.map_err(|e| format!("{e:#}"))
@@ -543,7 +549,7 @@ fn main() {
     resume_after_update(fleet.clone());
     tauri::Builder::default()
         .manage(fleet)
-        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, update_info, save_update_settings, install_update_now, tipjar_shown, open_kofi])
+        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, add_login_characters, update_info, save_update_settings, install_update_now, tipjar_shown, open_kofi])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(format!("NIX Deck {}", update::current()))

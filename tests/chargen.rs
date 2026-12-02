@@ -272,3 +272,42 @@ async fn a_login_without_characters_gets_its_first_ones() {
     drop(deck);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A login with characters the deck has no row for: they are added as rows in one step (no
+/// retyping), a row with no character saved enters one of them, and names the login lacks are refused.
+#[tokio::test]
+async fn a_logins_other_characters_are_added_in_one_step() {
+    let (api, seen) = stand_in(vec!["Alpha", "Bravo", "Charlie"]).await;
+    let (_guard, dir) = data_dir("chargen-add-existing");
+    // Saved as leonor did: the login once, no character named.
+    let id = fleet::save_account(&fleet::AccountInput { label: "main".into(), login: "Login7".into(), password: "pw".into(), group: "One".into(), ..Default::default() }).unwrap();
+    let deck = fleet::Fleet::new(&api).unwrap();
+
+    let logins = deck.game_login(&id).await.unwrap();
+    let not_in_deck: Vec<&str> = logins[0]["characters"].as_array().unwrap().iter().filter(|c| c["inDeck"] == false).map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(not_in_deck, ["Alpha", "Bravo", "Charlie"]);
+
+    // A name the login lacks: refused, nothing added.
+    assert!(deck.add_login_characters(&id, &["Zulu".into()], "Leveling").await.is_err());
+    assert_eq!(fleet::saved_accounts().unwrap().len(), 1);
+
+    // Two of them, one in another case and one twice: the account's own row enters the first.
+    let added = deck.add_login_characters(&id, &["alpha".into(), "Charlie".into(), "Charlie".into()], "Leveling").await.unwrap();
+    assert_eq!(added, ["Alpha", "Charlie"]);
+    let rows = fleet::saved_accounts().unwrap();
+    assert_eq!(rows.len(), 2, "the own row took one, one new row");
+    let own = rows.iter().find(|a| a.id == id).unwrap();
+    assert_eq!((own.character.as_str(), own.group.as_str()), ("Alpha", "One"));
+    let other = rows.iter().find(|a| a.id != id).unwrap();
+    assert_eq!((other.character.as_str(), other.label.as_str(), other.group.as_str()), ("Charlie", "Charlie", "Leveling"));
+    assert_eq!(fleet::logins_of(&rows).len(), 1, "same login, not a second one");
+
+    // Again: the ones in the deck are left out; Bravo is added.
+    assert_eq!(deck.add_login_characters(&id, &["Alpha".into(), "Bravo".into()], "Leveling").await.unwrap(), ["Bravo"]);
+    assert_eq!(fleet::saved_accounts().unwrap().len(), 3);
+    let logins = deck.game_login(&id).await.unwrap();
+    assert!(logins[0]["characters"].as_array().unwrap().iter().all(|c| c["inDeck"] == true), "{logins}");
+    assert!(seen.lock().unwrap().iter().all(|(p, ..)| p != "/character/create"), "nothing created");
+    drop(deck);
+    let _ = std::fs::remove_dir_all(&dir);
+}
