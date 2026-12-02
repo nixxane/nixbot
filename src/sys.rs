@@ -49,7 +49,7 @@ pub fn forget(stored: &str) {
 pub fn storage_text() -> &'static str {
     if cfg!(windows) {
         "encrypted for your Windows user"
-    } else if keystore::available() {
+    } else if store_on() {
         if cfg!(target_os = "macos") {
             "in the macOS Keychain (the accounts file holds only a reference to it)"
         } else {
@@ -106,6 +106,13 @@ fn new_item_name() -> String {
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u64(a ^ std::process::id() as u64);
     format!("{a:016x}{:08x}", h.finish() as u32)
+}
+
+/// The password store is used when there is one, unless NIXBOT_KEYSTORE=off (logins then stay in
+/// the private accounts file, as on a server). CI sets it: macOS asks before another program (the
+/// tests start nix-export) reads a Keychain item, and nobody is there to answer.
+fn store_on() -> bool {
+    std::env::var("NIXBOT_KEYSTORE").map_or(true, |v| v != "off") && keystore::available()
 }
 
 /// The macOS Keychain: generic passwords of the service "nixbot".
@@ -249,7 +256,7 @@ mod os {
 
     /// The password store when there is one, else `plain:` (the file is written private).
     pub fn protect(value: &str) -> Result<String> {
-        if super::keystore::available() {
+        if super::store_on() {
             if let Ok(name) = super::keystore::put(value) {
                 return Ok(format!("{}{name}", super::KEYSTORE));
             }

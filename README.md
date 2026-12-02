@@ -105,6 +105,7 @@ the window made on Linux or macOS: `nix-fleet run --data ~/.local/share/nixdeck`
   - **No keyring** (a server) and files from `nix-export`: in the file as `plain:` plus base64, which is **not
     encryption**. NIX Deck writes the file readable by you only (`chmod 600`), and `nix-fleet` refuses one that
     others can read.
+  - `NIXBOT_KEYSTORE=off` keeps them in the file on macOS and Linux too (as with no keyring).
 
   The account dialog says which of these applies on your system. A login saved in a keyring can be read only on
   that computer, by your user: to move accounts to a server, use `nix-export` there.

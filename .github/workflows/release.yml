@@ -48,6 +48,9 @@ jobs:
         env:
           NIXDECK_DATA_DIR: ${{ github.workspace }}/scratch/data
           LOCALAPPDATA: ${{ github.workspace }}/scratch/local
+          # Logins in the private file, not the Keychain: macOS would ask (with nobody there) before
+          # nix-export, another program, reads a test login (sys.rs store_on).
+          NIXBOT_KEYSTORE: "off"
           # No debugging data in the test build: the runner's disk holds two full builds only so.
           CARGO_PROFILE_DEV_DEBUG: "0"
       - name: Room for the release build

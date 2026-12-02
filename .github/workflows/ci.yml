@@ -25,4 +25,5 @@ jobs:
         env:
           NIXDECK_DATA_DIR: ${{ github.workspace }}/scratch/data
           LOCALAPPDATA: ${{ github.workspace }}/scratch/local
+          NIXBOT_KEYSTORE: "off"
       - run: cargo build --release --locked --workspace
