@@ -152,6 +152,11 @@ test comments means the written specification a part was made from, which is not
 
 Working on the code: see [AGENTS.md](AGENTS.md).
 
+## Support
+
+nixbot is free, and every feature stays free. If it saves you time, you can buy me a coffee on
+[Ko-fi](https://ko-fi.com/nix100).
+
 ## Licence
 
 AGPL-3.0-or-later, see [LICENSE](LICENSE). Parts are ported from OpenSRO, see [NOTICE.md](NOTICE.md).
