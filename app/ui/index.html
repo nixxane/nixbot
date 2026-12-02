@@ -379,9 +379,15 @@ function render() {
   $("updline").textContent = note;
   $("updline").style.color = "var(--warn)";
   // Accounts, by group.
-  const groups = {};
-  for (const a of snap.accounts) (groups[a.group || "Accounts"] ??= []).push(a);
-  $("accounts").innerHTML = Object.entries(groups).map(([g, list]) => {
+  // One group per name whatever its case or spaces ("Leveling" and "LEVELING" are one: the headings
+  // are shown in capitals, so two would look the same); the first spelling met names it.
+  const groups = new Map();
+  for (const a of snap.accounts) {
+    const name = (a.group || "").trim() || "Accounts", key = name.toLowerCase();
+    if (!groups.has(key)) groups.set(key, [name, []]);
+    groups.get(key)[1].push(a);
+  }
+  $("accounts").innerHTML = [...groups.values()].map(([g, list]) => {
     // A group's own Start all / Stop all (one party at a time).
     const startable = list.filter(a => a.hasLogin && !a.remote && !a.running && !(snap.web || []).includes(a.id)).map(a => a.id), running = list.filter(a => a.running).map(a => a.id);
     const gbtn = (running.length ? `<button data-deposit="${esc(running.join(","))}" title="Every running character of ${esc(g)}: the next town trip now, and its gold above the keep amount to the storage character">Deposit</button>` : "") +
@@ -1223,7 +1229,7 @@ $("modal").addEventListener("click", async e => {
     catch (err) { $("ac-msg").textContent = String(err); }
     return;
   }
-  if (t.closest("[data-cpgroup]")) { const g = t.closest("[data-cpgroup]").dataset.cpgroup; document.querySelectorAll("[data-cp]").forEach(c => { if (c.dataset.group === g) c.checked = true; }); return; }
+  if (t.closest("[data-cpgroup]")) { const g = t.closest("[data-cpgroup]").dataset.cpgroup; document.querySelectorAll("[data-cp]").forEach(c => { if (c.dataset.group.trim().toLowerCase() === g.trim().toLowerCase()) c.checked = true; }); return; }
   if (t.closest("[data-upsave]")) {
     try { await invoke("save_update_settings", { check: $("up-check").checked, auto: $("up-auto").checked }); modal.close(); }
     catch (err) { $("up-msg").textContent = String(err); }
