@@ -259,6 +259,10 @@ async fn a_login_without_characters_gets_its_first_ones() {
         // Normal, champion and party monsters; not every class, and not party monsters only.
         let on = |c: &str| p.classes.get(c) == Some(&true);
         assert!(on("normal") && on("champion") && on("party") && !on("giant") && !on("unique") && !on("titan"), "{:?}", p.classes);
+        // Gold, equipment and elixirs picked up (by the pet once it is out, the character until then).
+        let kind = |c: &str| p.pickup.kinds.get(c) == Some(&true);
+        assert!(p.pickup.enabled && kind("gold") && kind("equipment") && kind("elixirs") && !kind("others"), "{:?}", p.pickup);
+        assert!(p.pickup.collector_pet && p.pickup.pet_or_character);
     }
 
     // A named template that does not exist is still refused, before anything is created.

@@ -154,7 +154,17 @@ pub fn new_leveler_from_defaults(character: &str) -> Result<()> {
     profile_rules::update(character, |record| {
         let before = record.is_object().then(|| record.clone());
         let classes: Map<String, Value> = profile_rules::monster_classes().iter().map(|c| (c.to_string(), json!(matches!(*c, "normal" | "champion" | "party")))).collect();
-        let mut profile = json!({ "hunt": { "classes": classes }, "leveling": {} });
+        // Pickup as the leveling characters' own settings have it: gold, equipment (SoX) and elixirs,
+        // by the pickup pet once it is out (the character collects until then). Without a pickup
+        // section nothing is picked up, gold included, and the window has no pickup settings.
+        let pickup = json!({
+            "enabled": true, "collector": "pet", "by": {}, "radius": 300, "retries": 2, "afterKillOnly": false,
+            "gold": true, "equipment": true, "elixirs": true, "potions": false, "powders": false, "magicStones": false,
+            "attrStones": false, "alchemy": false, "others": false,
+            "soxOnly": false, "skipStar": false, "include": "", "exclude": "",
+            "soxSound": true, "soxSoundFrom": "star", "petFullSound": true,
+        });
+        let mut profile = json!({ "hunt": { "classes": classes, "pickup": pickup }, "leveling": {} });
         // A record already under this name keeps its town section and return points, as a copy does.
         if let Some(town) = before.as_ref().map(|b| &b["profile"]["town"]).filter(|t| t.is_object()) {
             profile["town"] = town.clone();
