@@ -6,11 +6,11 @@ Notes for coding agents (and people) working on nixbot. Read README.md first for
 
 | Path | What |
 |---|---|
-| `src/` | The library (`nix_native`): protocol and world (`client.rs`, `wire.rs`, `world.rs`, `cmd.rs`), the bot (`bot.rs`, `combat.rs`, `potions.rs`, `loot*.rs`, `town*.rs`, `trips.rs`), walking and routes (`nav.rs`, `clip.rs`, `route*.rs`, `walk*.rs`, `travel.rs`), parties and leveling (`party*.rs`, `groups.rs`, `leveling.rs`, `training.rs`), the fleet (`fleet.rs`), moving characters to the player's server (`export.rs`, `server.rs`), Item Mall (`mall*.rs`), updates (`update.rs`) |
+| `src/` | The library (`nix_native`): protocol and world (`client.rs`, `wire.rs`, `world.rs`, `cmd.rs`), the bot (`bot.rs`, `combat.rs`, `potions.rs`, `loot*.rs`, `town*.rs`, `trips.rs`), walking and routes (`nav.rs`, `clip.rs`, `route*.rs`, `walk*.rs`, `travel.rs`), parties and leveling (`party*.rs`, `groups.rs`, `leveling.rs`, `training.rs`), the fleet (`fleet.rs`), moving characters to the player's server (`export.rs`, `server.rs`), Item Mall (`mall*.rs`), updates (`update.rs`), the game files cache (`packs.rs`) |
 | `src/main.rs` | `nix-native`: a probe that logs characters in and measures memory |
 | `src/bin/nix-fleet/` | `nix-fleet`: runs saved characters headless; control page (`web.rs`), Telegram bot (`telegram.rs`), updates (`updater.rs`) |
 | `src/bin/nix-export.rs` | `nix-export`: accounts and profiles for a Linux host |
-| `app/` | `nix-deck`: the window (Tauri). `src/main.rs` is the Rust side, `ui/index.html` the page, `src/game.js` the script that logs the game window in |
+| `app/` | `nix-deck`: the window (Tauri). `src/main.rs` is the Rust side, `ui/index.html` the page, `src/game.js` the script that logs the game window in, `src/pack_intercept.rs` / `src/pack_mirror.rs` serve the game files to it |
 | `src/*.json`, `src/teleports.txt` | Game world tables (towns, leveling spots, teleporters); `tools/teleport_table.rs` regenerates the last |
 | `tests/` | Integration tests, one file per area |
 | `tools/third_party.py` | The licence list each release carries |

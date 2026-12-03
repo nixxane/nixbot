@@ -154,6 +154,10 @@
   .tipjar .kofi:hover { background: #e54c49; }
   .linkbtn { background: none; padding: 0; color: var(--accent); font-weight: 400; }
   .linkbtn:hover { background: none; text-decoration: underline; }
+  /* Game files (packs.rs) in About & Updates. */
+  .gfbar { position: relative; height: 8px; background: var(--stripe); border-radius: 4px; overflow: hidden; margin: 6px 0; }
+  .gfbar i { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
+  .gfbar.ready i { background: var(--good); }
   .box .f input[type=text], .box .f input[type=password] { width: 230px; }
   .box .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
   .box .actions .left { margin-right: auto; }
@@ -208,6 +212,21 @@ const tauri = window.__TAURI__;
 const invoke = tauri ? tauri.core.invoke : previewInvoke;
 // Browser preview only: sample settings, edits applied in memory.
 let previewView = null;
+// Game files in the preview: a download that moves 60 MB a second while on and not paused.
+const previewGf = { on: false, paused: false, done: 0, total: 3_150_000_000, packs: 412, tick: 0 };
+function previewGameFiles(cmd) {
+  const g = previewGf, now = Date.now();
+  if (g.on && !g.paused && g.tick) g.done = Math.min(g.total, g.done + (now - g.tick) * 60_000);
+  g.tick = now;
+  if (cmd === "game_files_download") { g.on = true; g.paused = false; }
+  if (cmd === "game_files_pause") g.paused = true;
+  let freed = 0;
+  if (cmd === "game_files_remove") { freed = g.done; g.on = false; g.paused = false; g.done = 0; }
+  const downloading = g.on && !g.paused && g.done < g.total;
+  return { on: g.on, paused: g.paused, busy: downloading, phase: !g.on ? "off" : g.paused ? "paused" : downloading ? "downloading" : "ready",
+    dir: String.raw`C:\Users\player\AppData\Local\NixDeck\asset-packs`, shared: false, totalBytes: g.total, doneBytes: Math.round(g.done),
+    totalPacks: g.packs, donePacks: Math.round(g.packs * g.done / g.total), failedPacks: 0, message: "", freed };
+}
 const PREVIEW_SKILLS = [
   { id: 19696, group: 776, level: 4, name: "Spear Spin D 4", attack: true, buff: false },
   { id: 19781, group: 786, level: 3, name: "Heavenly Spear D 3", attack: true, buff: false },
@@ -316,6 +335,7 @@ async function previewInvoke(cmd, args) {
   if (cmd === "tipjar_shown") return;
   if (cmd === "open_kofi") { window.open("https://ko-fi.com/nix100", "_blank", "noopener"); return; }
   if (cmd === "install_update_now") return "Up to date (latest release 0.1.0)";
+  if (cmd.startsWith("game_files")) return previewGameFiles(cmd);
   if (cmd === "save_alert_settings") { Object.assign(previewAlerts, args.settings); return structuredClone(previewAlerts); }
   if (cmd === "test_alert") { if (!/^https:\/\/(\w+\.)?discord(app)?\.com\/api\/webhooks\//.test(args.webhook)) throw "That is not a Discord webhook URL."; return; }
   if (cmd === "remove_account") { snap.accounts = snap.accounts.filter(a => a.id !== args.id); return; }
@@ -1174,10 +1194,39 @@ async function openUpdates() {
     <div class="f"><label for="up-check">Look for new versions (GitHub, once a day)</label><input type="checkbox" id="up-check" ${u.check ? "checked" : ""}></div>
     <div class="f"><label for="up-auto">Install them by themselves, a day after release</label><input type="checkbox" id="up-auto" ${u.auto ? "checked" : ""}></div>
     <div class="hint" style="font-size:11px;color:var(--muted);margin-top:8px">An update waits until no character is in town, trading or being played, takes the characters out of the world, restarts NIX Deck and starts them again.</div>
+    <div id="gf" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)"></div>
     <div class="hint" style="font-size:12px;margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">nixbot is free and stays free. Tip jar: <button class="linkbtn" data-kofi>ko-fi.com/nix100</button></div>
     <div class="msg" id="up-msg"></div>
     <div class="actions">${u.releaseBuild ? `<button class="left" data-upnow>Install now</button>` : ""}<button data-accancel>Cancel</button><button class="primary" data-upsave>Save</button></div>`;
   $("modal").hidden = false;
+  await refreshGameFiles();
+  // Progress while the window is open.
+  const timer = setInterval(() => { if (!$("gf")) clearInterval(timer); else refreshGameFiles().catch(() => {}); }, 1000);
+}
+// Game files (packs.rs): the game's asset packs downloaded once, so game windows load from disk.
+function gfSize(b) { return b >= 1e9 ? (b / 1e9).toFixed(2) + " GB" : Math.round(b / 1e6) + " MB"; }
+async function refreshGameFiles(given) {
+  const s = given || await invoke("game_files");
+  const el = $("gf");
+  if (!el) return;
+  const total = s.totalBytes ? gfSize(s.totalBytes) : "~3 GB";
+  const pct = s.totalBytes ? Math.min(100, 100 * s.doneBytes / s.totalBytes) : 0;
+  const state = { off: "Off: the game window downloads what it needs while you play.", paused: "Paused. Downloaded files are still used.", checking: "Checking the file list…",
+    downloading: `Downloading, 3 at a time${s.failedPacks ? ` (${s.failedPacks} failed)` : ""}…`, ready: "All downloaded: the game window loads from disk.",
+    idle: s.on ? "On." : "Off.", error: `Stopped: ${s.message || "error"}. It tries again later; Download tries now.` }[s.phase] || s.phase;
+  // Kept across the once-a-second refresh: a pending "click again" and the last message.
+  const rm = el.querySelector("[data-gfrm]")?.dataset.sure === "1";
+  const msg = $("gf-msg"), msgText = msg?.textContent || "", msgColor = msg?.style.color || "";
+  el.innerHTML = `<div class="f"><b>Game files</b><span class="muted">${s.totalBytes ? `${gfSize(s.doneBytes)} of ${total}` : total}${s.totalPacks ? ` · ${s.donePacks} of ${s.totalPacks} files` : ""}</span></div>
+    <div class="hint" style="font-size:12px">Download game files (${esc(total)}): the game window loads from disk. Files not downloaded yet still come from the game's server.</div>
+    <div class="gfbar${s.phase === "ready" ? " ready" : ""}"><i style="width:${pct.toFixed(1)}%"></i></div>
+    <div class="hint" style="font-size:12px">${esc(state)}</div>
+    <div class="hint" style="font-size:11px;color:var(--muted);margin-top:4px;word-break:break-all">${s.shared ? "Shared with the OpenSRO launcher: " : "Folder: "}${esc(s.dir)}</div>
+    <div class="row3" style="margin-top:6px">${s.on && !s.paused ? `<button data-gfpause>Pause</button>` : `<button data-gfdl>${s.on ? "Resume" : "Download"}</button>`}${s.shared
+      ? (s.on ? `<button data-gfrm title="Stop using them; the launcher keeps its files">Turn off</button>` : "")
+      : (s.on || s.doneBytes ? `<button class="danger" data-gfrm ${rm ? 'data-sure="1"' : ""}>${rm ? "Click again to remove" : "Remove"}</button>` : "")}</div>
+    <div class="msg" id="gf-msg"></div>`;
+  $("gf-msg").textContent = msgText; $("gf-msg").style.color = msgColor;
 }
 async function openWatchdog() {
   const s = await invoke("alert_settings");
@@ -1496,6 +1545,16 @@ $("modal").addEventListener("click", async e => {
   if (t.closest("[data-upsave]")) {
     try { await invoke("save_update_settings", { check: $("up-check").checked, auto: $("up-auto").checked }); modal.close(); }
     catch (err) { $("up-msg").textContent = String(err); }
+    return;
+  }
+  if (t.closest("[data-gfdl]")) { try { await refreshGameFiles(await invoke("game_files_download")); } catch (err) { $("gf-msg").textContent = String(err); } return; }
+  if (t.closest("[data-gfpause]")) { try { await refreshGameFiles(await invoke("game_files_pause")); } catch (err) { $("gf-msg").textContent = String(err); } return; }
+  const gfrm = t.closest("[data-gfrm]");
+  if (gfrm) {
+    // Deleting gigabytes: the first click asks (in the launcher's shared folder nothing is deleted).
+    if (!gfrm.closest("#gf").textContent.includes("Shared with") && gfrm.dataset.sure !== "1") { gfrm.dataset.sure = "1"; gfrm.textContent = "Click again to remove"; return; }
+    try { const s = await invoke("game_files_remove"); await refreshGameFiles(s); if (s.freed) { $("gf-msg").style.color = "var(--muted)"; $("gf-msg").textContent = `Removed ${gfSize(s.freed)}.`; } }
+    catch (err) { $("gf-msg").textContent = String(err); }
     return;
   }
   if (t.closest("[data-upnow]")) {

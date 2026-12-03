@@ -15,3 +15,9 @@ serde_json = "1"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+# Game files on Windows: the game window's pack requests answered from disk (pack_intercept.rs).
+# Versions match the ones tauri/wry build against.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+windows-core = "0.62"

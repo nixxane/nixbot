@@ -7,6 +7,10 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod pack_intercept;
+mod pack_mirror;
+
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -18,7 +22,7 @@ use std::{
 use nix_native::{
     export,
     fleet::{self, Fleet},
-    server,
+    packs, server,
     tipjar::{self, Moment, TipJar},
     update::{self, Found},
 };
@@ -88,13 +92,19 @@ async fn web_open(app: AppHandle, fleet: State<'_, Arc<Fleet>>, id: String) -> R
     let script = GAME_SCRIPT.replace("/*NIXDECK_LOGIN*/null", &creds.to_string());
     let title = format!("NIX Deck · {}", if account.character.is_empty() { &account.label } else { &account.character });
     let blank: tauri::Url = "about:blank".parse().map_err(|e| format!("{e}"))?;
-    let w = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(blank))
-        .title(title)
-        .inner_size(1280.0, 800.0)
-        .data_directory(game_data_dir())
-        .initialization_script(script)
-        .build()
-        .map_err(|e| format!("{e}"))?;
+    let cache = app.state::<GameFiles>().cache.clone();
+    let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(blank)).title(title).inner_size(1280.0, 800.0).data_directory(game_data_dir()).initialization_script(script);
+    // Game files on macOS and Linux: the page's asset worker reads packs from sropack:// first.
+    #[cfg(not(windows))]
+    let builder = if cache.serving() { builder.initialization_script(packs::MIRROR_PAGE_SCRIPT) } else { builder };
+    let w = builder.build().map_err(|e| format!("{e}"))?;
+    // Game files on Windows: the window's pack requests are answered from disk.
+    #[cfg(windows)]
+    if cache.serving() {
+        pack_intercept::install(&w, cache).map_err(|e| format!("{e}"))?;
+    }
+    #[cfg(not(windows))]
+    let _ = cache;
     // The game restores its last login from a cookie, which may belong to another account (the
     // game windows share one data folder): clear it first, so this window logs in as this account.
     if let Ok(cookies) = w.cookies_for_url(url.clone()) {
@@ -464,6 +474,53 @@ fn open_kofi() -> Result<(), String> {
     open_with_system(std::ffi::OsStr::new(tipjar::URL))
 }
 
+// ───────────────────────────── game files ─────────────────────────────
+
+/// The game's asset packs on disk (nix_native::packs), for the game windows.
+struct GameFiles {
+    cache: Arc<packs::Cache>,
+}
+
+impl GameFiles {
+    /// Check the manifest, and download what is missing when the setting says so, in the
+    /// background (never in the bots' way: it only waits on the network and the disk).
+    fn spawn_run(&self, download: bool) {
+        tauri::async_runtime::spawn(self.cache.clone().run(download));
+    }
+}
+
+/// The Game files section of About & Updates. The first look checks the manifest for the total.
+#[tauri::command]
+fn game_files(files: State<GameFiles>) -> Value {
+    let s = files.cache.status_json();
+    if s["totalBytes"] == 0 && s["busy"] == false && s["phase"] != "error" {
+        files.spawn_run(files.cache.wants_download());
+    }
+    s
+}
+
+#[tauri::command]
+fn game_files_download(files: State<GameFiles>) -> Result<Value, String> {
+    files.cache.turn_on().map_err(|e| format!("{e:#}"))?;
+    files.spawn_run(true);
+    Ok(files.cache.status_json())
+}
+
+#[tauri::command]
+fn game_files_pause(files: State<GameFiles>) -> Result<Value, String> {
+    files.cache.pause().map_err(|e| format!("{e:#}"))?;
+    Ok(files.cache.status_json())
+}
+
+/// Off, and the packs deleted from nixbot's own folder (the launcher's folder keeps its files).
+#[tauri::command]
+fn game_files_remove(files: State<GameFiles>) -> Result<Value, String> {
+    let freed = files.cache.remove().map_err(|e| format!("{e:#}"))?;
+    let mut s = files.cache.status_json();
+    s["freed"] = serde_json::json!(freed);
+    Ok(s)
+}
+
 // ───────────────────────────── updates ─────────────────────────────
 
 /// The update check's state, for the window.
@@ -753,9 +810,18 @@ fn main() {
     }
     let fleet = Arc::new(Fleet::new(API).expect("http client"));
     resume_after_update(fleet.clone());
+    let cache = packs::Cache::open().unwrap_or_else(|| packs::Cache::with_dir(data_dir().join("asset-packs"), false, data_dir()));
+    let files = GameFiles { cache };
     tauri::Builder::default()
         .manage(fleet)
-        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, add_login_characters, reorder, update_info, save_update_settings, install_update_now, tipjar_shown, open_kofi, server_settings, save_server_settings, server_test, server_setup, server_move, server_bring_back, server_status, server_action])
+        .manage(files)
+        // Game files for webviews that cannot intercept https (pack_mirror.rs). Answered off the
+        // main thread: a range can be megabytes of disk.
+        .register_asynchronous_uri_scheme_protocol(packs::MIRROR_SCHEME, |ctx, request, responder| {
+            let cache = ctx.app_handle().state::<GameFiles>().cache.clone();
+            std::thread::spawn(move || responder.respond(pack_mirror::respond(&cache, &request)));
+        })
+        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, add_login_characters, reorder, update_info, save_update_settings, install_update_now, tipjar_shown, open_kofi, server_settings, save_server_settings, server_test, server_setup, server_move, server_bring_back, server_status, server_action, game_files, game_files_download, game_files_pause, game_files_remove])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(format!("NIX Deck {}", update::current()))
@@ -764,6 +830,10 @@ fn main() {
                 .data_directory(webview_data_dir())
                 .build()?;
             tauri::async_runtime::spawn(update_checks());
+            let files = app.state::<GameFiles>();
+            if files.cache.wants_download() {
+                files.spawn_run(true);
+            }
             let handle = app.handle().clone();
             let fleet = app.state::<Arc<Fleet>>().inner().clone();
             tauri::async_runtime::spawn(async move {

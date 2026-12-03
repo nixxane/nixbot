@@ -27,6 +27,7 @@ pub mod mall_orders;
 pub mod nav;
 pub mod party;
 pub mod party_logic;
+pub mod packs;
 pub mod paths;
 pub mod pet_loot;
 pub mod potions;

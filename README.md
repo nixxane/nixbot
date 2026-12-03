@@ -137,6 +137,24 @@ On the server the logins are in `<folder>/data/accounts.json`, readable by your 
 encrypted** (as with `nix-export`). The control page listens on the server's `127.0.0.1` only; its token stays
 there (`nix-fleet call` reads it). Gold storage, alert and Telegram settings are not moved: set them up there.
 
+## Game files
+
+**About & Updates → Game files** downloads the game's asset packs (about 3 GB, the list at
+`opensro.online/assets/packs/manifest.json`, mobile-only ASTC textures left out) once, in the background, 3 at a
+time, each checked against its SHA-256. Game windows then load them from disk instead of the network. It is off by
+default; **Download**, **Pause** and **Remove** are there, and the choice is saved in `game-files.json` in the data
+folder.
+
+- **Folder:** the OpenSRO launcher's (`%LOCALAPPDATA%\online.opensro.desktop\asset-packs`, or
+  `~/Library/Application Support/online.opensro.desktop/asset-packs` on macOS and
+  `~/.local/share/online.opensro.desktop/asset-packs` on Linux) when it exists, so files it already downloaded are
+  used and not fetched twice; the setting is then on from the start. Otherwise `asset-packs` in the data folder. In
+  the launcher's folder only packs the game no longer lists are deleted, and Remove only turns the setting off.
+- **Windows:** the game window answers its own pack requests from the folder (WebView2 request interception).
+- **macOS, Linux:** the game window is told to read packs from `sropack://localhost/...`, which the app answers from
+  the folder. This needs the game page's support for it.
+- A pack not downloaded yet (or a range the folder cannot answer exactly) still comes from the game's server.
+
 ## Running on a server
 
 ```
