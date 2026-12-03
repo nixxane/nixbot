@@ -248,7 +248,7 @@ const previewAlerts = { webhook: "", off: [6], watchdogOn: true, watchdogMinutes
   { kind: 8, text: "A GM says something near a character" }, { kind: 7, text: "A character gets a PM (one alert per sender every 5 min)" }, { kind: 0, text: "A character died" }, { kind: 1, text: "Out of the game for 3+ minutes (and back again)" }, { kind: 2, text: "Inventory full, hunting stopped" },
   { kind: 5, text: "Hunting stopped without the deck asking (the reason with it)" }, { kind: 6, text: "SoX item found" },
   { kind: 4, text: "Automatic login gave up (refused, wrong character…)" }, { kind: 9, text: "Hunting but earning nothing (watchdog)" }] };
-const previewGold = { storage: "", trigger: 1000000000, keep: 100000000, allow: "" };
+const previewGold = { storage: "", trigger: 1000000000, keep: 100000000, allow: "", items: false };
 const previewServer = { host: "", user: "", key: "", folder: "~/nixbot", port: 8787 };
 async function previewInvoke(cmd, args) {
   if (cmd === "server_settings") return { ...previewServer, configured: !!previewServer.host, version: "0.1.0", releaseBuild: true };

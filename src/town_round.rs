@@ -1102,19 +1102,11 @@ impl Round {
         }
         for (slot, s) in carried(c) {
             let thing = Thing::Store(slot, s.ref_id);
-            if st.given_up.contains(&thing) || self.gear.wants(s.ref_id) {
+            let ok = stored(c, st.from_pet.get(&slot), s);
+            if st.given_up.contains(&thing) || self.gear.wants(s.ref_id) || !ok {
                 continue;
             }
             let Some(item) = c.refs.item(s.ref_id) else { continue };
-            let ok = match st.from_pet.get(&slot).filter(|(r, _)| *r == s.ref_id) {
-                // Pet loot moved to be stored is stored whatever the bag's rule says.
-                Some((_, Purpose::Store)) => true,
-                Some((_, Purpose::Sell)) => false,
-                None => town_rules::to_storage(&c.rules, s.ref_id, item, true) || c.rules.stone(s.ref_id, item),
-            };
-            if !ok {
-                continue;
-            }
             let Some(npc) = gid else { return Some(Job::Visit) };
             let Some(room) = c.w.storage.as_ref().and_then(|r| (0..r.capacity).find(|k| !r.items.contains_key(k))) else {
                 return Some(give_up(Thing::StorageFull, "town: the warehouse is full; no more deposits this visit".into()));
@@ -1172,6 +1164,17 @@ impl Round {
             return Some(give_up(Thing::Scrolls, "town: the grocer sells no return scrolls".into()));
         };
         Some(buy(c, npc, o, Thing::Scrolls, RETURN_SCROLLS - have, "return scrolls", false))
+    }
+}
+
+/// A bag item goes to the warehouse: the bag's rule, or the reason it was taken from the pet.
+fn stored(c: &Ctx, from_pet: Option<&(u32, Purpose)>, s: &Slot) -> bool {
+    let Some(item) = c.refs.item(s.ref_id) else { return false };
+    match from_pet.filter(|(r, _)| *r == s.ref_id) {
+        // Pet loot moved to be stored is stored whatever the bag's rule says.
+        Some((_, Purpose::Store)) => true,
+        Some((_, Purpose::Sell)) => false,
+        None => town_rules::to_storage(&c.rules, s.ref_id, item, true) || c.rules.stone(s.ref_id, item),
     }
 }
 

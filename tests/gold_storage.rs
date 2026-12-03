@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use nix_native::{
     bot::{Bot, Mode},
     cmd::{self, Frame},
-    exchange::{self, GoldSettings},
+    exchange::{self, GoldSettings, Manifest},
     profile::Profile,
     refs::{self, ItemFields, ItemRef, RefView},
     town::{Supply, TownSettings},
@@ -20,6 +20,12 @@ use nix_native::{
 
 const HP: u32 = 8;
 const RETURN: u32 = 61;
+/// Test items the town round stores (an item rule "store"): an etc item with a u16 count.
+const ELIXIR: u32 = 3001;
+const STONE: u32 = 3002;
+const ETC_TF: u32 = 0x036C;
+/// A store item whose references say it cannot be traded (CanTrade 0).
+const BOUND: u32 = 3003;
 
 fn temp_data() {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("gold-{}", std::process::id()));
@@ -47,7 +53,33 @@ fn refs() -> RefView {
     let mut r = RefView::new(refs::empty());
     r.local.items.insert(HP, item(0x08EC, "HP potion (X-Large)", "ITEM_ETC_HP_POTION_05"));
     r.local.items.insert(RETURN, item(0x09EC, "Return Scroll", "ITEM_ETC_SCROLL_RETURN_01"));
+    r.local.items.insert(ELIXIR, item(ETC_TF, "Test elixir", "ITEM_ETC_TEST_ELIXIR"));
+    r.local.items.insert(STONE, item(ETC_TF, "Test stone", "ITEM_ETC_TEST_STONE"));
+    let mut bound = item(ETC_TF, "Test bound token", "ITEM_ETC_TEST_BOUND");
+    bound.fields.can_trade = Some(0);
+    r.local.items.insert(BOUND, bound);
     r
+}
+
+/// A CSOItem body of a counted etc item: [u32 ref][u16 count].
+fn etc_body(ref_id: u32, qty: u16) -> Vec<u8> {
+    let mut b = u32le(ref_id);
+    b.extend(qty.to_le_bytes());
+    b
+}
+
+/// 0x3569 [u32 owner][u8 n] n × ([u8 bag slot] to the owner only)[u8 exchange slot][item].
+fn offer_list(owner: u32, rows: &[(Option<u8>, u8, u32, u16)]) -> Vec<u8> {
+    let mut p = u32le(owner);
+    p.push(rows.len() as u8);
+    for (bag, slot, ref_id, qty) in rows {
+        if let Some(b) = bag {
+            p.push(*b);
+        }
+        p.push(*slot);
+        p.extend(etc_body(*ref_id, *qty));
+    }
+    p
 }
 
 fn player(name: &str, pos: Pos) -> Entity {
@@ -109,13 +141,16 @@ struct Keep {
 
 impl Keep {
     fn new(name: &str) -> Keep {
+        Keep::at(name, hotan(1100.0, 150.0))
+    }
+    fn at(name: &str, at: Pos) -> Keep {
         temp_data();
         let r = refs();
-        let w = world(name, VAULT_GID, hotan(1100.0, 150.0), 50_000_000);
+        let w = world(name, VAULT_GID, at, 50_000_000);
         let mut p = Profile::default();
         p.storage_on = true;
         let mut bot = Bot::new(p, w.me.pos);
-        bot.pin_gold_settings(GoldSettings { storage: name.into(), trigger: 2_000_000, keep: 1_000_000, allow: vec![] });
+        bot.pin_gold_settings(GoldSettings { storage: name.into(), trigger: 2_000_000, keep: 1_000_000, allow: vec![], items: false });
         let mut k = Keep { w, r, bot, t: Instant::now(), sent: vec![] };
         k.tick();
         assert!(k.bot.storage_mode);
@@ -137,6 +172,10 @@ impl Keep {
         p.extend(u32le(gid));
         self.feed(0x3393, &p);
         self.tick()
+    }
+    fn items_on(&mut self) {
+        let name = self.w.me.name.clone();
+        self.bot.pin_gold_settings(GoldSettings { storage: name, trigger: 2_000_000, keep: 1_000_000, allow: vec![], items: true });
     }
     fn open_with(&mut self, gid: u32, gold: u32) {
         self.feed(0x3219, &u32le(gid));
@@ -175,10 +214,8 @@ fn the_storage_character_cancels_an_offer_with_an_item() {
     exchange::announce("DepItem", "VaultItem", 5_000_000, k.t);
     k.ask("DepItem", 602);
     k.open_with(602, 5_000_000);
-    // 0x3569 the partner's list: one item (owner gid, count, exchange slot, item).
-    let mut p = u32le(602);
-    p.extend([1, 0, 0, 0, 0, 0]);
-    k.feed(0x3569, &p);
+    // 0x3569 the partner's list: one item (owner gid, count, exchange slot, item). Items are off.
+    k.feed(0x3569, &offer_list(602, &[(None, 0, HP, 10)]));
     assert_eq!(k.tick(), vec![exchange::cancel()]);
     k.feed(0x37CF, &[]);
     assert!(!k.tick().contains(&exchange::confirm()), "never a confirm after the cancel");
@@ -192,7 +229,7 @@ fn the_storage_character_refuses_a_stranger() {
     assert_eq!(k.ask("Stranger", 603), vec![exchange::answer(false)]);
     assert!(k.bot.events.iter().any(|e| e.contains("refused an exchange with Stranger")), "{:?}", k.bot.events);
     // A deck character, but not on the allow list.
-    k.bot.pin_gold_settings(GoldSettings { storage: "VaultStr".into(), trigger: 2_000_000, keep: 1_000_000, allow: vec!["Someone".into()] });
+    k.bot.pin_gold_settings(GoldSettings { storage: "VaultStr".into(), trigger: 2_000_000, keep: 1_000_000, allow: vec!["Someone".into()], items: false });
     exchange::announce("DepNotListed", "VaultStr", 5_000_000, k.t);
     assert_eq!(k.ask("DepNotListed", 604), vec![exchange::answer(false)]);
     assert!(k.bot.events.iter().any(|e| e.contains("DepNotListed is not on the allow list")), "{:?}", k.bot.events);
@@ -218,10 +255,8 @@ fn the_storage_character_cancels_when_its_own_side_is_not_empty() {
     exchange::announce("DepOwn", "VaultOwn", 5_000_000, k.t);
     k.ask("DepOwn", 606);
     k.open_with(606, 5_000_000);
-    // 0x3569 with its own gid: something on its own side.
-    let mut p = u32le(VAULT_GID);
-    p.extend([1, 13, 0]);
-    k.feed(0x3569, &p);
+    // 0x3569 with its own gid: something on its own side (its bag slot 20).
+    k.feed(0x3569, &offer_list(VAULT_GID, &[(Some(20), 0, HP, 300)]));
     k.feed(0x37CF, &[]);
     assert_eq!(k.tick(), vec![exchange::cancel()]);
     assert!(k.bot.events.iter().any(|e| e.contains("its own side is not empty")), "{:?}", k.bot.events);
@@ -265,7 +300,7 @@ fn depositor(name: &str, vault: &str, gold: u64, settings: GoldSettings) -> (Wor
 }
 
 fn settings(vault: &str, trigger: u64, keep: u64) -> GoldSettings {
-    GoldSettings { storage: vault.into(), trigger, keep, allow: vec![] }
+    GoldSettings { storage: vault.into(), trigger, keep, allow: vec![], items: false }
 }
 
 /// Ticks (300 ms apart) with a fake server: moves land, and the storage character answers as
@@ -465,11 +500,15 @@ fn the_exchange_frames_parse() {
 #[test]
 fn settings_round_trip_and_checks() {
     let s = GoldSettings::from_json(&serde_json::json!({ "storage": " Vault ", "trigger": 2000000, "keep": "1000000", "allow": "a, b" }));
-    assert_eq!(s, GoldSettings { storage: "Vault".into(), trigger: 2_000_000, keep: 1_000_000, allow: vec!["a".into(), "b".into()] });
+    assert_eq!(s, GoldSettings { storage: "Vault".into(), trigger: 2_000_000, keep: 1_000_000, allow: vec!["a".into(), "b".into()], items: false });
+    // The items setting: off unless set, and saved with the rest.
+    let on = GoldSettings::from_json(&serde_json::json!({ "storage": "Vault", "items": true }));
+    assert!(on.items);
+    assert_eq!(GoldSettings::from_json(&on.json()), on);
     assert!(s.check().is_ok());
     assert!(GoldSettings { keep: 2_000_000, ..s.clone() }.check().is_err());
     let d = GoldSettings::default();
-    assert_eq!((d.trigger, d.keep, d.on()), (1_000_000_000, 100_000_000, false));
+    assert_eq!((d.trigger, d.keep, d.on(), d.items), (1_000_000_000, 100_000_000, false, false));
     assert!(s.is_storage("vault") && !s.is_storage("other"));
 }
 
@@ -481,10 +520,203 @@ fn a_storage_character_out_of_sight_in_this_process_is_walked_to() {
     w.ents.clear();
     let far = hotan(1138.0, 1400.0);
     // Fresh for the whole run (the test clock runs ahead of the wall clock).
-    nix_native::exchange::keeper_alive("VaultSight", None, far, Instant::now() + Duration::from_secs(600));
+    nix_native::exchange::keeper_alive("VaultSight", None, far, 30, Instant::now() + Duration::from_secs(600));
     let mut t = Instant::now();
     let sent = run(&mut bot, &mut w, &r, &mut t, Storage::Answers, 400, round_over);
     assert!(bot.events.iter().any(|e| e.contains("walking to VaultSight") && e.contains("not in view yet")), "{:?}", bot.events);
     assert!(sent.iter().any(|f| f.0 == 0x0009), "moves toward it: {sent:?}");
     assert!(!matches!(bot.mode, Mode::Parked(_)), "{:?}", bot.mode);
+}
+
+// ───────────────────────────── items ─────────────────────────────
+
+fn has(b: &Bot, text: &str) -> bool {
+    b.events.iter().any(|e| e.contains(text))
+}
+
+#[test]
+fn the_exchange_item_frames_parse_and_the_swap_fills_the_bag_as_the_server_does() {
+    let r = refs();
+    let mut w = world("ParseItems", 900, hotan(1100.0, 150.0), 0);
+    // Ours to offer at 13 and 14; 15 and 17 free; 16 taken.
+    w.bag.insert(13, Slot { ref_id: ELIXIR, qty: 5, ..Default::default() });
+    w.bag.insert(14, Slot { ref_id: STONE, qty: 2, ..Default::default() });
+    w.bag.insert(16, Slot { ref_id: RETURN, qty: 1, ..Default::default() });
+    let mut p = vec![1];
+    p.extend(u32le(42));
+    feed(&mut w, &r, 0xB237, &p);
+    // The command: [4][bag slot] onto the table.
+    assert_eq!(exchange::put_item(13), (0x706D, vec![4, 13]));
+    // Our list (bag slots ride to the owner only), then the answer [1][4][bag][exchange slot].
+    feed(&mut w, &r, 0x3569, &offer_list(900, &[(Some(13), 0, ELIXIR, 5)]));
+    feed(&mut w, &r, 0xB06D, &[1, 4, 13, 0]);
+    assert!(w.bag.contains_key(&13), "the item stays in the bag until the swap");
+    assert_eq!(w.exchange.own_items, 1);
+    let o = &w.exchange.own_offer[0];
+    assert_eq!((o.bag_slot, o.slot, o.item.ref_id, o.item.qty), (Some(13), 0, ELIXIR, 5));
+    feed(&mut w, &r, 0x3569, &offer_list(900, &[(Some(13), 0, ELIXIR, 5), (Some(14), 1, STONE, 2)]));
+    // The partner's list has no bag slots; given here out of exchange-slot order.
+    feed(&mut w, &r, 0x3569, &offer_list(42, &[(None, 1, STONE, 9), (None, 0, HP, 50)]));
+    assert_eq!(w.exchange.partner_items, 2);
+    let rows: Vec<_> = w.exchange.partner_offer.iter().map(|o| (o.bag_slot, o.slot, o.item.ref_id, o.item.qty)).collect();
+    assert_eq!(rows, vec![(None, 1, STONE, 9), (None, 0, HP, 50)]);
+    // The bag is untouched until the swap; an item taken back is answered [1][5][slot].
+    assert_eq!(w.bag[&13].ref_id, ELIXIR);
+    feed(&mut w, &r, 0xB06D, &[1, 5, 1]);
+    // The swap: no bag rows come. The partner's items take the first free slots in exchange-slot
+    // order while ours still hold 13 and 14 (exchange slot 0 → 15, 1 → 17), then 13 and 14 empty.
+    feed(&mut w, &r, 0xB34A, &[1]);
+    feed(&mut w, &r, 0x3272, &[]);
+    assert!(matches!(w.exchange.ended, Some((_, Ok(())))));
+    assert!(!w.bag.contains_key(&13) && !w.bag.contains_key(&14), "{:?}", w.bag);
+    assert_eq!((w.bag[&15].ref_id, w.bag[&15].qty), (HP, 50));
+    assert_eq!((w.bag[&17].ref_id, w.bag[&17].qty), (STONE, 9));
+    assert_eq!(w.bag[&16].ref_id, RETURN);
+    // An item this client has no reference for: the count stands, the list is marked unread.
+    let mut p = vec![1];
+    p.extend(u32le(42));
+    feed(&mut w, &r, 0xB237, &p);
+    w.apply(0x3569, &offer_list(42, &[(None, 0, 999_999, 1)]), &r);
+    assert_eq!(w.exchange.partner_items, 1);
+    assert!(w.exchange.partner_unread());
+}
+
+#[test]
+fn the_storage_character_takes_announced_items_into_its_first_free_slots() {
+    let mut k = Keep::new("VaultTake");
+    k.items_on();
+    exchange::announce_offer("DepTake", "VaultTake", Manifest { gold: 5_000_000, items: vec![(ELIXIR, 5), (STONE, 7)] }, k.t);
+    assert_eq!(k.ask("DepTake", 610), vec![exchange::answer(true)], "{:?}", k.bot.events);
+    k.open_with(610, 5_000_000);
+    // The depositor puts its items on one at a time: each list is checked as it comes.
+    k.feed(0x3569, &offer_list(610, &[(None, 0, ELIXIR, 5)]));
+    assert!(k.tick().is_empty(), "{:?}", k.bot.events);
+    k.feed(0x3569, &offer_list(610, &[(None, 0, ELIXIR, 5), (None, 1, STONE, 7)]));
+    assert!(k.tick().is_empty());
+    k.feed(0x37CF, &[]);
+    assert_eq!(k.tick(), vec![exchange::confirm()], "{:?}", k.bot.events);
+    k.feed(0xB095, &[1]);
+    assert_eq!(k.tick(), vec![exchange::approve()]);
+    k.feed(0xB34A, &[1]);
+    k.feed(0x3272, &[]);
+    k.feed(0x30B3, &gold_frame(55_000_000));
+    k.tick();
+    // Its bag holds 20 and 21: the items took 13 and 14, in exchange-slot order.
+    assert_eq!((k.w.bag[&13].ref_id, k.w.bag[&13].qty), (ELIXIR, 5));
+    assert_eq!((k.w.bag[&14].ref_id, k.w.bag[&14].qty), (STONE, 7));
+    assert!(has(&k.bot, "received 5,000,000 gold and 5 Test elixir, 7 Test stone from DepTake; gold 50,000,000 → 55,000,000"), "{:?}", k.bot.events);
+    assert!(!k.sent.iter().any(|f| f.0 == 0x706D), "never puts anything on its side: {:?}", k.sent);
+}
+
+#[test]
+fn the_storage_character_takes_items_without_gold() {
+    let mut k = Keep::new("VaultNoGold");
+    k.items_on();
+    exchange::announce_offer("DepNoGold", "VaultNoGold", Manifest { gold: 0, items: vec![(ELIXIR, 5)] }, k.t);
+    k.ask("DepNoGold", 611);
+    k.feed(0x3219, &u32le(611));
+    k.tick();
+    k.feed(0x3569, &offer_list(611, &[(None, 0, ELIXIR, 5)]));
+    k.feed(0x37CF, &[]);
+    assert_eq!(k.tick(), vec![exchange::confirm()], "{:?}", k.bot.events);
+    k.feed(0xB095, &[1]);
+    assert_eq!(k.tick(), vec![exchange::approve()]);
+    // No gold moved: no gold frame follows the swap.
+    k.feed(0xB34A, &[1]);
+    k.feed(0x3272, &[]);
+    k.tick();
+    assert_eq!(k.w.bag[&13].ref_id, ELIXIR);
+    assert!(has(&k.bot, "received 5 Test elixir from DepNoGold"), "{:?}", k.bot.events);
+}
+
+#[test]
+fn the_storage_character_cancels_items_it_was_not_told_of() {
+    // A foreign item.
+    let mut k = Keep::new("VaultForeign");
+    k.items_on();
+    exchange::announce_offer("DepForeign", "VaultForeign", Manifest { gold: 5_000_000, items: vec![(ELIXIR, 5)] }, k.t);
+    k.ask("DepForeign", 612);
+    k.open_with(612, 5_000_000);
+    k.feed(0x3569, &offer_list(612, &[(None, 0, RETURN, 3)]));
+    assert_eq!(k.tick(), vec![exchange::cancel()]);
+    assert!(has(&k.bot, "offered Return Scroll (3), which it did not announce"), "{:?}", k.bot.events);
+    // The announced item in another quantity is foreign too.
+    let mut k = Keep::new("VaultQty");
+    k.items_on();
+    exchange::announce_offer("DepQty", "VaultQty", Manifest { gold: 5_000_000, items: vec![(ELIXIR, 5)] }, k.t);
+    k.ask("DepQty", 613);
+    k.open_with(613, 5_000_000);
+    k.feed(0x3569, &offer_list(613, &[(None, 0, ELIXIR, 6)]));
+    assert_eq!(k.tick(), vec![exchange::cancel()]);
+    // One item more than announced.
+    let mut k = Keep::new("VaultExtra");
+    k.items_on();
+    exchange::announce_offer("DepExtra", "VaultExtra", Manifest { gold: 5_000_000, items: vec![(ELIXIR, 5)] }, k.t);
+    k.ask("DepExtra", 614);
+    k.open_with(614, 5_000_000);
+    k.feed(0x3569, &offer_list(614, &[(None, 0, ELIXIR, 5), (None, 1, ELIXIR, 5)]));
+    assert_eq!(k.tick(), vec![exchange::cancel()]);
+    k.feed(0x37CF, &[]);
+    assert!(!k.tick().contains(&exchange::confirm()), "never a confirm after the cancel");
+    // One item fewer than announced, found once it locks.
+    let mut k = Keep::new("VaultFewer");
+    k.items_on();
+    exchange::announce_offer("DepFewer", "VaultFewer", Manifest { gold: 5_000_000, items: vec![(ELIXIR, 5), (STONE, 7)] }, k.t);
+    k.ask("DepFewer", 615);
+    k.open_with(615, 5_000_000);
+    k.feed(0x3569, &offer_list(615, &[(None, 0, ELIXIR, 5)]));
+    assert!(k.tick().is_empty());
+    k.feed(0x37CF, &[]);
+    assert_eq!(k.tick(), vec![exchange::cancel()]);
+    assert!(has(&k.bot, "offered 1 item, not the 2 items it announced"), "{:?}", k.bot.events);
+    // An item it cannot read.
+    let mut k = Keep::new("VaultUnread");
+    k.items_on();
+    exchange::announce_offer("DepUnread", "VaultUnread", Manifest { gold: 5_000_000, items: vec![(ELIXIR, 5)] }, k.t);
+    k.ask("DepUnread", 616);
+    k.open_with(616, 5_000_000);
+    k.w.apply(0x3569, &offer_list(616, &[(None, 0, 999_999, 5)]), &k.r);
+    assert_eq!(k.tick(), vec![exchange::cancel()]);
+    assert!(has(&k.bot, "offered an item this character cannot read"), "{:?}", k.bot.events);
+}
+
+#[test]
+fn the_storage_character_cancels_items_it_has_no_room_for() {
+    let mut k = Keep::new("VaultFull");
+    k.items_on();
+    // Every bag slot taken but one.
+    for s in 13..45u8 {
+        if s != 30 {
+            k.w.bag.entry(s).or_insert(Slot { ref_id: HP, qty: 1, ..Default::default() });
+        }
+    }
+    exchange::announce_offer("DepFull", "VaultFull", Manifest { gold: 0, items: vec![(ELIXIR, 5), (STONE, 7)] }, k.t);
+    k.ask("DepFull", 617);
+    k.feed(0x3219, &u32le(617));
+    k.tick();
+    k.feed(0x3569, &offer_list(617, &[(None, 0, ELIXIR, 5), (None, 1, STONE, 7)]));
+    k.feed(0x37CF, &[]);
+    assert_eq!(k.tick(), vec![exchange::cancel()]);
+    assert!(has(&k.bot, "only 1 bag slot free for 2 items"), "{:?}", k.bot.events);
+}
+
+#[test]
+fn a_bag_slot_unreadable_at_entry_is_not_free() {
+    let r = refs();
+    let mut w = World::default();
+    let mut body = u32le(999_999);
+    body.extend([1, 0]);
+    let b = serde_json::json!({ "character": { "name": "Entry" }, "equipItems": [
+        { "slot": 13, "body": body },
+        { "slot": 14, "body": etc_body(ELIXIR, 3) },
+    ] });
+    w.bootstrap(&b, &r);
+    w.equipment_slots = 13;
+    w.inventory_slots = 17;
+    assert_eq!(w.bag[&14].ref_id, ELIXIR);
+    // 13 holds something this client cannot read: 15 and 16 are the free ones, and a swap fills those.
+    assert_eq!(nix_native::town::open_slots(&w).count(), 2);
+    assert_eq!(nix_native::town::open_slots(&w).next(), Some(15));
+    // The town round's own count is as it always was.
+    assert_eq!(nix_native::town::free_bag_slots(&w), 3);
 }

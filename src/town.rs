@@ -268,6 +268,11 @@ pub fn free_bag_slot(w: &World) -> Option<u8> {
     (w.equipment_slots..w.inventory_slots).find(|s| !w.bag.contains_key(s))
 }
 
+/// Gold storage's free bag slots (exchange.rs): a slot unreadable at entry counts as taken.
+pub fn open_slots(w: &World) -> impl Iterator<Item = u8> + '_ {
+    (w.equipment_slots..w.inventory_slots).filter(|s| !w.bag.contains_key(s) && !w.unread_slots.contains(s))
+}
+
 pub fn count(w: &World, ref_id: u32) -> u32 {
     w.bag.range(w.equipment_slots..).filter(|(_, s)| s.ref_id == ref_id).map(|(_, s)| s.qty).sum()
 }

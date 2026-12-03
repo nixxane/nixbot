@@ -238,6 +238,8 @@ pub struct Bot {
     pub(crate) storage_point: Option<Pos>,
     pub(crate) storage_move: Option<Instant>,
     pub(crate) storage_noted: bool,
+    /// Gold storage with items, the storage character: it said its bag is full.
+    pub(crate) keeper_full_noted: bool,
     pub storage_mode: bool,
 }
 
@@ -465,6 +467,7 @@ impl Bot {
             storage_point: None,
             storage_move: None,
             storage_noted: false,
+            keeper_full_noted: false,
             storage_mode: false,
             last_home: None,
             warned_no_potions: false,
@@ -625,7 +628,7 @@ impl Bot {
         let gold = self.gold_settings(now);
         self.storage_mode = self.profile.storage_on || gold.is_storage(&w.me.name);
         if self.storage_mode {
-            return self.storage_tick(w, &gold.allow, now);
+            return self.storage_tick(w, refs, &gold, now);
         }
         if crate::exchange::take_ask(&w.me.name) {
             self.ask_deposit(&gold);
@@ -2503,21 +2506,7 @@ impl Bot {
         if let Some(r) = self.round.as_ref() {
             self.equip_bad.extend(r.refused.iter().cloned());
         }
-        match frame {
-            Some((0x0009, p)) => {
-                // Moves carry this session's increasing id.
-                self.move_id += 1;
-                let to = crate::wire::Pos {
-                    region: u16::from_le_bytes([p[6], p[7]]),
-                    x: i16::from_le_bytes([p[8], p[9]]) as f32,
-                    y: i16::from_le_bytes([p[10], p[11]]) as f32,
-                    z: i16::from_le_bytes([p[12], p[13]]) as f32,
-                };
-                out.push(cmd::move_to(self.move_id, to));
-            }
-            Some(f) => out.push(f),
-            None => {}
-        }
+        out.extend(self.round_frame(frame));
         match self.round.as_ref().and_then(|r| r.ended()).cloned() {
             None => {}
             Some(VisitEnd::Stay { why }) => {
@@ -2570,6 +2559,23 @@ impl Bot {
             out.extend(self.way_back(w, refs, now));
         }
         out
+    }
+
+    /// A town round's frame; its moves carry this session's increasing id.
+    fn round_frame(&mut self, frame: Option<Frame>) -> Option<Frame> {
+        match frame {
+            Some((0x0009, p)) => {
+                self.move_id += 1;
+                let to = crate::wire::Pos {
+                    region: u16::from_le_bytes([p[6], p[7]]),
+                    x: i16::from_le_bytes([p[8], p[9]]) as f32,
+                    y: i16::from_le_bytes([p[10], p[11]]) as f32,
+                    z: i16::from_le_bytes([p[12], p[13]]) as f32,
+                };
+                Some(cmd::move_to(self.move_id, to))
+            }
+            f => f,
+        }
     }
 
     // ───────────── gold storage (exchange.rs) ─────────────
@@ -2667,9 +2673,18 @@ impl Bot {
     /// The storage character (exchange.rs Keeper): it stands at its point in town and answers
     /// exchanges; it never hunts, buys, sells or stores. It revives as every bot does (a town
     /// revive) and reconnects with the session.
-    pub(crate) fn storage_tick(&mut self, w: &World, allow: &[String], now: Instant) -> Vec<Frame> {
+    pub(crate) fn storage_tick(&mut self, w: &World, refs: &RefView, gold: &crate::exchange::GoldSettings, now: Instant) -> Vec<Frame> {
+        let allow = &gold.allow[..];
         let mut out = vec![];
-        crate::exchange::keeper_alive(&w.me.name, self.keeper.busy_with(), w.me.pos, now);
+        let free = town::open_slots(w).count();
+        crate::exchange::keeper_alive(&w.me.name, self.keeper.busy_with(), w.me.pos, if gold.items { free } else { 0 }, now);
+        if gold.items && w.me.gid != 0 && !w.need_ready {
+            if free == 0 && !std::mem::replace(&mut self.keeper_full_noted, true) {
+                self.event("gold storage: the bag is full; depositors keep their items for their next trip".into());
+            } else if free > 0 {
+                self.keeper_full_noted = false;
+            }
+        }
         if !self.storage_noted {
             self.storage_noted = true;
             self.mode = Mode::Hunting;
@@ -2679,8 +2694,9 @@ impl Bot {
             self.round = None;
             self.release_spot();
             self.event(format!(
-                "gold storage: {} is the storage character; it stands here and takes gold by exchange from {}",
+                "gold storage: {} is the storage character; it stands here and takes gold{} by exchange from {}",
                 w.me.name,
+                if gold.items { " and items" } else { "" },
                 if allow.is_empty() { "the characters of this deck".to_string() } else { allow.join(", ") }
             ));
         }
@@ -2705,7 +2721,7 @@ impl Bot {
         // A new trade waits while the server's protocol is newer than this build checked; one under
         // way finishes.
         let hold = crate::client::protocol_unchecked().is_some() && self.keeper.busy_with().is_none() && w.exchange.partner.is_none();
-        let f = if hold { None } else { self.keeper.tick(w, allow, now) };
+        let f = if hold { None } else { self.keeper.tick(w, refs, allow, gold.items, now) };
         let notes: Vec<String> = self.keeper.notes.drain(..).collect();
         for n in notes {
             self.event(n);
