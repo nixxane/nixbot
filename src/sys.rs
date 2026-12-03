@@ -305,6 +305,19 @@ pub fn limit_arenas() {
     }
 }
 
+/// (MB of heap in use, MB freed but still held by the allocator), where the allocator tells (glibc):
+/// growth in the first is live data, in the second memory that is not given back to the system.
+pub fn heap() -> Option<(f64, f64)> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: mallinfo2 only reads the allocator's counters.
+        let m = unsafe { libc::mallinfo2() };
+        Some((mb(m.uordblks as u64), mb(m.fordblks as u64)))
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    None
+}
+
 /// (working set MB, private bytes MB) of this process.
 pub fn memory() -> (f64, f64) {
     os::memory()

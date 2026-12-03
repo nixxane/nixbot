@@ -789,6 +789,12 @@ pub fn region_delta(a: &Pos, b: &Pos) -> Option<(f32, f32)> {
 }
 
 impl Product {
+    /// A window with nothing in it (the window cache's tests).
+    #[cfg(test)]
+    pub(crate) fn empty(region: u16) -> Product {
+        Product { region, serial: 0, grids: HashMap::new(), walls: vec![], buckets: HashMap::new(), clip: None, clip_error: None }
+    }
+
     pub fn local(&self, p: &Pos) -> Option<(f32, f32)> {
         region_delta(&Pos { region: self.region, x: 0.0, y: 0.0, z: 0.0 }, p)
     }

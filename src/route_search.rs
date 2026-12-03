@@ -27,10 +27,14 @@ use crate::{
 
 // ───────────────────────────── the windows ─────────────────────────────
 
-/// Windows kept although nobody holds them (a corridor check walks through several regions and
-/// comes back; a town's characters move between its regions). Writer's choice within "a handful to
-/// a couple of dozen": a window of a town with its objects is tens of megabytes.
-const KEPT_WINDOWS: usize = 12;
+/// A window nobody holds stays this long after its last use: a character crossing a border and
+/// back, hunters moving between neighbouring regions, a corridor check that comes back. A fleet of
+/// 80 used some 60 regions in 100 s with half of them occupied: kept only by count (12), it built
+/// about 30 windows a minute.
+const KEEP_FOR: Duration = Duration::from_secs(5 * 60);
+/// At most this many windows kept unheld (the longest unused go first). A window that somebody
+/// holds is never lost: `live` finds it while it is held.
+const KEPT_WINDOWS: usize = 64;
 /// Builds at the same moment (downloads, large parses): the peak memory of building does not grow
 /// with the fleet.
 static BUILDING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -39,11 +43,15 @@ static BUILDING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 struct Windows {
     /// Every window built that may still be held by somebody: found again while it is.
     live: HashMap<u16, Weak<Product>>,
-    /// The last ones used, most recent last (these stay although nobody holds them).
-    kept: VecDeque<Arc<Product>>,
+    /// The windows used lately and when they were last used (or last seen held).
+    kept: VecDeque<(Arc<Product>, Instant)>,
     /// One build per region at a time; a second caller waits for it.
     building: HashMap<u16, Arc<tokio::sync::Mutex<()>>>,
 }
+
+/// Windows built since the start and the time spent building them (for the fleet's memory report).
+static BUILT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static BUILD_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn windows() -> &'static Mutex<Windows> {
     static W: OnceLock<Mutex<Windows>> = OnceLock::new();
@@ -51,19 +59,46 @@ fn windows() -> &'static Mutex<Windows> {
 }
 
 impl Windows {
-    fn find(&mut self, region: u16) -> Option<Arc<Product>> {
+    fn find(&mut self, region: u16, now: Instant) -> Option<Arc<Product>> {
         let p = self.live.get(&region)?.upgrade()?;
-        self.keep(&p);
+        self.keep(&p, now);
         Some(p)
     }
 
-    fn keep(&mut self, p: &Arc<Product>) {
-        self.kept.retain(|k| !Arc::ptr_eq(k, p));
-        self.kept.push_back(p.clone());
-        while self.kept.len() > KEPT_WINDOWS {
-            self.kept.pop_front();
-        }
+    fn keep(&mut self, p: &Arc<Product>, now: Instant) {
+        self.kept.retain(|(k, _)| !Arc::ptr_eq(k, p));
+        self.kept.push_back((p.clone(), now));
+        self.expire(now);
     }
+
+    /// A kept window somebody else holds counts as used now; the others go KEEP_FOR after their
+    /// last use, and past KEPT_WINDOWS the longest unused go first.
+    fn expire(&mut self, now: Instant) {
+        for (k, used) in self.kept.iter_mut() {
+            if Arc::strong_count(k) > 1 {
+                *used = now;
+            }
+        }
+        self.kept.retain(|(_, used)| now.saturating_duration_since(*used) < KEEP_FOR);
+        if self.kept.len() > KEPT_WINDOWS {
+            self.kept.make_contiguous().sort_by_key(|(_, used)| *used);
+            let extra = self.kept.len() - KEPT_WINDOWS;
+            self.kept.drain(..extra);
+        }
+        self.live.retain(|_, k| k.strong_count() > 0);
+    }
+}
+
+/// The collision windows in memory now, built since the start, and the milliseconds spent
+/// building them (status.json's memory). Windows past their time go here too, so they go even while
+/// nobody asks for one.
+pub fn window_counts() -> (usize, u64, u64) {
+    let live = {
+        let mut w = windows().lock().unwrap();
+        w.expire(Instant::now());
+        w.live.len()
+    };
+    (live, BUILT.load(std::sync::atomic::Ordering::Relaxed), BUILD_MS.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// The collision window around `region`, built once and shared while it is in use
@@ -75,27 +110,32 @@ pub async fn window(assets: &Assets, region: u16) -> Result<Arc<Product>> {
     }
     let lock = {
         let mut w = windows().lock().unwrap();
-        if let Some(p) = w.find(region) {
+        if let Some(p) = w.find(region, Instant::now()) {
             return Ok(p);
         }
         w.building.entry(region).or_default().clone()
     };
     let _held = lock.lock().await;
-    if let Some(p) = windows().lock().unwrap().find(region) {
+    if let Some(p) = windows().lock().unwrap().find(region, Instant::now()) {
         return Ok(p);
     }
     let built = {
         let _permit = BUILDING.acquire().await.expect("the build semaphore is never closed");
-        crate::nav::build_window(assets, region).await
+        let t = Instant::now();
+        let b = crate::nav::build_window(assets, region).await;
+        BUILD_MS.fetch_add(t.elapsed().as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+        b
     };
     let p = Arc::new(built?);
+    BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Some(c) = p.clip.as_ref() {
         let _ = c.memory.window.set(Arc::downgrade(&p));
     }
     let mut w = windows().lock().unwrap();
-    w.live.retain(|_, k| k.strong_count() > 0);
     w.live.insert(region, Arc::downgrade(&p));
-    w.keep(&p);
+    // The build locks of regions nobody waits on any more go.
+    w.building.retain(|_, l| Arc::strong_count(l) > 1);
+    w.keep(&p, Instant::now());
     Ok(p)
 }
 
@@ -1493,8 +1533,9 @@ struct MoveCache {
     shards: [Mutex<HashMap<u64, f64>>; 16],
 }
 
-/// Moves kept per shard.
-const MOVES_PER_SHARD: usize = 16_384;
+/// Moves kept per shard: some 65 000 a window (about 2 MB), as windows are kept unheld for a while
+/// (KEEP_FOR, up to KEPT_WINDOWS) and a window in use for hours filled all it was allowed.
+const MOVES_PER_SHARD: usize = 4_096;
 
 impl MoveCache {
     /// Key of the move from (`backward`: to) lattice place `k` in direction `dir` (0..8).
@@ -1583,7 +1624,10 @@ impl Memory {
 
     fn remember(&self, told: Told, dest: (f64, f64), arrival: f32, avoid: &[Avoid]) {
         let mut f = self.failures.lock().unwrap();
-        f.push_back(Failure { told, dest, arrival, avoid: avoid.to_vec(), at: Instant::now() });
+        // Failures past their time go first: they answer nothing and may hold many places.
+        let (now, ttl) = (Instant::now(), remember_for());
+        f.retain(|e| now.saturating_duration_since(e.at) < ttl);
+        f.push_back(Failure { told, dest, arrival, avoid: avoid.to_vec(), at: now });
         while f.len() > REMEMBERED || f.len() > 1 && f.iter().map(Failure::places).sum::<usize>() > REMEMBERED_PLACES {
             f.pop_front();
         }
@@ -1855,4 +1899,56 @@ pub enum StepCheck {
     NoData,
     /// The time ran out.
     CutOff,
+}
+
+#[cfg(test)]
+mod window_cache {
+    use super::*;
+
+    fn add(w: &mut Windows, p: &Arc<Product>, now: Instant) {
+        w.live.insert(p.region, Arc::downgrade(p));
+        w.keep(p, now);
+    }
+
+    #[test]
+    fn past_the_cap_the_longest_unused_go_and_a_held_one_stays() {
+        let t0 = Instant::now();
+        let mut w = Windows::default();
+        let held = Arc::new(Product::empty(1));
+        add(&mut w, &held, t0);
+        for r in 2..100u16 {
+            add(&mut w, &Arc::new(Product::empty(r)), t0 + Duration::from_millis(r as u64));
+        }
+        let later = t0 + Duration::from_secs(1);
+        assert!(Arc::ptr_eq(&w.find(1, later).expect("held"), &held), "the same window, not a copy");
+        assert_eq!(w.kept.len(), KEPT_WINDOWS);
+        assert!(w.find(99, later).is_some(), "a recent one nobody holds stays");
+        assert!(w.find(2, later).is_none(), "the longest unused went");
+    }
+
+    #[test]
+    fn an_unheld_window_stays_its_time_after_its_last_use() {
+        let t0 = Instant::now();
+        let mut w = Windows::default();
+        let held = Arc::new(Product::empty(1));
+        add(&mut w, &held, t0);
+        add(&mut w, &Arc::new(Product::empty(2)), t0);
+        let soon = t0 + KEEP_FOR - Duration::from_secs(1);
+        w.expire(soon);
+        assert!(w.live.contains_key(&2), "unheld, still within its time");
+        // Long after: the held one counts as used all along; the other went.
+        let later = t0 + KEEP_FOR * 3;
+        w.expire(later);
+        assert!(w.find(2, later).is_none());
+        assert!(w.find(1, later).is_some());
+        // Let go: it stays KEEP_FOR from then, not from its first use.
+        drop(held);
+        let within = later + KEEP_FOR - Duration::from_secs(1);
+        w.expire(within);
+        assert!(w.find(1, within).is_some(), "kept after the last holder let go");
+        let after = within + KEEP_FOR + Duration::from_secs(1);
+        w.expire(after);
+        assert!(w.find(1, after).is_none(), "gone once unused for KEEP_FOR");
+        assert!(w.live.is_empty() && w.kept.is_empty());
+    }
 }

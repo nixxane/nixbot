@@ -27,7 +27,7 @@ const WALL_21: u16 = 0x1426;
 const MISSING: u16 = 0x1428;
 /// Twenty regions with one short wall across the diagonal each (every other one).
 const DIAGONAL: u16 = 0x1800;
-/// Thirty-two regions for the cache (every other one).
+/// Seventy-two regions for the cache (every other one): more than the 64 kept unheld.
 const MANY: u16 = 0x1a00;
 
 const DIAG_FROM: (f32, f32) = (50.0, 60.0);
@@ -70,7 +70,7 @@ async fn setup() -> &'static Setup {
             let (nx, nz) = (-dz / len * 5.0, dx / len * 5.0);
             w.region(DIAGONAL + 2 * k, &RegionSpec { walls: vec![((p.0 - nx, p.1 - nz), (p.0 + nx, p.1 + nz))], ..RegionSpec::open() }, true);
         }
-        for k in 0..32u16 {
+        for k in 0..72u16 {
             w.region(MANY + 2 * k, &RegionSpec::open(), true);
         }
         for k in 0..10u16 {
@@ -127,14 +127,15 @@ async fn one_c_a_failed_build_is_not_remembered() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn one_d_a_held_window_survives_thirty_others_and_unused_ones_do_not_pile_up() {
+async fn one_d_a_held_window_survives_seventy_others_and_unused_ones_do_not_pile_up() {
     let _one = MANY_WINDOWS.lock().await;
     let s = setup().await;
     let held = window(MANY).await;
     let dropped = window(MANY + 2).await;
     let dropped_serial = dropped.serial;
     drop(dropped);
-    for k in 2..32 {
+    // More than are kept unheld (64): the oldest unused one goes, the held one stays.
+    for k in 2..72 {
         let p = route_search::window(&s.assets, MANY + 2 * k).await.unwrap();
         assert_eq!(p.region, MANY + 2 * k);
     }
@@ -142,7 +143,7 @@ async fn one_d_a_held_window_survives_thirty_others_and_unused_ones_do_not_pile_
     assert!(Arc::ptr_eq(&held, &again), "the held window is found again, never rebuilt");
     assert_eq!(held.serial, again.serial);
     let rebuilt = window(MANY + 2).await;
-    assert_ne!(rebuilt.serial, dropped_serial, "a window nobody held was let go among thirty others");
+    assert_ne!(rebuilt.serial, dropped_serial, "a window nobody held was let go among seventy others");
 }
 
 #[tokio::test(flavor = "multi_thread")]

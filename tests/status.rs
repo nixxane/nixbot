@@ -27,3 +27,21 @@ fn a_snapshot_row_for_the_deck() {
     assert!(light.get("monsters").is_none() && light["bot"].get("events").is_none());
     assert_eq!((light["bot"]["radius"].as_i64(), light["stats"]["kills"].as_i64()), (Some(600), Some(1)));
 }
+
+/// The memory report of status.json: the process, the collision windows (in memory, built since the
+/// start, seconds spent building) and, where the allocator tells (glibc), its heap.
+#[tokio::test]
+async fn the_snapshot_reports_windows_and_heap() {
+    let dir = std::env::current_dir().unwrap().join("out").join("test-data").join("status-memory");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::env::set_var("NIXDECK_DATA_DIR", &dir);
+    let fleet = nix_native::fleet::Fleet::new("https://example.invalid").unwrap();
+    let m = &fleet.snapshot()["memory"];
+    for key in ["workingSetMB", "privateMB", "windows", "windowsBuilt", "windowBuildS"] {
+        assert!(m[key].is_number(), "{key}: {m}");
+    }
+    let glibc = cfg!(all(target_os = "linux", target_env = "gnu"));
+    assert_eq!(m["heapUsedMB"].is_number(), glibc, "{m}");
+    assert_eq!(m["heapFreeMB"].is_number(), glibc, "{m}");
+}

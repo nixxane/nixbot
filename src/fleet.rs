@@ -1245,6 +1245,10 @@ impl Fleet {
     /// Everything the GUI shows: every saved account, and for running ones their live state.
     pub fn snapshot(&self) -> Value {
         let (ws, private) = sys::memory();
+        // Collision windows in memory, built since the start, and the seconds spent building them;
+        // the allocator's heap where it tells (glibc): what a memory report over SSH needs.
+        let (windows, built, build_ms) = crate::route_search::window_counts();
+        let heap = sys::heap();
         let running = self.running.lock().unwrap();
         let accounts = saved_accounts().unwrap_or_default();
         let (remote_host, remote_ids) = remote();
@@ -1294,7 +1298,7 @@ impl Fleet {
             })
             .collect();
         let in_world = rows.iter().filter(|r| r["phase"] == "world" && r["running"] == true).count();
-        json!({ "memory": { "workingSetMB": ws, "privateMB": private }, "inWorld": in_world, "accounts": rows, "dataError": self.data_error, "protocolNote": crate::client::protocol_note(), "secretStorage": sys::storage_text() })
+        json!({ "memory": { "workingSetMB": ws, "privateMB": private, "windows": windows, "windowsBuilt": built, "windowBuildS": build_ms / 1000, "heapUsedMB": heap.map(|h| h.0), "heapFreeMB": heap.map(|h| h.1) }, "inWorld": in_world, "accounts": rows, "dataError": self.data_error, "protocolNote": crate::client::protocol_note(), "secretStorage": sys::storage_text() })
     }
 }
 
