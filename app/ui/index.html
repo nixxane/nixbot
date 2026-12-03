@@ -1193,6 +1193,7 @@ async function openUpdates() {
     <div class="hint" style="font-size:12px;margin-bottom:8px">This is NIX Deck ${esc(u.version)}${u.releaseBuild ? "" : ", built from source (it only tells you about new releases)"}.<br>${esc(u.line || "")}</div>
     <div class="f"><label for="up-check">Look for new versions (GitHub, once a day)</label><input type="checkbox" id="up-check" ${u.check ? "checked" : ""}></div>
     <div class="f"><label for="up-auto">Install them by themselves, a day after release</label><input type="checkbox" id="up-auto" ${u.auto ? "checked" : ""}></div>
+    <div class="f"><label for="up-full" title="Back to bot, or Alt+Tab, leaves it; Esc stays the game's">Open the game window fullscreen</label><input type="checkbox" id="up-full" ${u.gameFullscreen ? "checked" : ""}></div>
     <div class="hint" style="font-size:11px;color:var(--muted);margin-top:8px">An update waits until no character is in town, trading or being played, takes the characters out of the world, restarts NIX Deck and starts them again.</div>
     <div id="gf" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)"></div>
     <div class="hint" style="font-size:12px;margin-top:12px;padding-top:10px;border-top:1px solid var(--border)">nixbot is free and stays free. Tip jar: <button class="linkbtn" data-kofi>ko-fi.com/nix100</button></div>
@@ -1543,7 +1544,7 @@ $("modal").addEventListener("click", async e => {
   }
   if (t.closest("[data-cpgroup]")) { const g = t.closest("[data-cpgroup]").dataset.cpgroup; document.querySelectorAll("[data-cp]").forEach(c => { if (c.dataset.group.trim().toLowerCase() === g.trim().toLowerCase()) c.checked = true; }); return; }
   if (t.closest("[data-upsave]")) {
-    try { await invoke("save_update_settings", { check: $("up-check").checked, auto: $("up-auto").checked }); modal.close(); }
+    try { await invoke("save_update_settings", { check: $("up-check").checked, auto: $("up-auto").checked, gameFullscreen: $("up-full").checked }); modal.close(); }
     catch (err) { $("up-msg").textContent = String(err); }
     return;
   }

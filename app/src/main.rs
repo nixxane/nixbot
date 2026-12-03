@@ -94,6 +94,7 @@ async fn web_open(app: AppHandle, fleet: State<'_, Arc<Fleet>>, id: String) -> R
     let blank: tauri::Url = "about:blank".parse().map_err(|e| format!("{e}"))?;
     let cache = app.state::<GameFiles>().cache.clone();
     let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(blank)).title(title).inner_size(1280.0, 800.0).data_directory(game_data_dir()).initialization_script(script);
+    let builder = if game_starts_fullscreen() { builder.fullscreen(true).decorations(false) } else { builder };
     // Game files on macOS and Linux: the page's asset worker reads packs from sropack:// first.
     #[cfg(not(windows))]
     let builder = if cache.serving() { builder.initialization_script(packs::MIRROR_PAGE_SCRIPT) } else { builder };
@@ -548,11 +549,22 @@ fn set_line(line: String) {
 fn update_info() -> Value {
     let s = update::settings(&data_dir());
     let line = UPDATE.lock().unwrap().line.clone();
-    serde_json::json!({ "version": update::current(), "releaseBuild": update::release_build(), "line": line, "check": s.check, "auto": s.auto })
+    serde_json::json!({ "version": update::current(), "releaseBuild": update::release_build(), "line": line, "check": s.check, "auto": s.auto, "gameFullscreen": game_starts_fullscreen() })
+}
+
+/// The game window opens fullscreen (About & Updates): built so from the start, without a frame,
+/// as the OpenSRO launcher does. Switching a window into fullscreen later froze WebView2's cursor
+/// image, so there is no switch: Back to bot (or Alt+Tab) leaves it.
+fn game_starts_fullscreen() -> bool {
+    std::fs::read(data_dir().join("game-window.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["fullscreen"].as_bool()).unwrap_or(false)
 }
 
 #[tauri::command]
-fn save_update_settings(check: bool, auto: bool) -> Result<(), String> {
+fn save_update_settings(check: bool, auto: bool, game_fullscreen: Option<bool>) -> Result<(), String> {
+    if let Some(on) = game_fullscreen {
+        let path = data_dir().join("game-window.json");
+        std::fs::write(&path, serde_json::json!({ "fullscreen": on }).to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
     let path = data_dir().join("update.json");
     std::fs::write(&path, serde_json::json!({ "check": check, "auto": auto }).to_string()).map_err(|e| format!("{}: {e}", path.display()))
 }
