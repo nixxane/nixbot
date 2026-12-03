@@ -88,12 +88,12 @@ struct Bot {
     active: Arc<AtomicBool>,
     owner_file: PathBuf,
     fleet: Arc<Fleet>,
-    ids: Vec<String>,
+    ids: crate::Ids,
     started: Instant,
 }
 
 /// Start the bot when `<data>/telegram-token` holds a token; returns its task.
-pub(crate) fn start(fleet: Arc<Fleet>, ids: Vec<String>, started: Instant, data: &Path) -> Result<Option<tokio::task::JoinHandle<()>>> {
+pub(crate) fn start(fleet: Arc<Fleet>, ids: crate::Ids, started: Instant, data: &Path) -> Result<Option<tokio::task::JoinHandle<()>>> {
     let token_file = data.join("telegram-token");
     let Some(token) = read_token(&token_file)? else {
         println!("telegram: off (no token in {})", token_file.display());
@@ -220,7 +220,7 @@ impl Bot {
 
     /// Run a command the owner sent (or confirmed); the reply's text.
     fn run(&self, cmd: &Command) -> String {
-        let status = crate::status_of(&self.fleet, &self.ids, self.started);
+        let status = crate::status_of(&self.fleet, &crate::ids_now(&self.ids), self.started);
         match cmd {
             Command::Status => return tg::status_text(&status, self.warehouse(&status)),
             Command::Gold => return tg::gold_text(&status, self.warehouse(&status)),

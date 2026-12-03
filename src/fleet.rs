@@ -73,12 +73,55 @@ pub fn check_not_remote(account: &Account) -> Result<()> {
     let (host, ids) = remote();
     if ids.contains(&account.id) {
         bail!(
-            "{} runs on {host} (listed in {}). Stop it there first, then run `nix-export --unmark` to run it on this PC again",
+            "{} runs on {host} (listed in {}). Bring it back first (the Server window's Bring back, or stop it there and run `nix-export --unmark`)",
             account.label,
             remote_path()?.display()
         );
     }
     Ok(())
+}
+
+/// remote.json written whole: these accounts (`{id, label, character}`) run on `host`.
+pub fn write_remote(host: &str, accounts: &[Value]) -> Result<()> {
+    let path = remote_path()?;
+    let doc = json!({
+        "host": host,
+        "exportedAt": crate::logfile::iso_now(),
+        "note": "These accounts run on another host, so this deck does not start them. NIX Deck's Bring back (or `nix-export --unmark`) removes them.",
+        "accounts": accounts,
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&doc)?).with_context(|| format!("Cannot write {}", path.display()))
+}
+
+/// More accounts on `host` (Move to VPS). One host at a time: accounts listed for another host
+/// must come back first.
+pub fn add_remote(host: &str, accounts: &[Value]) -> Result<()> {
+    let (was, ids) = remote();
+    if !ids.is_empty() && was != host {
+        bail!("{} character(s) are listed as running on {was}: bring them back (or `nix-export --unmark`) before moving others to {host}", ids.len());
+    }
+    let mut list: Vec<Value> = match std::fs::read_to_string(remote_path()?) {
+        Ok(t) => serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok().and_then(|d| d["accounts"].as_array().cloned()).unwrap_or_default(),
+        Err(_) => vec![],
+    };
+    for a in accounts {
+        if !list.iter().any(|x| x["id"] == a["id"]) {
+            list.push(a.clone());
+        }
+    }
+    write_remote(host, &list)
+}
+
+/// These accounts run here again (Bring back); remote.json goes when it lists nobody.
+pub fn remove_remote(ids: &[String]) -> Result<()> {
+    let path = remote_path()?;
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(()) };
+    let doc: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).with_context(|| path.display().to_string())?;
+    let list: Vec<Value> = doc["accounts"].as_array().into_iter().flatten().filter(|a| !a["id"].as_str().is_some_and(|i| ids.iter().any(|x| x == i))).cloned().collect();
+    if list.is_empty() {
+        return std::fs::remove_file(&path).with_context(|| path.display().to_string());
+    }
+    write_remote(doc["host"].as_str().unwrap_or("the VPS"), &list)
 }
 
 /// NIX Deck's minimap tiles (MinimapTiles.cs): `<rx>x<rz>.png`, or `.none` for open sea.
@@ -293,6 +336,89 @@ pub fn remove_account(id: &str) -> Result<()> {
     save_accounts(&rows)?;
     gone.iter().for_each(|s| crate::sys::forget(s));
     Ok(())
+}
+
+/// The most rows one Move to VPS may bring.
+pub const IMPORT_MAX: usize = 500;
+/// The largest profile or stock file a moved row may bring.
+const IMPORT_FILE_MAX: usize = 4 << 20;
+
+fn plain_ok(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| s.starts_with(sys::PLAIN) && sys::unprotect(s).is_ok_and(|t| !t.is_empty()))
+}
+
+/// Rows a deck sent with Move to VPS (export::payload: `{row, profile, stock}` each), checked and
+/// saved on this host: its accounts.json (private, logins as `plain:` as nix-export writes them),
+/// the characters' profiles and stock files. A row with an id already saved replaces it. Returns
+/// the ids saved. Nothing is saved when any row is refused; the error never holds a login.
+pub fn import_accounts(entries: &[Value]) -> Result<Vec<String>> {
+    if entries.is_empty() || entries.len() > IMPORT_MAX {
+        bail!("send 1 to {IMPORT_MAX} accounts");
+    }
+    let text_ok = |v: &str, max: usize| v.chars().count() <= max && !v.chars().any(char::is_control);
+    let mut checked: Vec<(Value, String, Option<String>, Option<String>)> = vec![];
+    for (i, e) in entries.iter().enumerate() {
+        let row = &e["row"];
+        let id = row["Id"].as_str().unwrap_or("");
+        if id.is_empty() || id.len() > 40 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+            bail!("account {}: a bad or missing Id", i + 1);
+        }
+        let label = row["Label"].as_str().unwrap_or("").trim();
+        if label.is_empty() || !text_ok(label, 64) {
+            bail!("account {id}: Label must be 1 to 64 printable characters");
+        }
+        for k in ["Group", "Server", "Character"] {
+            if !row[k].is_null() && !row[k].as_str().is_some_and(|v| text_ok(v, 64)) {
+                bail!("account {id}: {k} must be up to 64 printable characters");
+            }
+        }
+        if !plain_ok(&row["LoginProtected"]) || !plain_ok(&row["PasswordProtected"]) {
+            bail!("account {id}: the login must come as plain: values (export.rs)");
+        }
+        if checked.iter().any(|(r, ..)| r["Id"].as_str() == Some(id)) {
+            bail!("account {id} is sent twice");
+        }
+        let file = |k: &str| -> Result<Option<String>> {
+            match &e[k] {
+                Value::Null => Ok(None),
+                Value::String(t) if t.len() <= IMPORT_FILE_MAX && serde_json::from_str::<Value>(t).is_ok_and(|v| v.is_object()) => Ok(Some(t.clone())),
+                _ => bail!("account {id}: {k} must be a JSON object's text, up to {} MB", IMPORT_FILE_MAX >> 20),
+            }
+        };
+        let (profile, stock) = (file("profile")?, file("stock")?);
+        let c = row["Character"].as_str().unwrap_or("").trim();
+        let name = if c.is_empty() { label.to_string() } else { c.to_string() };
+        checked.push((row.clone(), name, profile, stock));
+    }
+    let mut rows = accounts_raw()?;
+    let mut ids = vec![];
+    for (row, name, profile, stock) in checked {
+        let id = row["Id"].as_str().unwrap_or("").to_string();
+        match rows.iter_mut().find(|r| r["Id"].as_str() == Some(id.as_str())) {
+            Some(r) => *r = row,
+            None => rows.push(row),
+        }
+        for (text, path) in [(profile, crate::profile::path_for(&name)), (stock, crate::stock::path_for(&name))] {
+            if let (Some(text), Some(path)) = (text, path) {
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir).with_context(|| format!("Cannot create {}", dir.display()))?;
+                }
+                std::fs::write(&path, text).with_context(|| format!("Cannot write {}", path.display()))?;
+            }
+        }
+        ids.push(id);
+    }
+    save_accounts(&rows)?;
+    Ok(ids)
+}
+
+/// An account's character name and the texts of its profile and stock files (None: no file),
+/// as Bring back takes them home.
+pub fn files_of(id: &str) -> Result<(String, Option<String>, Option<String>)> {
+    let a = saved_accounts()?.into_iter().find(|a| a.id == id).ok_or_else(|| anyhow!("No such account"))?;
+    let name = if a.character.is_empty() { a.label } else { a.character };
+    let read = |p: Option<PathBuf>| p.and_then(|p| std::fs::read_to_string(p).ok());
+    Ok((name.clone(), read(crate::profile::path_for(&name)), read(crate::stock::path_for(&name))))
 }
 
 /// The login for an account, decrypted with this Windows user's DPAPI key.

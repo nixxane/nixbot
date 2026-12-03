@@ -16,7 +16,9 @@ use std::{
 };
 
 use nix_native::{
-    fleet::Fleet,
+    export,
+    fleet::{self, Fleet},
+    server,
     tipjar::{self, Moment, TipJar},
     update::{self, Found},
 };
@@ -52,6 +54,8 @@ fn snapshot_of(app: &AppHandle, fleet: &Fleet) -> Value {
     let mut s = fleet.snapshot();
     s["web"] = serde_json::json!(web_open_ids(app));
     s["update"] = serde_json::json!(UPDATE.lock().unwrap().line.clone());
+    // The player's server (Server window): Move to VPS shows only once one is set.
+    s["server"] = serde_json::json!(server::load().host);
     s
 }
 
@@ -233,6 +237,202 @@ fn open_with_system(what: &std::ffi::OsStr) -> Result<(), String> {
     };
     std::process::Command::new(opener).arg(what).spawn().map_err(|e| format!("{e}"))?;
     Ok(())
+}
+
+// ───────────────────────────── the player's server ─────────────────────────────
+
+/// How long a move or a bring-back may take over SSH (the server waits up to 40 s for each
+/// character to leave the world).
+const SERVER_WAIT: Duration = Duration::from_secs(180);
+
+/// A blocking SSH step off the async runtime.
+async fn blocking<T: Send + 'static, E: std::fmt::Display + Send + 'static>(f: impl FnOnce() -> Result<T, E> + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| format!("{e}"))?.map_err(|e| format!("{e:#}"))
+}
+
+/// The saved server, checked; an error when none is set.
+fn server_or_err() -> Result<server::Settings, String> {
+    let s = server::load();
+    if !s.configured() {
+        return Err("Set up your server first (Server in the top bar)".into());
+    }
+    s.checked().map_err(|e| format!("Server settings: {e:#}"))
+}
+
+#[tauri::command]
+fn server_settings() -> Value {
+    let s = server::load();
+    serde_json::json!({ "host": s.host, "user": s.user, "key": s.key, "folder": s.folder, "port": s.port, "configured": s.configured(), "version": update::current(), "releaseBuild": update::release_build() })
+}
+
+#[tauri::command]
+fn save_server_settings(settings: server::Settings) -> Result<Value, String> {
+    server::save(&settings).map_err(|e| format!("{e:#}"))?;
+    Ok(server_settings())
+}
+
+/// "Test connection" with the settings as typed (saved or not): what the server is and whether
+/// the fleet runs there.
+#[tauri::command]
+async fn server_test(settings: server::Settings) -> Result<String, String> {
+    let s = settings.checked().map_err(|e| format!("{e:#}"))?;
+    blocking(move || {
+        let command = server::test_command(&s).map_err(|e| format!("{e:#}"))?;
+        let o = server::run(&s, &command, b"", Duration::from_secs(30)).map_err(|e| format!("{e:#}"))?;
+        if !o.ok || !o.stdout.starts_with("nixbot-ok") {
+            return Err(server::explain(&s, &o));
+        }
+        let lines: Vec<&str> = o.stdout.lines().skip(1).map(str::trim).filter(|l| !l.is_empty()).collect();
+        Ok(format!("Connected to {}: {}", s.host, lines.join(" · ")))
+    })
+    .await
+}
+
+/// "Set up server": install or update nix-fleet there and (re)start its service (server.rs setup_script).
+#[tauri::command]
+async fn server_setup() -> Result<String, String> {
+    let s = server_or_err()?;
+    let version = update::release_build().then(update::current);
+    let script = server::setup_script(&s, version).map_err(|e| format!("{e:#}"))?;
+    blocking(move || {
+        let o = server::run(&s, server::SCRIPT_COMMAND, script.as_bytes(), Duration::from_secs(600)).map_err(|e| format!("{e:#}"))?;
+        if !o.ok {
+            let why = o.stderr.lines().rev().find_map(|l| l.strip_prefix("nixbot: ")).map(String::from).unwrap_or_else(|| server::explain(&s, &o));
+            return Err(format!("Setup failed on {}: {why}", s.host));
+        }
+        let notes: Vec<&str> = o.stdout.lines().filter(|l| l.starts_with("NOTE") || l.starts_with("linger") || l.starts_with("nix-fleet ")).collect();
+        let which = if version.is_some() { "this version's" } else { "the latest release's" };
+        Ok(format!("{} is set up: nix-fleet ({which}) runs as the service {}. {}", s.host, server::SERVICE, notes.join(" ")))
+    })
+    .await
+}
+
+/// Move to VPS: the chosen characters stop here (leaving the world), go to the server with their
+/// logins and settings over SSH (export.rs, the server's `POST /api/accounts`), start there,
+/// and are marked as running there (remote.json), so this deck does not start them. When the
+/// server cannot take them, nothing is marked and the ones that ran here start again.
+#[tauri::command]
+async fn server_move(app: AppHandle, fleet: State<'_, Arc<Fleet>>, ids: Vec<String>) -> Result<Value, String> {
+    let s = server_or_err()?;
+    if ids.is_empty() {
+        return Err("No character chosen".into());
+    }
+    let (was, remote_ids) = fleet::remote();
+    if !remote_ids.is_empty() && was != s.host {
+        return Err(format!("{} character(s) are listed as running on {was}: bring them back first", remote_ids.len()));
+    }
+    let accounts = fleet::saved_accounts().map_err(|e| format!("{e:#}"))?;
+    let open = web_open_ids(&app);
+    for id in &ids {
+        let a = accounts.iter().find(|a| &a.id == id).ok_or("An account is gone: try again")?;
+        let name = if a.character.is_empty() { &a.label } else { &a.character };
+        if remote_ids.contains(id) {
+            return Err(format!("{name} is on {} already", s.host));
+        }
+        if !a.has_login {
+            return Err(format!("{name} has no saved login"));
+        }
+        if open.contains(id) {
+            return Err(format!("{name} is in a game window: close it first"));
+        }
+    }
+    let pick = ids.clone();
+    let b = export::bundle(&move |row: &Value| row["Id"].as_str().is_some_and(|i| pick.iter().any(|p| p == i))).map_err(|e| format!("{e:#}"))?;
+    if !b.skipped.is_empty() {
+        return Err(format!("Nothing moved: {}", b.skipped.join("; ")));
+    }
+    let payload = export::payload(&b, true).to_string().into_bytes();
+    // Never in two places: the local sessions end before the server has the logins.
+    let was_running: Vec<String> = ids.iter().filter(|id| fleet.is_running(id)).cloned().collect();
+    let waits: Vec<_> = was_running
+        .iter()
+        .map(|id| {
+            let (fleet, id) = (fleet.inner().clone(), id.clone());
+            tauri::async_runtime::spawn(async move { fleet.stop_and_wait(&id, STOP_WAIT).await })
+        })
+        .collect();
+    for w in waits {
+        let _ = w.await;
+    }
+    let s2 = s.clone();
+    let sent = blocking(move || server::call(&s2, "POST", "/api/accounts", &payload, SERVER_WAIT)).await;
+    if let Err(e) = sent {
+        for id in &was_running {
+            let _ = fleet.start_keeping(id);
+        }
+        let again = if was_running.is_empty() { "" } else { " The characters that ran here started again." };
+        return Err(format!("{e} · Nothing was moved.{again}"));
+    }
+    if let Err(e) = fleet::add_remote(&s.host, &b.ids) {
+        return Err(format!("They run on {} now, but this deck could not note it ({e:#}): do not start them here", s.host));
+    }
+    for c in &b.characters {
+        nix_native::logfile::note(c, &format!("moved to {}", s.host));
+    }
+    let _ = app.emit("snapshot", snapshot_of(&app, &fleet));
+    Ok(serde_json::json!({ "host": s.host, "moved": b.characters }))
+}
+
+/// Bring back: the server stops the characters (they leave the world), deletes them there and
+/// sends their profiles and stock home; then this deck may start them again. When the server
+/// cannot be reached nothing changes here.
+#[tauri::command]
+async fn server_bring_back(app: AppHandle, fleet: State<'_, Arc<Fleet>>, ids: Vec<String>) -> Result<Value, String> {
+    let s = server_or_err()?;
+    let (was, remote_ids) = fleet::remote();
+    if ids.is_empty() || ids.iter().any(|i| !remote_ids.contains(i)) {
+        return Err("Only characters on a server can be brought back".into());
+    }
+    if was != s.host {
+        return Err(format!("These characters were moved to {was} by hand (nix-export): stop them there, then run nix-export --unmark"));
+    }
+    let body = serde_json::json!({ "ids": ids }).to_string().into_bytes();
+    let s2 = s.clone();
+    let v = blocking(move || server::call(&s2, "POST", "/api/accounts/remove", &body, SERVER_WAIT))
+        .await
+        .map_err(|e| format!("{e} · Nothing changed here: they stay marked as running on {}.", s.host))?;
+    let accounts = fleet::saved_accounts().unwrap_or_default();
+    let mut back: Vec<String> = v["missing"].as_array().into_iter().flatten().filter_map(|i| i.as_str().map(String::from)).filter(|i| ids.contains(i)).collect();
+    for r in v["removed"].as_array().into_iter().flatten() {
+        let Some(id) = r["id"].as_str().filter(|i| ids.iter().any(|x| x == i)) else { continue };
+        // The files go where this deck's row names them, never where the server says.
+        if let Some(a) = accounts.iter().find(|a| a.id == id) {
+            let name = if a.character.is_empty() { &a.label } else { &a.character };
+            for (text, path) in [(&r["profile"], nix_native::profile::path_for(name)), (&r["stock"], nix_native::stock::path_for(name))] {
+                let (Some(text), Some(path)) = (text.as_str(), path) else { continue };
+                if serde_json::from_str::<Value>(text).is_ok_and(|v| v.is_object()) {
+                    if let Some(dir) = path.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    let _ = std::fs::write(&path, text);
+                }
+            }
+            nix_native::logfile::note(name, &format!("brought back from {}", s.host));
+        }
+        back.push(id.to_string());
+    }
+    fleet::remove_remote(&back).map_err(|e| format!("{e:#}"))?;
+    let failed: Vec<String> = v["failed"].as_array().into_iter().flatten().map(|f| f["error"].as_str().unwrap_or("?").to_string()).collect();
+    let _ = app.emit("snapshot", snapshot_of(&app, &fleet));
+    Ok(serde_json::json!({ "host": s.host, "back": back.len(), "failed": failed }))
+}
+
+/// The server fleet's status (its control page API), for the VPS rows.
+#[tauri::command]
+async fn server_status() -> Result<Value, String> {
+    let s = server_or_err()?;
+    blocking(move || server::call(&s, "GET", "/api/status", b"", Duration::from_secs(30))).await
+}
+
+/// Start, stop or restart a character on the server (its `/api/action`).
+#[tauri::command]
+async fn server_action(action: String, id: String) -> Result<Value, String> {
+    let s = server_or_err()?;
+    if !["start", "stop", "restart"].contains(&action.as_str()) || !fleet::remote().1.contains(&id) {
+        return Err("Not a character on the server".into());
+    }
+    let body = serde_json::json!({ "action": action, "id": id }).to_string().into_bytes();
+    blocking(move || server::call(&s, "POST", "/api/action", &body, Duration::from_secs(30))).await
 }
 
 // ───────────────────────────── the tip jar ─────────────────────────────
@@ -555,7 +755,7 @@ fn main() {
     resume_after_update(fleet.clone());
     tauri::Builder::default()
         .manage(fleet)
-        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, add_login_characters, reorder, update_info, save_update_settings, install_update_now, tipjar_shown, open_kofi])
+        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, add_login_characters, reorder, update_info, save_update_settings, install_update_now, tipjar_shown, open_kofi, server_settings, save_server_settings, server_test, server_setup, server_move, server_bring_back, server_status, server_action])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(format!("NIX Deck {}", update::current()))

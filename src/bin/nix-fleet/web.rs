@@ -12,6 +12,13 @@
 //! - `GET /icon/<path>.png`: a game item icon (no token: public game art, from the asset packs).
 //! - `POST /api/action` `{"action": "start"|"stop"|"restart"|"deposit", "id": "<account id>"|"*"}`.
 //!   Deposit is the deck's "Deposit gold now" (Fleet::deposit_now, gold-storage.json).
+//! - `POST /api/accounts` `{"accounts": [{"row": {...}, "profile": "<text>"|null, "stock": "<text>"|null}], "start": bool}`:
+//!   NIX Deck's Move to VPS (export::payload). The rows (logins as `plain:`) are checked and saved
+//!   in the private accounts.json (fleet::import_accounts), and started when asked; the others
+//!   keep running. A row of a character running here is refused (409).
+//! - `POST /api/accounts/remove` `{"ids": ["<account id>", ...]}`: Bring back. Each character
+//!   leaves the world, its row, profile and stock file are deleted here, and the answer carries
+//!   the profile and stock texts home: `{"removed": [{id, character, profile, stock}], "missing": [ids], "failed": [...]}`.
 //!
 //! Security:
 //! - The API needs the access token (`<data>/web-token`, mode 600) in the `X-Nixdeck-Token`
@@ -42,14 +49,18 @@ use tokio::{
 
 const HEADER_LIMIT: usize = 16 * 1024;
 const BODY_LIMIT: usize = 4 * 1024;
+/// `/api/accounts`: rows with their profiles and stock.
+const ACCOUNTS_BODY_LIMIT: usize = 16 << 20;
 const MAX_FAILS: usize = 10;
 const FAIL_WINDOW: Duration = Duration::from_secs(60);
 const MAX_CONNECTIONS: usize = 16;
 
 pub struct Web {
     pub fleet: Arc<Fleet>,
-    /// The accounts this runner manages (its `--only` / `--skip` choice).
-    pub ids: Vec<String>,
+    /// The accounts this runner manages (its `--only` / `--skip` choice, then the API's adds and removes).
+    pub ids: crate::Ids,
+    /// One account add or remove at a time.
+    edits: tokio::sync::Mutex<()>,
     pub started: Instant,
     token_hash: [u8; 32],
     fails: Mutex<VecDeque<Instant>>,
@@ -122,8 +133,16 @@ pub(crate) fn random_bytes() -> Result<[u8; 32]> {
 }
 
 impl Web {
-    pub fn new(fleet: Arc<Fleet>, ids: Vec<String>, started: Instant, token: &str) -> Web {
-        Web { fleet, ids, started, token_hash: Sha256::digest(token.as_bytes()).into(), fails: Mutex::new(VecDeque::new()), earned: Mutex::default(), drops: Mutex::default() }
+    pub fn new(fleet: Arc<Fleet>, ids: crate::Ids, started: Instant, token: &str) -> Web {
+        Web { fleet, ids, edits: tokio::sync::Mutex::new(()), started, token_hash: Sha256::digest(token.as_bytes()).into(), fails: Mutex::new(VecDeque::new()), earned: Mutex::default(), drops: Mutex::default() }
+    }
+
+    fn ids_now(&self) -> Vec<String> {
+        crate::ids_now(&self.ids)
+    }
+
+    fn has(&self, id: &str) -> bool {
+        self.ids.read().unwrap().iter().any(|i| i == id)
     }
 
     /// Whether the token is right (constant time over the digests); failures are counted.
@@ -167,7 +186,7 @@ pub async fn serve(web: Arc<Web>, addr: SocketAddr, public: bool) -> Result<()> 
         let web = web.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let _ = tokio::time::timeout(Duration::from_secs(15), connection(web, sock, peer)).await;
+            let _ = tokio::time::timeout(Duration::from_secs(200), connection(web, sock, peer)).await;
         });
     }
 }
@@ -216,7 +235,7 @@ async fn read_request(sock: &mut TcpStream) -> Result<Request, u16> {
         None => (target.clone(), String::new()),
     };
     let len: usize = headers.iter().find(|(k, _)| k == "content-length").and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
-    if len > BODY_LIMIT {
+    if len > if path == "/api/accounts" { ACCOUNTS_BODY_LIMIT } else { BODY_LIMIT } {
         return Err(413);
     }
     let mut body = buf[head_end + 4..].to_vec();
@@ -237,10 +256,16 @@ fn loopback_host(host: &str) -> bool {
     matches!(name.to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "::1")
 }
 
+/// One request: 60 s to send it (a Move to VPS may be large), 120 s to answer it (Bring back
+/// waits for the characters to leave the world).
 async fn connection(web: Arc<Web>, mut sock: TcpStream, peer: SocketAddr) {
-    let (status, ctype, body) = match read_request(&mut sock).await {
-        Err(code) => (code, "text/plain", Vec::from(&b"bad request"[..])),
-        Ok(req) => route(&web, &req, peer).await,
+    let (status, ctype, body) = match tokio::time::timeout(Duration::from_secs(60), read_request(&mut sock)).await {
+        Err(_) => return,
+        Ok(Err(code)) => (code, "text/plain", Vec::from(&b"bad request"[..])),
+        Ok(Ok(req)) => match tokio::time::timeout(Duration::from_secs(120), route(&web, &req, peer)).await {
+            Ok(r) => r,
+            Err(_) => err(500, "timed out"),
+        },
     };
     let reason = match status {
         200 => "OK",
@@ -248,6 +273,8 @@ async fn connection(web: Arc<Web>, mut sock: TcpStream, peer: SocketAddr) {
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        409 => "Conflict",
+        500 => "Internal Server Error",
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
         429 => "Too Many Requests",
@@ -295,7 +322,7 @@ async fn route(web: &Arc<Web>, req: &Request, peer: SocketAddr) -> (u16, &'stati
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/status") => json_reply(200, status(web)),
         ("GET", "/api/log") => {
-            let Some(id) = req.param("id").filter(|id| web.ids.contains(id)) else { return err(404, "no such character") };
+            let Some(id) = req.param("id").filter(|id| web.has(id)) else { return err(404, "no such character") };
             let lines = req.param("lines").and_then(|n| n.parse().ok()).unwrap_or(60usize).clamp(1, 400);
             match web.fleet.log_path(&id) {
                 Ok(p) => json_reply(200, json!({ "id": id, "lines": tail(&p, lines) })),
@@ -303,26 +330,29 @@ async fn route(web: &Arc<Web>, req: &Request, peer: SocketAddr) -> (u16, &'stati
             }
         }
         ("POST", "/api/action") => {
-            // CSRF: a browser POST from another page carries that page's Origin.
-            if let Some(origin) = req.header("origin") {
-                let host = req.header("host").unwrap_or("");
-                if origin != format!("http://{host}") {
-                    println!("{} web {peer}: refused an action from origin {origin:?}", nix_native::logfile::iso_now());
-                    return err(403, "cross-origin request");
-                }
-            }
-            if !req.header("content-type").is_some_and(|c| c.starts_with("application/json")) {
-                return err(400, "send JSON");
-            }
-            let Ok(body) = serde_json::from_slice::<Value>(&req.body) else { return err(400, "bad JSON") };
+            let body = match post_json(req, peer) {
+                Ok(b) => b,
+                Err((code, why)) => return err(code, why),
+            };
             let (action, id) = (body["action"].as_str().unwrap_or(""), body["id"].as_str().unwrap_or(""));
             match act(web, action, id, peer).await {
                 Ok(v) => json_reply(200, v),
                 Err((code, why)) => err(code, &why),
             }
         }
+        ("POST", p @ ("/api/accounts" | "/api/accounts/remove")) => {
+            let body = match post_json(req, peer) {
+                Ok(b) => b,
+                Err((code, why)) => return err(code, why),
+            };
+            let done = if p == "/api/accounts" { add_accounts(web, &body, peer).await } else { remove_accounts(web, &body, peer).await };
+            match done {
+                Ok(v) => json_reply(200, v),
+                Err((code, why)) => err(code, &why),
+            }
+        }
         ("GET", "/api/storage") => {
-            let Some(id) = req.param("id").filter(|id| web.ids.contains(id)) else { return err(404, "no such character") };
+            let Some(id) = req.param("id").filter(|id| web.has(id)) else { return err(404, "no such character") };
             match web.fleet.stock_of(&id) {
                 Ok((name, doc)) => json_reply(200, json!({ "id": id, "character": name, "storage": doc["storage"], "bag": doc["bag"] })),
                 Err(e) => err(404, &format!("{e:#}")),
@@ -330,14 +360,107 @@ async fn route(web: &Arc<Web>, req: &Request, peer: SocketAddr) -> (u16, &'stati
         }
         ("GET", "/api/drops") => json_reply(200, drops(web)),
         ("GET", "/api/storages") => json_reply(200, storages(web)),
-        (_, "/api/status" | "/api/log" | "/api/action" | "/api/storage" | "/api/storages" | "/api/drops") => err(405, "method not allowed"),
+        (_, "/api/status" | "/api/log" | "/api/action" | "/api/storage" | "/api/storages" | "/api/drops" | "/api/accounts" | "/api/accounts/remove") => err(405, "method not allowed"),
         _ => err(404, "not found"),
     }
 }
 
+/// A POST's JSON body, refused when it comes from another page (CSRF: a browser POST carries
+/// its page's Origin) or is not JSON.
+fn post_json(req: &Request, peer: SocketAddr) -> Result<Value, (u16, &'static str)> {
+    if let Some(origin) = req.header("origin") {
+        let host = req.header("host").unwrap_or("");
+        if origin != format!("http://{host}") {
+            println!("{} web {peer}: refused an action from origin {origin:?}", nix_native::logfile::iso_now());
+            return Err((403, "cross-origin request"));
+        }
+    }
+    if !req.header("content-type").is_some_and(|c| c.starts_with("application/json")) {
+        return Err((400, "send JSON"));
+    }
+    serde_json::from_slice::<Value>(&req.body).map_err(|_| (400, "bad JSON"))
+}
+
+fn character_name(row: &Value) -> String {
+    let c = row["Character"].as_str().unwrap_or("").trim();
+    if c.is_empty() { row["Label"].as_str().unwrap_or("").trim().to_string() } else { c.to_string() }
+}
+
+/// Move to VPS: save the rows sent (fleet::import_accounts), manage them here, start them if asked.
+async fn add_accounts(web: &Arc<Web>, body: &Value, peer: SocketAddr) -> Result<Value, (u16, String)> {
+    let Some(entries) = body["accounts"].as_array() else { return Err((400, "send {\"accounts\": [...]}".into())) };
+    let start = body["start"].as_bool().unwrap_or(false);
+    let _one = web.edits.lock().await;
+    // A character running here is not replaced under itself.
+    if let Some(e) = entries.iter().find(|e| e["row"]["Id"].as_str().is_some_and(|id| web.fleet.is_running(id))) {
+        return Err((409, format!("{} runs here already", character_name(&e["row"]))));
+    }
+    let ids = nix_native::fleet::import_accounts(entries).map_err(|e| (400, format!("{e:#}")))?;
+    {
+        let mut managed = web.ids.write().unwrap();
+        for id in &ids {
+            if !managed.contains(id) {
+                managed.push(id.clone());
+            }
+        }
+    }
+    let names: Vec<String> = entries.iter().map(|e| character_name(&e["row"])).collect();
+    println!("{} web {peer}: added {} account(s): {}", nix_native::logfile::iso_now(), ids.len(), names.join(", "));
+    for n in &names {
+        nix_native::logfile::note(n, &format!("web control ({peer}): added to this fleet"));
+    }
+    if start {
+        queue(web.fleet.clone(), ids.clone(), "start", "web");
+    }
+    Ok(json!({ "ok": true, "added": ids, "started": start }))
+}
+
+/// Bring back: each character leaves the world, then its row, profile and stock go; their texts
+/// come back in the answer.
+async fn remove_accounts(web: &Arc<Web>, body: &Value, peer: SocketAddr) -> Result<Value, (u16, String)> {
+    let Some(list) = body["ids"].as_array() else { return Err((400, "send {\"ids\": [...]}".into())) };
+    let ids: Vec<String> = list.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+    if ids.is_empty() || ids.len() != list.len() || ids.len() > nix_native::fleet::IMPORT_MAX {
+        return Err((400, format!("send 1 to {} account ids", nix_native::fleet::IMPORT_MAX)));
+    }
+    let _one = web.edits.lock().await;
+    let (here, missing): (Vec<String>, Vec<String>) = ids.into_iter().partition(|id| web.has(id));
+    let waits = here.iter().map(|id| {
+        let fleet = web.fleet.clone();
+        let id = id.clone();
+        async move { fleet.stop_and_wait(&id, crate::STOP_WAIT).await }
+    });
+    futures_util::future::join_all(waits).await;
+    let (mut removed, mut failed) = (vec![], vec![]);
+    for id in &here {
+        // A cut session ends a moment after it is aborted.
+        for _ in 0..50 {
+            if !web.fleet.is_running(id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let files = nix_native::fleet::files_of(id);
+        match web.fleet.remove_account(id) {
+            Ok(()) => {
+                let (name, profile, stock) = files.unwrap_or_default();
+                for p in [nix_native::profile::path_for(&name), nix_native::stock::path_for(&name)].into_iter().flatten() {
+                    let _ = std::fs::remove_file(p);
+                }
+                web.ids.write().unwrap().retain(|i| i != id);
+                nix_native::logfile::note(&name, &format!("web control ({peer}): removed from this fleet"));
+                removed.push(json!({ "id": id, "character": name, "profile": profile, "stock": stock }));
+            }
+            Err(e) => failed.push(json!({ "id": id, "error": format!("{e:#}") })),
+        }
+    }
+    println!("{} web {peer}: removed {} account(s){}", nix_native::logfile::iso_now(), removed.len(), if failed.is_empty() { String::new() } else { format!(", {} failed", failed.len()) });
+    Ok(json!({ "ok": failed.is_empty(), "removed": removed, "missing": missing, "failed": failed }))
+}
+
 /// The status file's content, plus gold per hour and the fleet's totals.
 fn status(web: &Web) -> Value {
-    let mut s = crate::status_of(&web.fleet, &web.ids, web.started);
+    let mut s = crate::status_of(&web.fleet, &web.ids_now(), web.started);
     let (mut gold, mut gph, mut deaths, mut kills) = (0i64, 0f64, 0i64, 0i64);
     for a in s["accounts"].as_array_mut().into_iter().flatten() {
         gold += a["gold"].as_i64().unwrap_or(0);
@@ -354,7 +477,7 @@ fn status(web: &Web) -> Value {
         sun += a["stats"]["sun"].as_i64().unwrap_or(0);
     }
     s["totals"] = json!({
-        "characters": web.ids.len(), "gold": gold, "goldPerHour": gph.round(), "deaths": deaths, "kills": kills,
+        "characters": web.ids.read().unwrap().len(), "gold": gold, "goldPerHour": gph.round(), "deaths": deaths, "kills": kills,
         "earned": earned, "earnedHours": hours, "fleetGoldPerHour": fleet_gph, "sox": sox, "moon": moon, "sun": sun,
     });
     s
@@ -387,7 +510,7 @@ fn drops(web: &Web) -> Value {
     if d.day != today {
         *d = Drops { day: today, ..Default::default() };
     }
-    for id in &web.ids {
+    for id in &web.ids_now() {
         let Ok(path) = web.fleet.log_path(id) else { continue };
         let name = path.file_stem().and_then(|n| n.to_str()).unwrap_or("?").to_string();
         let from = d.read_to.get(&path).copied().unwrap_or(0);
@@ -426,7 +549,7 @@ fn drops(web: &Web) -> Value {
 /// how many Sun, Moon and Star pieces it holds.
 fn storages(web: &Web) -> Value {
     let rows: Vec<Value> = web
-        .ids
+        .ids_now()
         .iter()
         .filter_map(|id| {
             let (name, doc) = web.fleet.stock_of(id).ok()?;
@@ -480,7 +603,7 @@ async fn act(web: &Arc<Web>, action: &str, id: &str, peer: SocketAddr) -> Result
     if !["start", "stop", "restart", "deposit"].contains(&action) {
         return Err((400, format!("unknown action {action:?}")));
     }
-    let targets: Vec<String> = if id == "*" { web.ids.clone() } else if web.ids.iter().any(|i| i == id) { vec![id.to_string()] } else { return Err((404, "no such character".into())) };
+    let targets: Vec<String> = if id == "*" { web.ids_now() } else if web.has(id) { vec![id.to_string()] } else { return Err((404, "no such character".into())) };
     let accounts = nix_native::fleet::saved_accounts().unwrap_or_default();
     let name_of = |id: &str| accounts.iter().find(|a| a.id == id).map(|a| if a.character.is_empty() { a.label.clone() } else { a.character.clone() }).unwrap_or_else(|| id.to_string());
     let when = nix_native::logfile::iso_now();

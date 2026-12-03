@@ -17,7 +17,8 @@ pub fn dir() -> Option<PathBuf> {
     std::env::var("LOCALAPPDATA").ok().map(|d| PathBuf::from(d).join("NixDeck").join("headless").join("stock"))
 }
 
-fn file_for(character: &str) -> Option<PathBuf> {
+/// A character's stock file (`<hex name>.json`).
+pub fn path_for(character: &str) -> Option<PathBuf> {
     let hex: String = character.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
     dir().map(|d| d.join(format!("{hex}.json")))
 }
@@ -97,14 +98,14 @@ pub fn fingerprint(w: &World) -> u64 {
 
 /// A character's stock file as written (bag, storage), if there is one.
 pub fn read(character: &str) -> Option<Value> {
-    let file = file_for(character)?;
+    let file = path_for(character)?;
     std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok())
 }
 
 /// Write the character's stock file: this session's bag, and its storage when seen; the rest is
 /// kept from the file. Atomic (a temporary file, then a rename).
 pub fn write(character: &str, account: &str, bag: Value, storage: Option<Value>) -> Result<()> {
-    let Some(file) = file_for(character) else { return Ok(()) };
+    let Some(file) = path_for(character) else { return Ok(()) };
     let mut doc: Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| json!({}));
     doc["character"] = json!(character);
     doc["account"] = json!(account);

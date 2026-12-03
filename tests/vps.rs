@@ -112,6 +112,36 @@ fn vps_export_remote_list_and_dry_run() {
     assert!(fleet::check_not_remote(&by("bbbbbbbbbbbb")).is_ok());
     std::fs::remove_file(fleet::remote_path().unwrap()).unwrap();
 
+    // The same export as a library (NIX Deck's Move to VPS): only the chosen rows, the logins
+    // plain in memory, each with its profile; nothing written.
+    let b = nix_native::export::bundle(&|r: &Value| r["Id"] == "aaaaaaaaaaaa").unwrap();
+    assert_eq!(b.rows.len(), 1);
+    assert_eq!(sys::unprotect(b.rows[0]["LoginProtected"].as_str().unwrap()).unwrap(), "login-a@example.test");
+    assert!(b.rows[0]["PasswordProtected"].as_str().unwrap().starts_with(sys::PLAIN));
+    assert_eq!(b.characters, ["CharA"]);
+    assert_eq!(b.left_out, ["Mine", "farmC"]);
+    assert_eq!(b.profiles, [("CharA".to_string(), r#"{"settings":{}}"#.to_string())]);
+    assert_eq!(b.ids, [json!({ "id": "aaaaaaaaaaaa", "label": "farmA", "character": "CharA" })]);
+    let p = nix_native::export::payload(&b, true);
+    assert_eq!((p["start"].clone(), p["accounts"].as_array().unwrap().len()), (json!(true), 1));
+    assert_eq!(p["accounts"][0]["profile"], r#"{"settings":{}}"#);
+    assert!(p["accounts"][0]["stock"].is_null());
+    let none = nix_native::export::bundle(&|r: &Value| r["Id"] == "cccccccccccc").unwrap();
+    assert!(none.profiles.is_empty() && none.missing_profiles == ["farmC"], "the label names a row with no character");
+
+    // remote.json as Move to VPS and Bring back keep it: one host at a time.
+    fleet::add_remote("vps-a", &b.ids).unwrap();
+    fleet::add_remote("vps-a", &none.ids).unwrap();
+    fleet::add_remote("vps-a", &b.ids).unwrap();
+    assert_eq!(fleet::remote(), ("vps-a".to_string(), vec!["aaaaaaaaaaaa".to_string(), "cccccccccccc".to_string()]));
+    assert!(fleet::add_remote("vps-b", &b.ids).unwrap_err().to_string().contains("vps-a"), "another host waits until these come back");
+    assert!(fleet::check_not_remote(&by("aaaaaaaaaaaa")).unwrap_err().to_string().contains("vps-a"));
+    fleet::remove_remote(&["aaaaaaaaaaaa".to_string()]).unwrap();
+    assert!(fleet::check_not_remote(&by("aaaaaaaaaaaa")).is_ok());
+    assert_eq!(fleet::remote().1, ["cccccccccccc"]);
+    fleet::remove_remote(&["cccccccccccc".to_string()]).unwrap();
+    assert!(!fleet::remote_path().unwrap().exists(), "the list goes when nobody is on it");
+
     // nix-fleet on the export, as the VPS runs it: a dry run lists both, starts nothing.
     #[cfg(unix)]
     {

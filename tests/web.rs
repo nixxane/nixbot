@@ -172,3 +172,149 @@ fn control_page_and_api() {
     drop(child);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn post_to(port: u16, path: &str, body: &str, token: Option<&str>) -> (u16, String) {
+    let t = token.map(|t| format!("X-Nixdeck-Token: {t}\r\n")).unwrap_or_default();
+    let (code, _, body) = http(port, &format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{t}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
+    (code, body)
+}
+
+/// `nix-fleet call` on this data folder, with `stdin` as the POST body.
+fn call(dir: &Path, method: &str, path: &str, stdin: &str) -> (bool, String, String) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_nix-fleet"))
+        .args(["call", method, path, "--data", dir.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    let o = c.wait_with_output().unwrap();
+    (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+}
+
+fn entry(id: &str, label: &str, character: &str, profile: Option<&str>) -> Value {
+    json!({
+        "row": { "Id": id, "Label": label, "Group": "Farm", "Character": character, "Server": "", "LoadBot": true,
+                 "LoginProtected": sys::plain(&format!("login-{id}@example.test")), "PasswordProtected": sys::plain(&format!("pw-{id}")) },
+        "profile": profile, "stock": null,
+    })
+}
+
+fn hex(n: &str) -> String {
+    n.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Move to VPS and Bring back against a fleet that starts with no account: rows added and removed
+/// through the API while it runs, with the token, and refused when they are wrong.
+#[test]
+fn accounts_api_add_and_remove() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("web-accounts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let token = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    std::fs::write(dir.join("web-token"), token).unwrap();
+    private(&dir.join("web-token"));
+
+    // Without --web there is nothing to wait for: no account is an error.
+    let none = Command::new(env!("CARGO_BIN_EXE_nix-fleet")).args(["run", "--data", dir.to_str().unwrap()]).output().unwrap();
+    assert!(!none.status.success());
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let child = Command::new(env!("CARGO_BIN_EXE_nix-fleet"))
+        .args(["run", "--data", dir.to_str().unwrap(), "--api", "http://127.0.0.1:9/api", "--web", &format!("127.0.0.1:{port}")])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _child = Kill(child);
+    let until = Instant::now() + Duration::from_secs(20);
+    while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(Instant::now() < until, "the page never came up with no account");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let host = format!("127.0.0.1:{port}");
+    assert_eq!(std::fs::read_to_string(dir.join("accounts.json")).unwrap().trim(), "[]", "an empty private accounts file is made");
+    assert_eq!(std::fs::read_to_string(dir.join("web-addr")).unwrap().trim(), host);
+    let (_, _, body) = get(port, "/api/status", &host, Some(token));
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["totals"]["characters"], 0);
+
+    // The token is required; wrong input is refused and saves nothing.
+    let good = json!({ "accounts": [entry("aaaaaaaaaaaa", "farmA", "CharA", Some(r#"{"settings":{"x":1}}"#)), entry("bbbbbbbbbbbb", "farmB", "", None)], "start": false }).to_string();
+    assert_eq!(post_to(port, "/api/accounts", &good, None).0, 401);
+    assert_eq!(post_to(port, "/api/accounts", &good, Some("wrong")).0, 401);
+    let mut dpapi = entry("cccccccccccc", "farmC", "CharC", None);
+    dpapi["row"]["PasswordProtected"] = json!("AQAAANCMnd8BFdERjHoAwE/Cl+s=");
+    for bad in [
+        json!({ "accounts": "no" }),
+        json!({ "accounts": [] }),
+        json!({ "accounts": [dpapi] }),
+        json!({ "accounts": [entry("../../etc", "x", "x", None)] }),
+        json!({ "accounts": [entry("dddddddddddd", "", "x", None)] }),
+        json!({ "accounts": [entry("dddddddddddd", "x", "x", Some("not json"))] }),
+        json!({ "accounts": [entry("dddddddddddd", "x", "x", None), entry("dddddddddddd", "y", "y", None)] }),
+    ] {
+        let (code, body) = post_to(port, "/api/accounts", &bad.to_string(), Some(token));
+        assert_eq!(code, 400, "{bad} → {body}");
+        assert!(!body.contains("pw-") && !body.contains("login-"), "never echoes a login: {body}");
+    }
+    let (code, body) = post_to(port, "/api/accounts", "not json", Some(token));
+    assert_eq!(code, 400, "{body}");
+    assert_eq!(std::fs::read_to_string(dir.join("accounts.json")).unwrap().trim(), "[]");
+    assert_eq!(get(port, "/api/accounts", &host, Some(token)).0, 405);
+
+    // Added while the fleet runs: saved (private, plain logins), managed, the profile in place.
+    let (code, body) = post_to(port, "/api/accounts", &good, Some(token));
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["added"], json!(["aaaaaaaaaaaa", "bbbbbbbbbbbb"]));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("accounts.json")).unwrap()).unwrap();
+    assert_eq!(saved.as_array().unwrap().len(), 2);
+    assert_eq!(sys::unprotect(saved[0]["PasswordProtected"].as_str().unwrap()).unwrap(), "pw-aaaaaaaaaaaa");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(dir.join("accounts.json")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let profile = dir.join("headless").join("profiles").join(format!("{}.json", hex("CharA")));
+    assert_eq!(std::fs::read_to_string(&profile).unwrap(), r#"{"settings":{"x":1}}"#);
+
+    // `nix-fleet call` on the server: the token from the data folder, never on the command line.
+    let (ok, out, err) = call(&dir, "GET", "/api/status", "");
+    assert!(ok, "{err}");
+    let s: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(s["totals"]["characters"], 2);
+    let labels: Vec<&str> = s["accounts"].as_array().unwrap().iter().map(|a| a["label"].as_str().unwrap()).collect();
+    assert_eq!(labels, ["farmA", "farmB"]);
+    let (ok, _, err) = call(&dir, "POST", "/api/accounts", "{\"accounts\": 1}");
+    assert!(!ok && err.contains("nix-fleet: ") && err.contains("(400)"), "{err}");
+
+    // A third one, started (it cannot reach the game server here: it keeps trying).
+    let (code, body) = post_to(port, "/api/accounts", &json!({ "accounts": [entry("cccccccccccc", "farmC", "CharC", None)], "start": true }).to_string(), Some(token));
+    assert_eq!(code, 200, "{body}");
+    std::thread::sleep(Duration::from_millis(500));
+
+    // Bring back: stopped and removed here, the profile sent home; an unknown id is "missing".
+    let (ok, out, err) = call(&dir, "POST", "/api/accounts/remove", r#"{"ids": ["aaaaaaaaaaaa", "cccccccccccc", "zzzzzzzzzzzz"]}"#);
+    assert!(ok, "{err}");
+    let r: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(r["missing"], json!(["zzzzzzzzzzzz"]), "{r}");
+    assert_eq!(r["failed"], json!([]), "{r}");
+    let removed = r["removed"].as_array().unwrap();
+    assert_eq!(removed.len(), 2, "{r}");
+    assert_eq!(removed[0]["profile"], r#"{"settings":{"x":1}}"#);
+    assert!(removed[1]["profile"].is_null());
+    assert!(!out.contains("pw-") && !out.contains("login-"), "never sends a login back: {out}");
+    assert!(!profile.exists(), "the profile left the server");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("accounts.json")).unwrap()).unwrap();
+    assert_eq!(saved.as_array().unwrap().iter().map(|r| r["Id"].as_str().unwrap()).collect::<Vec<_>>(), ["bbbbbbbbbbbb"]);
+    let (_, _, body) = get(port, "/api/status", &host, Some(token));
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["totals"]["characters"], 1);
+    assert_eq!(post_to(port, "/api/accounts/remove", r#"{"ids": "x"}"#, Some(token)).0, 400);
+    assert_eq!(post_to(port, "/api/accounts/remove", r#"{"ids": ["bbbbbbbbbbbb"]}"#, None).0, 401);
+    // Actions reach the added rows only while they are here.
+    assert_eq!(post_to(port, "/api/action", r#"{"action":"stop","id":"bbbbbbbbbbbb"}"#, Some(token)).0, 200);
+    assert_eq!(post_to(port, "/api/action", r#"{"action":"stop","id":"aaaaaaaaaaaa"}"#, Some(token)).0, 404);
+
+    drop(_child);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -105,6 +105,7 @@
   .chatsend input[type=text] { flex: 1; }
   .badge { display: inline-block; min-width: 16px; padding: 0 5px; border-radius: 8px; background: var(--accent); color: #fff; font-size: 10px; text-align: center; margin-left: 4px; }
   .badge.gm { background: var(--bad); }
+  .badge.vps { background: var(--raised); color: var(--town); border: 1px solid var(--town); }
   .mapview { position: relative; overflow: hidden; min-height: 0; background: #0e0f11; }
   .mapview canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: grab; }
   .mapview canvas.drag { cursor: grabbing; }
@@ -183,6 +184,7 @@
   <button id="statsbtn" title="Every character's stats in one table, with the totals">Stats</button>
   <button id="alertsbtn" title="Discord alerts: webhook and which alerts to send">Alerts</button>
   <button id="watchdogbtn" title="Flag a character that hunts but earns nothing">Watchdog</button>
+  <button id="serverbtn" title="Your own Linux server: move characters there with one click, and back">Server</button>
   <button id="goldbtn" title="One character keeps the gold; the others hand theirs over by exchange on their town trips">Gold storage</button>
   <button id="updatesbtn" title="About nixbot: this version, updates, and the tip jar">About &amp; Updates</button>
   <button id="startall" title="Start every character that is not running, group by group, top to bottom">Start all</button>
@@ -224,7 +226,25 @@ const previewAlerts = { webhook: "", off: [6], watchdogOn: true, watchdogMinutes
   { kind: 5, text: "Hunting stopped without the deck asking (the reason with it)" }, { kind: 6, text: "SoX item found" },
   { kind: 4, text: "Automatic login gave up (refused, wrong character…)" }, { kind: 9, text: "Hunting but earning nothing (watchdog)" }] };
 const previewGold = { storage: "", trigger: 1000000000, keep: 100000000, allow: "" };
+const previewServer = { host: "", user: "", key: "", folder: "~/nixbot", port: 8787 };
 async function previewInvoke(cmd, args) {
+  if (cmd === "server_settings") return { ...previewServer, configured: !!previewServer.host, version: "0.1.0", releaseBuild: true };
+  if (cmd === "save_server_settings") {
+    const v = args.settings;
+    if (v.host && !/^[A-Za-z0-9._:-]+$/.test(v.host)) throw "Host: a name or address";
+    Object.assign(previewServer, v); snap.server = v.host; return previewInvoke("server_settings");
+  }
+  if (cmd === "server_test") { await new Promise(r => setTimeout(r, 600)); if (!args.settings.host) throw "Host: the server's name or address"; return `Connected to ${args.settings.host}: Linux x86_64 · ${args.settings.user || "you"} · nix-fleet 0.1.0 · service: active`; }
+  if (cmd === "server_setup") { await new Promise(r => setTimeout(r, 1200)); return `${previewServer.host} is set up: nix-fleet (this version's) runs as the service nixbot-fleet.`; }
+  if (cmd === "server_move") {
+    await new Promise(r => setTimeout(r, 900));
+    const moved = args.ids.map(id => snap.accounts.find(a => a.id === id)).filter(Boolean);
+    moved.forEach(a => { Object.assign(a, { remote: previewServer.host, running: false, phase: "stopped" }); previewVps.set(a.id, { id: a.id, phase: "starting", level: a.me?.level, gold: a.me?.gold }); });
+    return { host: previewServer.host, moved: moved.map(a => a.character || a.label) };
+  }
+  if (cmd === "server_bring_back") { await new Promise(r => setTimeout(r, 900)); args.ids.forEach(id => { const a = snap.accounts.find(x => x.id === id); if (a) delete a.remote; previewVps.delete(id); }); return { host: previewServer.host, back: args.ids.length, failed: [] }; }
+  if (cmd === "server_status") return { accounts: [...previewVps.values()].map(r => ({ ...r, phase: r.phase === "starting" ? "hunting" : r.phase })) };
+  if (cmd === "server_action") { const r = previewVps.get(args.id); if (r) r.phase = args.action === "stop" ? "stopped" : "starting"; return { ok: true, queued: 1 }; }
   if (cmd === "skills") return args.id === "1" ? PREVIEW_SKILLS : [];
   if (cmd === "inventory") return args.id === "1" ? { equipment: 13, slots: 109, gold: "37434442", items: [
       { slot: 1, name: "Blue Girin Horn Lamellar", quantity: 1, plus: 7, quality: "sun" }, { slot: 6, name: "Heavenly Spear", quantity: 1, plus: 5, quality: "moon" },
@@ -332,6 +352,8 @@ async function previewInvoke(cmd, args) {
   }
 }
 let snap = { accounts: [], memory: {}, inWorld: 0 }, selected = null, dragId = null;
+// Browser preview only: the server fleet's rows.
+const previewVps = new Map();
 // Browser preview only: the game logins and their characters.
 const previewLogins = [
   { id: "1", labels: ["Mireva"], group: "Main", characters: [{ name: "Mireva", inDeck: true }], free: 3, error: null },
@@ -347,7 +369,12 @@ const webBusy = new Set();
 function stateOf(a) {
   if (webBusy.has(a.id)) return ["busy", "switching"];
   if ((snap.web || []).includes(a.id)) return ["play", "playing in a game window"];
-  if (!a.running && a.remote) return ["", "on " + a.remote];
+  if (!a.running && a.remote) {
+    const v = vps.rows.get(a.id);
+    if (!v) return ["", "on " + a.remote + (vps.error ? " (no answer)" : "")];
+    const ph = v.phase || "–";
+    return [/^(hunting|gold storage)/.test(ph) ? "world" : /^(town|recalling|reverse)/.test(ph) ? "town" : ph === "failed" ? "fail" : /^(stopped|ended|waiting)/.test(ph) ? "" : "busy", "VPS · " + ph];
+  }
   if (!a.running) return a.phase === "stopped" ? ["", "stopped"] : a.error ? ["fail", "failed"] : a.phase === "ended" ? ["", "ended"] : ["", "–"];
   if (a.phase === "world") {
     const mode = (a.bot?.status || "in world").split(" · ")[0];
@@ -419,12 +446,16 @@ function render() {
     const gbtn = (running.length ? `<button data-deposit="${esc(running.join(","))}" title="Every running character of ${esc(g)}: the next town trip now, and its gold above the keep amount to the storage character">Deposit</button>` : "") +
       (running.length ? `<button data-gstop="${esc(running.join(","))}" title="Stop every running character of ${esc(g)}">Stop all</button>` : "") +
       (startable.length ? `<button class="primary" data-gstart="${esc(startable.join(","))}" title="Start every character of ${esc(g)}, top to bottom (drag the rows to change the order)">Start all</button>` : "");
+    // With a server set up: the whole group to it, or back.
+    const movable = list.filter(a => a.hasLogin && !a.remote && !(snap.web || []).includes(a.id)).map(a => a.id), away = list.filter(a => a.remote).map(a => a.id);
+    const vbtn = !snap.server ? "" : (movable.length ? `<button data-tovps="${esc(movable.join(","))}" title="Move every character of ${esc(g)} to ${esc(snap.server)}: they stop here and run there">To VPS</button>` : "")
+      + (away.length ? `<button data-fromvps="${esc(away.join(","))}" title="Bring every character of ${esc(g)} back from the server: they stop there and can run here again">Bring back</button>` : "");
     // The group's totals: online, hunting, gold and gold per hour.
     const online = list.filter(a => a.running).length, hunting = list.filter(a => a.running && stateOf(a)[0] === "world" && /^hunting/.test(a.bot?.status || "")).length;
-    const gold = list.reduce((t, a) => t + (Number(a.me?.gold) || 0), 0);
-    const gph = list.reduce((t, a) => t + (a.stats?.ms >= 60000 ? a.stats.gold * 3600000 / a.stats.ms : 0), 0);
+    const gold = list.reduce((t, a) => t + (Number(a.remote ? vps.rows.get(a.id)?.gold : a.me?.gold) || 0), 0);
+    const gph = list.reduce((t, a) => t + (a.remote ? Number(vps.rows.get(a.id)?.goldPerHour) || 0 : a.stats?.ms >= 60000 ? a.stats.gold * 3600000 / a.stats.ms : 0), 0);
     const sum = `${online}/${list.length}${online ? ` · ${hunting} hunting` : ""}${gold ? ` · ${short(gold)}` : ""}${gph ? ` · ${short(gph)}/h` : ""}`;
-    return `<div class="group" data-dropgroup="${esc(list[0].group || "")}"><span>${esc(g)}<span class="gsum">${sum}</span></span><span class="gbtn">${gbtn}</span></div>` + list.map(a => {
+    return `<div class="group" data-dropgroup="${esc(list[0].group || "")}"><span>${esc(g)}<span class="gsum">${sum}</span></span><span class="gbtn">${gbtn}${vbtn}</span></div>` + list.map(a => {
     const [cls, text] = stateOf(a);
     // In a game window: one button back to the bot. Otherwise Play opens the game window (the
     // bot's session leaves the world first) beside Start / Stop.
@@ -434,12 +465,14 @@ function render() {
       ? `<button class="primary" data-webclose="${esc(a.id)}" title="Close the game window and give the character back to the bot (settings and stats kept)">Back to bot</button>`
       : `<button class="play" data-webopen="${esc(a.id)}" title="Take the character out of the bot and play it in a game window, logged in with the saved login">Play</button>`;
     const btn = inWeb ? "" : !a.hasLogin ? `<button disabled title="No saved login">Start</button>` : onVps
-      ? `<button disabled title="This character runs on ${esc(a.remote)}: starting it here would log it out there. Stop it there, then run nix-export --unmark">On VPS</button>` : a.running
+      ? `<span class="badge vps" title="This character runs on ${esc(a.remote)}: starting it here would log it out there. Bring it back first (select it, or right-click)">VPS</span>` : a.running
       ? `<button data-stop="${esc(a.id)}">Stop</button>` : `<button class="primary" data-start="${esc(a.id)}">Start</button>`;
     const name = a.me?.name || a.character || a.label;
-    const gph = a.stats?.ms >= 60000 ? short(a.stats.gold * 3600000 / a.stats.ms) + "/h" : "";
+    const v = onVps ? vps.rows.get(a.id) : null;
+    const gph = v ? (v.goldPerHour ? short(v.goldPerHour) + "/h" : "") : a.stats?.ms >= 60000 ? short(a.stats.gold * 3600000 / a.stats.ms) + "/h" : "";
+    const level = v?.level || a.me?.level;
     return `<div class="acct ${a.id === selected ? "sel" : ""}" data-sel="${esc(a.id)}" data-drag="${esc(a.id)}" draggable="true"><span class="grip" title="Drag to change the order (Start all goes top to bottom) or the group">⠿</span><span class="dot ${cls}"></span>
-      <span class="name"><b>${esc(name)}</b> <small>${a.me?.level ? "lv " + a.me.level : esc(a.label !== name ? a.label : "")}</small><span class="phase c-${cls}">${esc(text)}</span></span>
+      <span class="name"><b>${esc(name)}</b> <small>${level ? "lv " + level : esc(a.label !== name ? a.label : "")}</small><span class="phase c-${cls}">${esc(text)}</span></span>
       ${a.chatUnread ? `<span class="badge ${a.chatUnreadGm ? "gm" : ""}" title="${a.chatUnreadGm ? "A GM spoke · " : ""}${a.chatUnread} unread in Chat">${a.chatUnreadGm ? "GM " : ""}${a.chatUnread}</span>` : ""}
       <span class="gold">${gph}</span><button class="edit" data-edit="${esc(a.id)}" title="Edit account">✎</button>${btn}${web}</div>`;
   }).join("");
@@ -447,16 +480,20 @@ function render() {
   // The selected character: name, state, HP and MP, and its buttons.
   const sel = snap.accounts.find(x => x.id === selected);
   if (sel) {
-    const [cls, text] = stateOf(sel), me = sel.me || {}, st = sel.bot?.status || "";
     const inWeb = (snap.web || []).includes(sel.id), onVps = sel.remote && !sel.running;
+    // On the server: its state there, not the last one seen here.
+    const [cls, text] = stateOf(sel), me = onVps ? {} : sel.me || {}, st = onVps ? "" : sel.bot?.status || "";
     const acts = inWeb ? `<button class="primary" data-webclose="${esc(sel.id)}">Back to bot</button>`
       : (sel.running ? `<button data-deposit="${esc(sel.id)}" title="The next town trip now, and the gold above the keep amount to the storage character (Gold storage)">Go to town</button>` : "")
         + (sel.hasLogin && !onVps ? `<button class="primary" data-webopen="${esc(sel.id)}">Play</button>` : "")
         + (sel.running ? `<button class="danger" data-stop="${esc(sel.id)}">Stop</button>` : sel.hasLogin && !onVps ? `<button data-start="${esc(sel.id)}">Start</button>` : "")
-        + (sel.hasLogin ? `<button data-createfor="${esc(sel.id)}" title="Fill this game login's free character slots with new leveling characters">Create characters…</button>` : "");
-    const detail = [st.split(" · ").slice(1).join(" · "), sel.deaths ? `${sel.deaths} death${sel.deaths === 1 ? "" : "s"}` : "", sel.pingMs != null ? sel.pingMs + " ms" : ""].filter(Boolean).join(" · ");
+        + (sel.hasLogin && !onVps ? `<button data-createfor="${esc(sel.id)}" title="Fill this game login's free character slots with new leveling characters">Create characters…</button>` : "")
+        + (onVps && snap.server ? ["start", "stop", "restart"].map(x => `<button data-vpsact="${x}" data-id="${esc(sel.id)}" title="${x[0].toUpperCase() + x.slice(1)} it on ${esc(sel.remote)}">${x === "start" ? "Start" : x === "stop" ? "Stop" : "Restart"} on VPS</button>`).join("") + `<button class="primary" data-fromvps="${esc(sel.id)}" title="Stop it on ${esc(sel.remote)} and bring it back here">Bring back</button>` : "")
+        + (!onVps && !inWeb && snap.server && sel.hasLogin ? `<button data-tovps="${esc(sel.id)}" title="Stop it here and run it on ${esc(snap.server)}">Move to VPS</button>` : "");
+    const vrow = onVps ? vps.rows.get(sel.id) : null;
+    const detail = [vrow ? [vrow.gold != null ? short(vrow.gold) + " gold" : "", vrow.lastEvent || ""].filter(Boolean).join(" · ") : "", st.split(" · ").slice(1).join(" · "), !onVps && sel.deaths ? `${sel.deaths} death${sel.deaths === 1 ? "" : "s"}` : "", !onVps && sel.pingMs != null ? sel.pingMs + " ms" : ""].filter(Boolean).join(" · ");
     $("detail").className = "detail";
-    $("detail").innerHTML = `<div class="who"><b>${esc(me.name || sel.character || sel.label)}</b><span class="muted">${me.level ? "level " + me.level : ""}${sel.group ? " · " + esc(sel.group) : ""}</span>
+    $("detail").innerHTML = `<div class="who"><b>${esc(me.name || sel.character || sel.label)}</b><span class="muted">${me.level || vrow?.level ? "level " + (me.level || vrow.level) : ""}${sel.group ? " · " + esc(sel.group) : ""}</span>
       <div class="status"><span class="c-${cls}">${esc(text)}</span>${detail ? ` <span class="muted">· ${esc(detail)}</span>` : ""}${sel.error ? ` <span class="err">${esc(sel.error)}</span>` : ""}</div></div>
       ${me.hp ? `<div class="bars"><div class="b">HP ${bar(me.hp, "var(--hp)")}</div><div class="b">MP ${bar(me.mp, "var(--mp)")}</div></div>` : ""}
       <div class="acts" style="${me.hp ? "" : "margin-left:auto"}">${acts}</div>`;
@@ -1150,6 +1187,57 @@ async function openGold() {
     <div class="actions"><button data-accancel>Cancel</button><button class="primary" data-gssave>Save</button></div>`;
   $("modal").hidden = false;
 }
+// The player's own server (server.rs): where Move to VPS sends characters, over the system's ssh.
+async function openServer() {
+  const s = await invoke("server_settings");
+  const f = (id, label, value, ph = "", extra = "") => `<div class="f"><label for="${id}">${label}</label><input type="text" id="${id}" value="${esc(value)}" placeholder="${esc(ph)}" maxlength="200" autocomplete="off" spellcheck="false" ${extra}></div>`;
+  $("modalbox").innerHTML = `<h3>Server</h3>
+    <div class="hint" style="font-size:12px;margin-bottom:8px">Your own Linux server (a VPS). NIX Deck reaches it with this computer's <b>ssh</b> and a key (no passwords): characters you move there run in nix-fleet, as a service, while this computer is off. Logins travel inside the SSH connection and are kept on the server in a file only your server user can read, not encrypted.</div>
+    ${f("sv-host", "Host (name, address, or an alias from ~/.ssh/config)", s.host, "my-vps.example.net")}
+    ${f("sv-user", "SSH user (empty: ssh's default)", s.user, "root or your user")}
+    ${f("sv-key", "Key file (empty: your default keys)", s.key, "C:\\Users\\you\\.ssh\\id_ed25519")}
+    ${f("sv-folder", "Folder on the server", s.folder, "~/nixbot")}
+    <div class="f"><label for="sv-port">Control page port (on the server's 127.0.0.1)</label><input type="number" id="sv-port" min="1024" max="65535" value="${esc(s.port)}" style="width:90px"></div>
+    <div class="row3"><button data-svtest>Test connection</button><button data-svsetup ${s.configured ? "" : "disabled title=\"Save the settings first\""}>Set up server</button></div>
+    <div class="hint" id="sv-status" style="font-size:12px;margin-top:6px;white-space:pre-wrap"></div>
+    <div class="hint" style="font-size:11px;color:var(--muted);margin-top:8px">Set up server downloads nix-fleet ${s.releaseBuild ? esc(s.version) : "(the latest release)"} from GitHub onto the server, checks it against SHA256SUMS, and runs it as the service nixbot-fleet (a user service, or a system one for root). Run it again to update. Then right-click a character, or use a group's To VPS, to move characters there; Bring back stops them there. Empty the host to turn this off.</div>
+    <div class="msg" id="sv-msg"></div>
+    <div class="actions"><button data-accancel>Close</button><button class="primary" data-svsave>Save</button></div>`;
+  $("modal").hidden = false;
+}
+const serverInput = () => ({ host: $("sv-host").value.trim(), user: $("sv-user").value.trim(), key: $("sv-key").value.trim(), folder: $("sv-folder").value.trim() || "~/nixbot", port: Number($("sv-port").value) || 8787 });
+let vpsBusy = false;
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+async function moveToVps(ids) {
+  if (vpsBusy || !ids.length) return;
+  const names = ids.map(id => snap.accounts.find(a => a.id === id)).filter(Boolean).map(a => a.character || a.label);
+  const running = ids.filter(id => snap.accounts.find(a => a.id === id)?.running).length;
+  if (!confirm(`Move ${names.length === 1 ? names[0] : plural(names.length, "character")} to ${snap.server}?\n\n${names.length > 1 ? names.join(", ") + "\n\n" : ""}${running ? `${plural(running, "character")} running here will leave the world first. ` : ""}${names.length === 1 ? "It then runs on the server, and this deck will not start it until you bring it back." : "They then run on the server, and this deck will not start them until you bring them back."}`)) return;
+  vpsBusy = true; document.body.style.cursor = "progress";
+  try { const r = await invoke("server_move", { ids }); vps.at = 0; pollVps(); alert(`Moved to ${r.host}: ${r.moved.join(", ")}`); }
+  catch (err) { alert(String(err)); }
+  finally { vpsBusy = false; document.body.style.cursor = ""; if (!tauri) render(); }
+}
+async function bringBack(ids) {
+  if (vpsBusy || !ids.length) return;
+  const names = ids.map(id => snap.accounts.find(a => a.id === id)).filter(Boolean).map(a => a.character || a.label);
+  if (!confirm(`Bring ${names.length === 1 ? names[0] : plural(names.length, "character")} back from ${snap.server}?\n\n${names.length === 1 ? "It leaves the world there and is removed from the server (its settings come back with it). Start it here afterwards." : "They leave the world there and are removed from the server (their settings come back with them). Start them here afterwards."}`)) return;
+  vpsBusy = true; document.body.style.cursor = "progress";
+  try { const r = await invoke("server_bring_back", { ids }); ids.forEach(id => vps.rows.delete(id)); if (r.failed?.length) alert(`Some stayed on ${r.host}: ${r.failed.join("; ")}`); }
+  catch (err) { alert(String(err)); }
+  finally { vpsBusy = false; document.body.style.cursor = ""; render(); }
+}
+// The server's rows (status, level, gold), asked over ssh every 8 s while this window is open
+// and some character is on the server.
+const vps = { rows: new Map(), at: 0, busy: false, error: "" };
+async function pollVps() {
+  if (vps.busy || !snap.server || !snap.accounts.some(a => a.remote) || Date.now() - vps.at < 8000) return;
+  vps.busy = true; vps.at = Date.now();
+  try { const s = await invoke("server_status"); vps.rows = new Map((s.accounts || []).map(r => [r.id, r])); vps.error = ""; }
+  catch (err) { vps.error = String(err); }
+  vps.busy = false; render();
+}
+setInterval(pollVps, 2000);
 async function depositNow(ids) {
   try {
     const names = await invoke("deposit_now", { ids });
@@ -1270,9 +1358,10 @@ $("accounts").addEventListener("contextmenu", e => {
   const a = snap.accounts.find(x => x.id === row.dataset.sel);
   if (!a) return;
   selected = a.id; render();
-  ctx.innerHTML = `<button data-ctx="create" ${a.hasLogin ? "" : "disabled"}>Create characters on this login…</button><button data-ctx="edit">Edit account…</button>`;
+  ctx.innerHTML = `<button data-ctx="create" ${a.hasLogin && !a.remote ? "" : "disabled"}>Create characters on this login…</button><button data-ctx="edit">Edit account…</button>`
+    + (!snap.server ? "" : a.remote ? `<button data-ctx="fromvps">Bring back from ${esc(snap.server)}…</button>` : `<button data-ctx="tovps" ${a.hasLogin && !(snap.web || []).includes(a.id) ? "" : "disabled"}>Move to ${esc(snap.server)}…</button>`);
   ctx.dataset.id = a.id;
-  ctx.style.left = Math.min(e.clientX, innerWidth - 240) + "px"; ctx.style.top = Math.min(e.clientY, innerHeight - 90) + "px";
+  ctx.style.left = Math.min(e.clientX, innerWidth - 240) + "px"; ctx.style.top = Math.min(e.clientY, innerHeight - 130) + "px";
   ctx.hidden = false;
 });
 document.addEventListener("click", e => {
@@ -1282,6 +1371,8 @@ document.addEventListener("click", e => {
   if (!b || b.disabled) return;
   if (b.dataset.ctx === "create") createFor(ctx.dataset.id);
   if (b.dataset.ctx === "edit") openAccount(snap.accounts.find(x => x.id === ctx.dataset.id));
+  if (b.dataset.ctx === "tovps") moveToVps([ctx.dataset.id]);
+  if (b.dataset.ctx === "fromvps") bringBack([ctx.dataset.id]);
 }, true);
 document.addEventListener("keydown", e => { if (e.key === "Escape") ctx.hidden = true; });
 $("alertsbtn").addEventListener("click", () => openAlerts().catch(err => alert(err)));
@@ -1340,6 +1431,7 @@ $("accounts").addEventListener("drop", async e => {
 $("watchdogbtn").addEventListener("click", () => openWatchdog().catch(err => alert(err)));
 $("updatesbtn").addEventListener("click", () => openUpdates().catch(err => alert(err)));
 $("goldbtn").addEventListener("click", () => openGold().catch(err => alert(err)));
+$("serverbtn").addEventListener("click", () => openServer().catch(err => alert(err)));
 function openCopy(fromId) {
   const from = snap.accounts.find(x => x.id === fromId);
   const others = snap.accounts.filter(x => x.id !== fromId && x.character);
@@ -1422,6 +1514,24 @@ $("modal").addEventListener("click", async e => {
     $("gs-status").textContent = await depositNow(snap.accounts.filter(a => a.running).map(a => a.id));
     return;
   }
+  if (t.closest("[data-svsave]")) {
+    try { await invoke("save_server_settings", { settings: serverInput() }); snap.server = serverInput().host; $("sv-msg").textContent = ""; $("sv-status").textContent = "Saved."; const b = document.querySelector("[data-svsetup]"); if (b) { b.disabled = !snap.server; b.title = ""; } render(); }
+    catch (err) { $("sv-msg").textContent = String(err); }
+    return;
+  }
+  if (t.closest("[data-svtest]")) {
+    $("sv-msg").textContent = ""; $("sv-status").textContent = "Connecting…";
+    try { $("sv-status").textContent = await invoke("server_test", { settings: serverInput() }); }
+    catch (err) { $("sv-status").textContent = ""; $("sv-msg").textContent = String(err); }
+    return;
+  }
+  if (t.closest("[data-svsetup]")) {
+    if (!confirm(`Set up ${snap.server || "the server"}? NIX Deck installs (or updates) nix-fleet there and starts or restarts its service; characters running there leave the world for a moment.`)) return;
+    $("sv-msg").textContent = ""; $("sv-status").textContent = "Setting up… (downloading on the server, up to a few minutes)";
+    try { $("sv-status").textContent = await invoke("server_setup"); }
+    catch (err) { $("sv-status").textContent = ""; $("sv-msg").textContent = String(err); }
+    return;
+  }
   if (t.closest("[data-cpnone]")) { document.querySelectorAll("[data-cp]").forEach(c => c.checked = false); return; }
   const go = t.closest("[data-cpgo]");
   if (go) {
@@ -1462,6 +1572,15 @@ document.addEventListener("click", async e => {
   if (e.target.closest("[data-center]")) {
     const a = snap.accounts.find(x => x.id === settings.id), me = a?.me;
     if (me) save([["hunt.center", { regionId: Number(me.region), x: Number(me.x), y: Number(me.y), z: Number(me.z) }]], `hunt center (region 0x${Number(me.region).toString(16)})`);
+    return;
+  }
+  const tv = e.target.closest("[data-tovps],[data-fromvps]");
+  if (tv) { e.stopPropagation(); return tv.dataset.tovps ? moveToVps(tv.dataset.tovps.split(",")) : bringBack(tv.dataset.fromvps.split(",")); }
+  const va = e.target.closest("[data-vpsact]");
+  if (va) {
+    e.stopPropagation();
+    try { await invoke("server_action", { action: va.dataset.vpsact, id: va.dataset.id }); vps.at = 0; setTimeout(pollVps, 1500); }
+    catch (err) { alert(String(err)); }
     return;
   }
   const dep = e.target.closest("[data-deposit]");

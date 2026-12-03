@@ -116,6 +116,27 @@ the window made on Linux or macOS: `nix-fleet run --data ~/.local/share/nixdeck`
 - `headless/profiles/`: each character's bot settings.
 - `out/logs/<date>/<character>.log`: the logs (`NIXDECK_OUT_DIR` puts `out` elsewhere).
 
+## Move to VPS (the Server window)
+
+NIX Deck can run characters on your own Linux server (a VPS) and bring them back, one click each. It uses this
+computer's `ssh` (built into Windows 10/11, macOS and Linux) with a key: no passwords.
+
+1. Make sure `ssh <user>@<host>` logs in with your key (the server's `~/.ssh/authorized_keys`).
+2. **Server** in the top bar: the host, SSH user, key file (empty: your default keys) and the folder there
+   (default `~/nixbot`). **Test connection**, **Save**, then **Set up server**: it downloads this version's
+   `nix-fleet` from the releases onto the server (checked against `SHA256SUMS`), and runs it as the service
+   `nixbot-fleet` (a user service; a system one when the user is root). Run it again to update. As a normal user,
+   `sudo loginctl enable-linger <user>` keeps the service running after you log out and starts it at boot.
+3. Right-click a character → **Move to …**, or a group's **To VPS**. It stops here (leaving the world), goes to the
+   server with its login and bot settings inside the SSH connection, and starts there. The row shows **VPS** with
+   its state, level and gold there, and Start / Stop / Restart on VPS. **Bring back** stops it there and brings its
+   settings home; if the server cannot be reached, nothing changes here.
+
+A character never runs in both places: a moved one is listed in `remote.json` and this deck refuses to start it.
+On the server the logins are in `<folder>/data/accounts.json`, readable by your server user only but **not
+encrypted** (as with `nix-export`). The control page listens on the server's `127.0.0.1` only; its token stays
+there (`nix-fleet call` reads it). Gold storage, alert and Telegram settings are not moved: set them up there.
+
 ## Running on a server
 
 ```

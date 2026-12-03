@@ -16,8 +16,8 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
-use nix_native::{fleet, profile, sys};
+use anyhow::{Context, Result};
+use nix_native::{export, fleet};
 use serde_json::{json, Value};
 
 fn main() {
@@ -55,106 +55,41 @@ fn run() -> Result<()> {
     }
     let out = PathBuf::from(opt("--out").context("pass --out <folder> (where the export for the VPS goes)")?);
     let exclude: Vec<String> = args.windows(2).filter(|w| w[0] == "--exclude").map(|w| w[1].trim().to_lowercase()).collect();
-    let summary = export(&out, &exclude)?;
+    let ids = export(&out, &exclude)?;
     if !args.iter().any(|a| a == "--no-mark") {
-        mark_remote(&host, &summary.ids)?;
-        println!("Marked {} account(s) as running on {host} in {}.", summary.ids.len(), fleet::remote_path()?.display());
+        mark_remote(&host, &ids)?;
+        println!("Marked {} account(s) as running on {host} in {}.", ids.len(), fleet::remote_path()?.display());
     }
     Ok(())
 }
 
-pub struct Summary {
-    pub ids: Vec<Value>,
-}
-
-/// Write `<out>/nixdeck-vps`: accounts.json (logins as `plain:`), settings.json, profiles, stock.
-fn export(out: &Path, exclude: &[String]) -> Result<Summary> {
-    let src_accounts = fleet::accounts_path()?;
-    let data = src_accounts.parent().context("no data folder")?.to_path_buf();
-    let text = std::fs::read_to_string(&src_accounts).with_context(|| src_accounts.display().to_string())?;
-    let rows: Vec<Value> = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
-
-    let dir = out.join("nixdeck-vps");
-    std::fs::create_dir_all(&dir).with_context(|| format!("Cannot create {}", dir.display()))?;
-    let (mut kept, mut ids, mut skipped, mut left_out) = (vec![], vec![], vec![], vec![]);
-    let mut excluded_seen = vec![];
-    let mut characters = vec![];
-    for row in &rows {
-        let s = |k: &str| row[k].as_str().unwrap_or("").to_string();
-        let (label, character) = (s("Label"), s("Character"));
-        if exclude.contains(&label.trim().to_lowercase()) {
-            excluded_seen.push(label.trim().to_lowercase());
-            left_out.push(if character.is_empty() { label.clone() } else { character.clone() });
-            continue;
+/// Write `<out>/nixdeck-vps` (export.rs): accounts.json (logins as `plain:`), settings.json,
+/// profiles, stock; and say what was left out or skipped.
+fn export(out: &Path, exclude: &[String]) -> Result<Vec<Value>> {
+    let excluded_seen = std::cell::RefCell::new(vec![]);
+    let b = export::bundle(&|row: &Value| {
+        let label = row["Label"].as_str().unwrap_or("").trim().to_lowercase();
+        if exclude.contains(&label) {
+            excluded_seen.borrow_mut().push(label);
+            return false;
         }
-        let (Some(l), Some(p)) = (row["LoginProtected"].as_str(), row["PasswordProtected"].as_str()) else {
-            skipped.push(format!("{label}: no saved login"));
-            continue;
-        };
-        let (login, password) = match (sys::unprotect(l), sys::unprotect(p)) {
-            (Ok(a), Ok(b)) => (a, b),
-            _ => {
-                skipped.push(format!("{label}: its login cannot be decrypted by this Windows user"));
-                continue;
-            }
-        };
-        let mut r = row.clone();
-        r["LoginProtected"] = json!(sys::plain(&login));
-        r["PasswordProtected"] = json!(sys::plain(&password));
-        ids.push(json!({ "id": s("Id"), "label": label, "character": character }));
-        characters.push(if character.is_empty() { label } else { character });
-        kept.push(r);
-    }
-    for e in exclude.iter().filter(|e| !excluded_seen.contains(e)) {
+        true
+    })?;
+    for e in exclude.iter().filter(|e| !excluded_seen.borrow().contains(e)) {
         eprintln!("note: no account is labelled {e:?}; nothing was left out for it");
     }
-    write_private(&dir.join("accounts.json"), &serde_json::to_string_pretty(&kept)?)?;
+    let dir = export::write_folder(&b, out)?;
+    let (characters, left_out) = (&b.characters, &b.left_out);
 
-    // settings.json: the alert settings, with the webhook readable on Linux.
-    let settings = data.join("settings.json");
-    if let Ok(text) = std::fs::read_to_string(&settings) {
-        let mut doc: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).context("settings.json")?;
-        if let Some(w) = doc["WebhookProtected"].as_str().filter(|w| !w.is_empty()) {
-            doc["WebhookProtected"] = match sys::unprotect(w) {
-                Ok(url) => json!(sys::plain(&url)),
-                Err(_) => Value::Null,
-            };
-        }
-        write_private(&dir.join("settings.json"), &serde_json::to_string_pretty(&doc)?)?;
-    }
-
-    // Gold storage (the deposit settings: storage character, trigger, keep), as it is.
-    let gold = data.join("gold-storage.json");
-    if gold.exists() {
-        copy_into(&gold, &dir.join("gold-storage.json"))?;
-    }
-
-    // Profiles and stock of the exported characters only.
-    let (mut profiles, mut missing) = (0, vec![]);
-    for c in &characters {
-        let Some(from) = profile::path_for(c) else { continue };
-        let name = from.file_name().unwrap().to_owned();
-        if from.exists() {
-            copy_into(&from, &dir.join("headless").join("profiles").join(&name))?;
-            profiles += 1;
-        } else {
-            missing.push(c.clone());
-        }
-        let stock = data.join("headless").join("stock").join(&name);
-        if stock.exists() {
-            copy_into(&stock, &dir.join("headless").join("stock").join(&name))?;
-        }
-    }
-
-    println!("Exported {} account(s) and {profiles} bot profile(s) to {}", kept.len(), dir.display());
+    println!("Exported {} account(s) and {} bot profile(s) to {}", b.rows.len(), b.profiles.len(), dir.display());
     if !left_out.is_empty() {
         println!("Left out (stays on this PC): {}", left_out.join(", "));
     }
-    for s in &skipped {
+    for s in &b.skipped {
         println!("Skipped {s}");
     }
-    if !missing.is_empty() {
-        println!("No bot profile yet (default settings on the VPS): {}", missing.join(", "));
+    if !b.missing_profiles.is_empty() {
+        println!("No bot profile yet (default settings on the VPS): {}", b.missing_profiles.join(", "));
     }
     // Gold storage works only inside one process: the storage character must go with its depositors.
     let gold = nix_native::exchange::load();
@@ -178,38 +113,10 @@ fn export(out: &Path, exclude: &[String]) -> Result<Summary> {
     println!();
     println!("WARNING: {} holds the game logins and passwords in plain text.", dir.join("accounts.json").display());
     println!("         Copy it to the VPS (deploy/vps/README.md), then delete this folder.");
-    Ok(Summary { ids })
-}
-
-fn copy_into(from: &Path, to: &Path) -> Result<()> {
-    std::fs::create_dir_all(to.parent().unwrap())?;
-    std::fs::copy(from, to).with_context(|| format!("copy {} → {}", from.display(), to.display()))?;
-    Ok(())
-}
-
-/// Write a file that holds secrets: replaced whole; on Unix only its owner may read it.
-fn write_private(path: &Path, text: &str) -> Result<()> {
-    if path.exists() && std::fs::metadata(path)?.is_dir() {
-        bail!("{} is a folder", path.display());
-    }
-    std::fs::write(path, text).with_context(|| format!("Cannot write {}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
+    Ok(b.ids)
 }
 
 /// remote.json beside the deck's accounts.json: the accounts this PC's deck must not start.
 fn mark_remote(host: &str, ids: &[Value]) -> Result<()> {
-    let path = fleet::remote_path()?;
-    let doc = json!({
-        "host": host,
-        "exportedAt": nix_native::logfile::iso_now(),
-        "note": "Written by nix-export: these accounts run on another host, so this deck does not start them. Remove with `nix-export --unmark`.",
-        "accounts": ids,
-    });
-    std::fs::write(&path, serde_json::to_string_pretty(&doc)?).with_context(|| format!("Cannot write {}", path.display()))?;
-    Ok(())
+    fleet::write_remote(host, ids)
 }

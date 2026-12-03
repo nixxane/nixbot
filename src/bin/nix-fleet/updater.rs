@@ -44,7 +44,7 @@ fn hours(s: u64) -> String {
 
 /// Start the daily check. The sender gets the version once the new file is in place and the
 /// fleet should restart. None when checks are off.
-pub(crate) fn start(fleet: Arc<Fleet>, ids: Vec<String>, data: &Path) -> Option<(tokio::task::JoinHandle<()>, mpsc::Receiver<String>)> {
+pub(crate) fn start(fleet: Arc<Fleet>, ids: crate::Ids, data: &Path) -> Option<(tokio::task::JoinHandle<()>, mpsc::Receiver<String>)> {
     if let Ok(exe) = std::env::current_exe() {
         update::clean_up(&exe);
     }
@@ -74,7 +74,7 @@ pub(crate) fn start(fleet: Arc<Fleet>, ids: Vec<String>, data: &Path) -> Option<
                 Ok(Found::Ready(r)) => {
                     say(format!("{} · {} is out: waiting for a quiet moment", update::current(), r.version));
                     let since = Instant::now();
-                    while !quiet(&fleet, &ids) && since.elapsed() < QUIET_MAX {
+                    while !quiet(&fleet, &crate::ids_now(&ids)) && since.elapsed() < QUIET_MAX {
                         tokio::time::sleep(QUIET_POLL).await;
                     }
                     match update::apply(&r, "nix-fleet").await {

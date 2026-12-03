@@ -4,6 +4,7 @@
 //!   nix-fleet status [--data <dir>] [--json]
 //!   nix-fleet update                 the latest release now (updater.rs; `run` also updates by itself)
 //!   nix-fleet version
+//!   nix-fleet call <GET|POST> <path> [--data <dir>]   one call of the running fleet's control page API
 //!   ... run --web 127.0.0.1:8080    also serve the control page (web.rs) on that loopback address
 //!   ... run --paused                 start nobody (Start on the control page does)
 //!
@@ -25,8 +26,16 @@
 //!   accounts.json, settings.json (alerts), gold-storage.json, headless/profiles   the deck's own
 //!   status.json        written every 5 s (`nix-fleet status` reads it)
 //!   web-token          the control page's access token (`--web`; made when missing, mode 600)
+//!   web-addr           the control page's address (`--web`), for `nix-fleet call`
 //!   telegram-token     a Telegram bot token from @BotFather (mode 600). Absent or empty: no bot.
 //!   telegram-owner     the paired owner's chat id (written at pairing, mode 600; `/unpair` removes it)
+//!
+//! `call` (NIX Deck's Move to VPS runs it over SSH, server.rs): a POST body is read from stdin,
+//! the token from `<data>/web-token`, so neither is ever on a command line; the answer goes to
+//! stdout, an error to stderr with exit code 1.
+//!
+//! With `--web`, the fleet runs with no account too (a server set up by NIX Deck, waiting for
+//! Move to VPS); accounts added or removed through the API start and stop without the others.
 //!
 //! Telegram (telegram.rs): outbound only (getUpdates long poll, no port). Without an owner a
 //! six-digit code is printed at start and in `nix-fleet status`; send `/pair <code>` to the bot
@@ -35,7 +44,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
 
@@ -48,6 +57,14 @@ use nix_native::fleet::{self, Fleet};
 use serde_json::{json, Value};
 
 const DEFAULT_API: &str = "https://opensro.online/api";
+/// The accounts this runner manages: its `--only` / `--skip` choice at start, then the ones the
+/// control page API adds or removes.
+pub(crate) type Ids = Arc<RwLock<Vec<String>>>;
+
+pub(crate) fn ids_now(ids: &Ids) -> Vec<String> {
+    ids.read().unwrap().clone()
+}
+
 /// How long the characters get to leave the world on SIGTERM before they are cut.
 pub(crate) const STOP_WAIT: Duration = Duration::from_secs(40);
 
@@ -79,6 +96,7 @@ fn main() {
     let result = match cmd.as_str() {
         "run" => tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(Into::into).and_then(|rt| rt.block_on(run(opts))),
         "status" => status(&opts),
+        "call" => call(&opts, &args),
         "update" => tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(Into::into).and_then(|rt| rt.block_on(updater::update_now())),
         "version" | "--version" => {
             println!("nix-fleet {}", nix_native::update::current());
@@ -89,6 +107,7 @@ fn main() {
             println!("nix-fleet status [--data <dir>] [--json]");
             println!("nix-fleet update     the latest release now");
             println!("nix-fleet version");
+            println!("nix-fleet call <GET|POST> <path> [--data <dir>]   (a POST body on stdin)");
             return;
         }
     };
@@ -165,6 +184,11 @@ pub(crate) fn start_delay(i: usize) -> u64 {
 
 async fn run(o: Opts) -> Result<()> {
     let accounts_file = fleet::accounts_path()?;
+    // A server set up by NIX Deck starts with no account: Move to VPS adds them.
+    if o.web.is_some() && !accounts_file.exists() {
+        std::fs::create_dir_all(&o.data).with_context(|| o.data.display().to_string())?;
+        nix_native::sys::write_private(&accounts_file, b"[]\n").with_context(|| accounts_file.display().to_string())?;
+    }
     check_private(&accounts_file)?;
     let all = fleet::saved_accounts()?;
     let mut chosen = vec![];
@@ -192,7 +216,10 @@ async fn run(o: Opts) -> Result<()> {
         nix_native::logfile::root().display()
     );
     if chosen.is_empty() {
-        bail!("no account to start");
+        if o.web.is_none() {
+            bail!("no account to start");
+        }
+        println!("no account yet: waiting for accounts from the control page API (NIX Deck's Move to VPS)");
     }
     let status_file = o.data.join("status.json");
     let gold = nix_native::exchange::load();
@@ -230,7 +257,7 @@ async fn run(o: Opts) -> Result<()> {
         bail!("the data folder cannot be written: {e}");
     }
     let started = Instant::now();
-    let ids: Vec<String> = chosen.iter().map(|a| a.id.clone()).collect();
+    let ids: Ids = Arc::new(RwLock::new(chosen.iter().map(|a| a.id.clone()).collect()));
     let starter = {
         let (fleet, chosen) = (fleet.clone(), if o.paused { vec![] } else { chosen.clone() });
         if o.paused {
@@ -253,6 +280,11 @@ async fn run(o: Opts) -> Result<()> {
             let token = web::load_or_make_token(&o.data.join("web-token"))?;
             let w = Arc::new(web::Web::new(fleet.clone(), ids.clone(), started, &token));
             drop(token);
+            // For `nix-fleet call` on this host.
+            let addr_file = o.data.join("web-addr");
+            if let Err(e) = std::fs::write(&addr_file, addr.to_string()) {
+                eprintln!("web: {} not written: {e}", addr_file.display());
+            }
             let public = o.web_public;
             Some(tokio::spawn(async move {
                 // The bots keep running when the page cannot be served.
@@ -288,7 +320,7 @@ async fn run(o: Opts) -> Result<()> {
                 if ticks % 12 == 0 {
                     tokio::task::spawn_blocking(nix_native::sys::trim_memory);
                 }
-                if let Err(e) = write_status(&status_file, &status_of(&fleet, &ids, started)) {
+                if let Err(e) = write_status(&status_file, &status_of(&fleet, &ids_now(&ids), started)) {
                     eprintln!("status not written: {e:#}");
                 }
             }
@@ -306,14 +338,13 @@ async fn run(o: Opts) -> Result<()> {
     if let Some(t) = update_task {
         t.abort();
     }
-    let waits = ids.iter().map(|id| {
+    let waits = ids_now(&ids).into_iter().map(|id| {
         let fleet = fleet.clone();
-        let id = id.clone();
         async move { fleet.stop_and_wait(&id, STOP_WAIT).await }
     });
     let clean = futures_util::future::join_all(waits).await;
     let cut = clean.iter().filter(|c| !**c).count();
-    let mut last = status_of(&fleet, &ids, started);
+    let mut last = status_of(&fleet, &ids_now(&ids), started);
     last["stopped"] = json!(true);
     let _ = write_status(&status_file, &last);
     println!("stopped: {} left the world, {cut} cut", clean.len() - cut);
@@ -321,6 +352,49 @@ async fn run(o: Opts) -> Result<()> {
         println!("starting the new version");
         updater::restart()?;
     }
+    Ok(())
+}
+
+/// `nix-fleet call METHOD PATH`: one request to this host's running fleet (its `web-addr`),
+/// with the token of its data folder and, for a POST, the body from stdin. The answer's body goes
+/// to stdout; a refusal is an error with the API's reason.
+fn call(o: &Opts, args: &[String]) -> Result<()> {
+    use std::io::{Read, Write};
+    let (Some(method), Some(path)) = (args.get(1), args.get(2)) else { bail!("call <GET|POST> <path>") };
+    if !matches!(method.as_str(), "GET" | "POST") || !path.starts_with("/api/") || path.bytes().any(|b| b <= b' ' || b >= 0x7f) {
+        bail!("call <GET|POST> /api/...");
+    }
+    let addr_file = o.data.join("web-addr");
+    let addr = std::fs::read_to_string(&addr_file).with_context(|| format!("{} (is nix-fleet running with --web?)", addr_file.display()))?;
+    let addr: std::net::SocketAddr = addr.trim().parse().with_context(|| format!("{}: not an address", addr_file.display()))?;
+    if !addr.ip().is_loopback() {
+        bail!("{}: the control page is not on this host's loopback", addr_file.display());
+    }
+    let token = std::fs::read_to_string(o.data.join("web-token")).context("the web-token file (is nix-fleet running with --web?)")?;
+    let mut body = Vec::new();
+    if method == "POST" {
+        std::io::stdin().take(64 << 20).read_to_end(&mut body)?;
+    }
+    let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(5)).with_context(|| format!("nix-fleet does not answer on {addr} (is the service running?)"))?;
+    s.set_read_timeout(Some(Duration::from_secs(180)))?;
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nX-Nixdeck-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        token.trim(),
+        body.len()
+    );
+    drop(token);
+    s.write_all(head.as_bytes())?;
+    s.write_all(&body)?;
+    let mut out = Vec::new();
+    s.read_to_end(&mut out)?;
+    let text = String::from_utf8_lossy(&out);
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let code: u16 = head.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    if code != 200 {
+        let why = serde_json::from_str::<Value>(body).ok().and_then(|v| v["error"].as_str().map(String::from)).unwrap_or_else(|| body.chars().take(200).collect());
+        bail!("{why} ({code})");
+    }
+    println!("{body}");
     Ok(())
 }
 
