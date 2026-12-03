@@ -112,6 +112,50 @@ fn control_page_and_api() {
     let names: Vec<&str> = s["accounts"].as_array().unwrap().iter().map(|a| a["character"].as_str().unwrap()).collect();
     assert_eq!(names, ["CharA", "CharB"]);
     assert!(!body.contains("pw-a") && !body.contains("login-a"), "never shows a login: {body}");
+    // NIX Deck's view of each character (the snapshot row it shows for its own), and the detail
+    // of one with its chat in the same call; the status file keeps its old shape.
+    let a = &s["accounts"][0];
+    assert_eq!((a["view"]["id"].as_str(), a["view"]["character"].as_str(), a["view"]["running"].as_bool()), (Some("aaaaaaaaaaaa"), Some("CharA"), Some(false)), "{a}");
+    assert!(a["bot"].is_string(), "the old fields stay as they were: {a}");
+    let (code, _, body) = get(port, "/api/status?detail=aaaaaaaaaaaa&chat=1", &host, Some(token));
+    assert_eq!(code, 200, "{body}");
+    let d = &serde_json::from_str::<Value>(&body).unwrap()["detail"];
+    assert_eq!(d["id"], "aaaaaaaaaaaa", "{body}");
+    assert_eq!(d["row"]["label"], "farmA");
+    assert!(d["inventory"].is_null() && d["chat"]["lines"].is_array(), "{d}");
+    assert!(!body.contains("pw-a") && !body.contains("login-a"), "never shows a login: {body}");
+    let (_, _, body) = get(port, "/api/status?detail=nobody", &host, Some(token));
+    assert!(serde_json::from_str::<Value>(&body).unwrap().get("detail").is_none(), "only this runner's characters: {body}");
+    let (code, _, body) = get(port, "/api/account?id=bbbbbbbbbbbb", &host, Some(token));
+    assert_eq!(code, 200, "{body}");
+    let d: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(d["row"]["character"], "CharB");
+    assert!(d.get("chat").is_none(), "no chat unless asked (reading it marks it read): {d}");
+    assert_eq!(get(port, "/api/account?id=nobody", &host, Some(token)).0, 404);
+    assert_eq!(post_to(port, "/api/account", "{}", Some(token)).0, 405);
+    // Settings: read only, as the deck's panel shows them; none saved is a clear 404.
+    let (code, _, body) = get(port, "/api/profile?id=aaaaaaaaaaaa", &host, Some(token));
+    assert_eq!(code, 404, "{body}");
+    assert!(body.contains("No settings for CharA"), "{body}");
+    let profiles = dir.join("headless").join("profiles");
+    std::fs::create_dir_all(&profiles).unwrap();
+    std::fs::write(profiles.join(format!("{}.json", hex("CharA"))), r#"{"profile":{"hunt":{"radius":444}}}"#).unwrap();
+    let (code, _, body) = get(port, "/api/profile?id=aaaaaaaaaaaa", &host, Some(token));
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["hunt"]["radius"], 444, "{body}");
+    assert_eq!(get(port, "/api/profile?id=nobody", &host, Some(token)).0, 404);
+    // Stock: every character's rows here (none yet).
+    let (code, _, body) = get(port, "/api/stock", &host, Some(token));
+    assert_eq!(code, 200, "{body}");
+    assert!(serde_json::from_str::<Value>(&body).unwrap()["rows"].is_array(), "{body}");
+    let until = Instant::now() + Duration::from_secs(15);
+    while !dir.join("status.json").exists() {
+        assert!(Instant::now() < until, "no status.json");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let file = std::fs::read_to_string(dir.join("status.json")).unwrap();
+    assert!(!file.contains("\"view\""), "status.json stays as it was: {file}");
+
     let (code, _, body) = get(port, "/api/log?id=aaaaaaaaaaaa&lines=5", &host, Some(token));
     assert_eq!(code, 200, "{body}");
     assert_eq!(get(port, "/api/log?id=nobody", &host, Some(token)).0, 404);
@@ -285,6 +329,11 @@ fn accounts_api_add_and_remove() {
     assert_eq!(s["totals"]["characters"], 2);
     let labels: Vec<&str> = s["accounts"].as_array().unwrap().iter().map(|a| a["label"].as_str().unwrap()).collect();
     assert_eq!(labels, ["farmA", "farmB"]);
+    // NIX Deck's poll with the selected character's detail goes through `call` too.
+    let (ok, out, err) = call(&dir, "GET", "/api/status?detail=aaaaaaaaaaaa", "");
+    assert!(ok, "{err}");
+    let s: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((s["detail"]["id"].as_str(), s["accounts"][1]["view"]["label"].as_str()), (Some("aaaaaaaaaaaa"), Some("farmB")), "{out}");
     let (ok, _, err) = call(&dir, "POST", "/api/accounts", "{\"accounts\": 1}");
     assert!(!ok && err.contains("nix-fleet: ") && err.contains("(400)"), "{err}");
 

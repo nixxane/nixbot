@@ -320,7 +320,7 @@ async fn run(o: Opts) -> Result<()> {
                 if ticks % 12 == 0 {
                     tokio::task::spawn_blocking(nix_native::sys::trim_memory);
                 }
-                if let Err(e) = write_status(&status_file, &status_of(&fleet, &ids_now(&ids), started)) {
+                if let Err(e) = write_status(&status_file, &status_of(&fleet, &ids_now(&ids), started, false)) {
                     eprintln!("status not written: {e:#}");
                 }
             }
@@ -344,7 +344,7 @@ async fn run(o: Opts) -> Result<()> {
     });
     let clean = futures_util::future::join_all(waits).await;
     let cut = clean.iter().filter(|c| !**c).count();
-    let mut last = status_of(&fleet, &ids_now(&ids), started);
+    let mut last = status_of(&fleet, &ids_now(&ids), started, false);
     last["stopped"] = json!(true);
     let _ = write_status(&status_file, &last);
     println!("stopped: {} left the world, {cut} cut", clean.len() - cut);
@@ -416,8 +416,10 @@ async fn shutdown() -> &'static str {
     }
 }
 
-/// status.json: the deck's snapshot, cut to what a check over SSH needs.
-pub(crate) fn status_of(fleet: &Fleet, ids: &[String], started: Instant) -> Value {
+/// status.json: the deck's snapshot, cut to what a check over SSH needs. `with_view` (the control
+/// page API, not the file) adds each character's `view`: its snapshot row as NIX Deck shows it
+/// (fleet::remote_row), so a character moved to this server shows there as it did at home.
+pub(crate) fn status_of(fleet: &Fleet, ids: &[String], started: Instant, with_view: bool) -> Value {
     let snap = fleet.snapshot();
     let gold = nix_native::exchange::load();
     let rows: Vec<Value> = snap["accounts"]
@@ -433,7 +435,7 @@ pub(crate) fn status_of(fleet: &Fleet, ids: &[String], started: Instant) -> Valu
             let name = me["name"].as_str().filter(|n| !n.is_empty()).or(a["character"].as_str().filter(|n| !n.is_empty())).or(a["label"].as_str()).unwrap_or("");
             let storage = gold.is_storage(name);
             let gold_per_hour = if ms >= 60_000.0 { a["stats"]["gold"].as_f64().map(|g| (g / (ms / 3_600_000.0)).round()) } else { None };
-            json!({
+            let mut row = json!({
                 "id": a["id"],
                 "label": a["label"],
                 "character": me["name"].as_str().filter(|n| !n.is_empty()).or(a["character"].as_str()),
@@ -454,7 +456,11 @@ pub(crate) fn status_of(fleet: &Fleet, ids: &[String], started: Instant) -> Valu
                 "pingMs": a["pingMs"],
                 "stats": a["stats"],
                 "goldPerHour": gold_per_hour,
-            })
+            });
+            if with_view {
+                row["view"] = fleet::remote_row(a, true);
+            }
+            row
         })
         .collect();
     json!({

@@ -220,7 +220,7 @@ impl Bot {
 
     /// Run a command the owner sent (or confirmed); the reply's text.
     fn run(&self, cmd: &Command) -> String {
-        let status = crate::status_of(&self.fleet, &crate::ids_now(&self.ids), self.started);
+        let status = crate::status_of(&self.fleet, &crate::ids_now(&self.ids), self.started, false);
         match cmd {
             Command::Status => return tg::status_text(&status, self.warehouse(&status)),
             Command::Gold => return tg::gold_text(&status, self.warehouse(&status)),
