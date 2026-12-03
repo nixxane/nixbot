@@ -320,7 +320,7 @@ async fn run(o: Opts) -> Result<()> {
                 if ticks % 12 == 0 {
                     tokio::task::spawn_blocking(nix_native::sys::trim_memory);
                 }
-                if let Err(e) = write_status(&status_file, &status_of(&fleet, &ids_now(&ids), started, false)) {
+                if let Err(e) = write_status(&status_file, &status_of(&fleet, &ids_now(&ids), started)) {
                     eprintln!("status not written: {e:#}");
                 }
             }
@@ -344,7 +344,7 @@ async fn run(o: Opts) -> Result<()> {
     });
     let clean = futures_util::future::join_all(waits).await;
     let cut = clean.iter().filter(|c| !**c).count();
-    let mut last = status_of(&fleet, &ids_now(&ids), started, false);
+    let mut last = status_of(&fleet, &ids_now(&ids), started);
     last["stopped"] = json!(true);
     let _ = write_status(&status_file, &last);
     println!("stopped: {} left the world, {cut} cut", clean.len() - cut);
@@ -416,11 +416,15 @@ async fn shutdown() -> &'static str {
     }
 }
 
-/// status.json: the deck's snapshot, cut to what a check over SSH needs. `with_view` (the control
-/// page API, not the file) adds each character's `view`: its snapshot row as NIX Deck shows it
-/// (fleet::remote_row), so a character moved to this server shows there as it did at home.
-pub(crate) fn status_of(fleet: &Fleet, ids: &[String], started: Instant, with_view: bool) -> Value {
-    let snap = fleet.snapshot();
+/// status.json: the deck's snapshot, cut to what a check over SSH needs.
+pub(crate) fn status_of(fleet: &Fleet, ids: &[String], started: Instant) -> Value {
+    status_from(&fleet.snapshot(), ids, started, false)
+}
+
+/// status_of from a snapshot taken already. `with_view` (NIX Deck's `/api/status?view=1`, not the
+/// file) adds each character's `view`: its snapshot row as NIX Deck shows it (fleet::remote_row),
+/// so a character moved to this server shows there as it did at home.
+pub(crate) fn status_from(snap: &Value, ids: &[String], started: Instant, with_view: bool) -> Value {
     let gold = nix_native::exchange::load();
     let rows: Vec<Value> = snap["accounts"]
         .as_array()

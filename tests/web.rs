@@ -112,12 +112,15 @@ fn control_page_and_api() {
     let names: Vec<&str> = s["accounts"].as_array().unwrap().iter().map(|a| a["character"].as_str().unwrap()).collect();
     assert_eq!(names, ["CharA", "CharB"]);
     assert!(!body.contains("pw-a") && !body.contains("login-a"), "never shows a login: {body}");
-    // NIX Deck's view of each character (the snapshot row it shows for its own), and the detail
-    // of one with its chat in the same call; the status file keeps its old shape.
+    // NIX Deck's view of each character (the snapshot row it shows for its own) only when asked,
+    // and the detail of one with its chat in the same call; the status file keeps its old shape.
+    assert!(s["accounts"][0].get("view").is_none(), "the control page gets no view: {s}");
+    let (_, _, body) = get(port, "/api/status?view=1", &host, Some(token));
+    let s: Value = serde_json::from_str(&body).unwrap();
     let a = &s["accounts"][0];
     assert_eq!((a["view"]["id"].as_str(), a["view"]["character"].as_str(), a["view"]["running"].as_bool()), (Some("aaaaaaaaaaaa"), Some("CharA"), Some(false)), "{a}");
     assert!(a["bot"].is_string(), "the old fields stay as they were: {a}");
-    let (code, _, body) = get(port, "/api/status?detail=aaaaaaaaaaaa&chat=1", &host, Some(token));
+    let (code, _, body) = get(port, "/api/status?view=1&detail=aaaaaaaaaaaa&chat=1", &host, Some(token));
     assert_eq!(code, 200, "{body}");
     let d = &serde_json::from_str::<Value>(&body).unwrap()["detail"];
     assert_eq!(d["id"], "aaaaaaaaaaaa", "{body}");
@@ -330,7 +333,7 @@ fn accounts_api_add_and_remove() {
     let labels: Vec<&str> = s["accounts"].as_array().unwrap().iter().map(|a| a["label"].as_str().unwrap()).collect();
     assert_eq!(labels, ["farmA", "farmB"]);
     // NIX Deck's poll with the selected character's detail goes through `call` too.
-    let (ok, out, err) = call(&dir, "GET", "/api/status?detail=aaaaaaaaaaaa", "");
+    let (ok, out, err) = call(&dir, "GET", "/api/status?view=1&detail=aaaaaaaaaaaa", "");
     assert!(ok, "{err}");
     let s: Value = serde_json::from_str(&out).unwrap();
     assert_eq!((s["detail"]["id"].as_str(), s["accounts"][1]["view"]["label"].as_str()), (Some("aaaaaaaaaaaa"), Some("farmB")), "{out}");

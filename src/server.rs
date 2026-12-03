@@ -293,6 +293,8 @@ echo "nixbot-setup-ok $D"
 #[derive(Debug)]
 pub struct Output {
     pub ok: bool,
+    /// The remote command's exit code (127: the shell found no such program).
+    pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -341,7 +343,7 @@ pub fn run(s: &Settings, remote: &str, input: &[u8], wait: Duration) -> Result<O
     let stdout = String::from_utf8_lossy(&out.join().unwrap_or_default()).to_string();
     let stderr = String::from_utf8_lossy(&err.join().unwrap_or_default()).to_string();
     let Some(status) = status else { bail!("{} did not answer within {} s", s.host, wait.as_secs()) };
-    Ok(Output { ok: status.success(), stdout, stderr })
+    Ok(Output { ok: status.success(), code: status.code(), stdout, stderr })
 }
 
 /// ssh's own failure in words (exit 255: it never reached the command).
@@ -363,19 +365,26 @@ pub fn explain(s: &Settings, o: &Output) -> String {
     }
 }
 
+/// Why a `nix-fleet call` failed, in words. The program missing is the shell's exit 127 (or no
+/// such file); `nix-fleet: not found (404)` is the API's own answer (an older nix-fleet that has
+/// no such call), passed on as it is.
+pub fn call_failure(s: &Settings, o: &Output) -> String {
+    let e = o.stderr.trim();
+    if let Some(msg) = e.lines().rev().find_map(|l| l.strip_prefix("nix-fleet: ")) {
+        return format!("{}: {msg}", s.host);
+    }
+    if o.code == Some(127) || e.contains("No such file") {
+        return format!("nix-fleet is not installed on {}: Server → Set up server", s.host);
+    }
+    explain(s, o)
+}
+
 /// Run an API call of the server's nix-fleet (`nix-fleet call`) with `body` on stdin: its JSON
 /// answer, or an error that says why (unreachable, not set up, refused).
 pub fn call(s: &Settings, method: &str, path: &str, body: &[u8], wait: Duration) -> Result<serde_json::Value> {
     let o = run(s, &call_command(s, method, path)?, body, wait)?;
     if !o.ok {
-        let e = o.stderr.trim();
-        if e.contains("nix-fleet: not found") || e.contains("No such file") {
-            bail!("nix-fleet is not installed on {}: Server → Set up server", s.host);
-        }
-        if let Some(msg) = e.lines().rev().find_map(|l| l.strip_prefix("nix-fleet: ")) {
-            bail!("{}: {msg}", s.host);
-        }
-        bail!("{}", explain(s, &o));
+        bail!("{}", call_failure(s, &o));
     }
     serde_json::from_str(o.stdout.trim()).with_context(|| format!("{} answered something that is not JSON", s.host))
 }
@@ -395,10 +404,14 @@ const LIVE_FIELDS: [&str; 13] = ["me", "party", "bot", "stats", "deaths", "pingM
 /// server's own words (phase, gold per hour, gold storage, the last event), whether it runs and
 /// is in the world there, and whether the answer had the detail (`detail`) and the view (`full`).
 ///
+/// `stale`: the last answer is old (the server did not answer the last poll, or none came for a
+/// while). The row still shows it, but says so (`vps.stale`) and does not count as running or in
+/// the world there: nothing old reads as live.
+///
 /// A server whose nix-fleet sends no `view` (0.1.0) still fills what its status has: name,
 /// level, gold, HP, region, the bot's state and last event, and the stats. Rows on another host
 /// than `host`, and rows running here, are left alone; a row the server did not list gets no `vps`.
-pub fn merge_status(snapshot: &mut serde_json::Value, host: &str, status: &serde_json::Value, detail: &serde_json::Value) {
+pub fn merge_status(snapshot: &mut serde_json::Value, host: &str, status: &serde_json::Value, detail: &serde_json::Value, stale: bool) {
     use serde_json::json;
     let Some(rows) = snapshot["accounts"].as_array_mut() else { return };
     for row in rows.iter_mut() {
@@ -437,10 +450,10 @@ pub fn merge_status(snapshot: &mut serde_json::Value, host: &str, status: &serde
                 row[k] = x.clone();
             }
         }
-        let running = live["running"] == true;
+        let running = live["running"] == true && !stale;
         row["vps"] = json!({
             "phase": v["phase"], "goldPerHour": v["goldPerHour"], "goldStorage": v["goldStorage"], "lastEvent": v["lastEvent"], "lastEventAgeS": v["lastEventAgeS"],
-            "running": running, "inWorld": running && live["phase"] == "world", "detail": detailed, "full": full,
+            "running": running, "inWorld": running && live["phase"] == "world", "detail": detailed, "full": full, "stale": stale,
         });
     }
 }

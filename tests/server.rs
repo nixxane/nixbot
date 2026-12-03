@@ -157,7 +157,7 @@ fn server_rows_shown_as_local_ones() {
     let detail = json!({ "id": "away1", "inventory": { "items": [] },
         "row": { "id": "away1", "running": true, "phase": "world", "monsters": [[23664, 300, 1000, 0]], "bot": { "status": "hunting · target X", "center": { "region": 23664, "x": 200.0, "z": 900.0 }, "radius": 600, "events": ["40s walked to the spot", "50s hunting"] } } });
     let mut snap = deck_snapshot();
-    server::merge_status(&mut snap, "vps-a", &status, &detail);
+    server::merge_status(&mut snap, "vps-a", &status, &detail, false);
     let rows = snap["accounts"].as_array().unwrap();
     assert_eq!(rows[0]["me"]["level"], 30, "a character running here is left alone");
     assert!(rows[0].get("vps").is_none());
@@ -169,7 +169,7 @@ fn server_rows_shown_as_local_ones() {
     assert_eq!(a["monsters"][0][3], 0);
     assert_eq!((a["stats"]["kills"].as_i64(), a["deaths"].as_i64(), a["pingMs"].as_i64(), a["chatUnread"].as_i64()), (Some(40), Some(2), Some(120), Some(1)));
     assert!(a.get("error").is_none(), "the last local session's error is gone: {a}");
-    assert_eq!(a["vps"], json!({ "phase": "hunting", "goldPerHour": 1200.0, "goldStorage": false, "lastEvent": "50s hunting", "lastEventAgeS": null, "running": true, "inWorld": true, "detail": true, "full": true }));
+    assert_eq!(a["vps"], json!({ "phase": "hunting", "goldPerHour": 1200.0, "goldStorage": false, "lastEvent": "50s hunting", "lastEventAgeS": null, "running": true, "inWorld": true, "detail": true, "full": true, "stale": false }));
     let b = &rows[2];
     assert_eq!((b["error"].as_str(), b["vps"]["running"].as_bool(), b["vps"]["inWorld"].as_bool()), (Some("login refused"), Some(false), Some(false)));
     assert!(b.get("me").is_none());
@@ -177,14 +177,21 @@ fn server_rows_shown_as_local_ones() {
 
     // Without the detail (another character selected): the view only, no events or monsters.
     let mut snap = deck_snapshot();
-    server::merge_status(&mut snap, "vps-a", &status, &json!(null));
+    server::merge_status(&mut snap, "vps-a", &status, &json!(null), false);
     let a = &snap["accounts"][1];
     assert!(a["bot"].get("events").is_none() && a.get("monsters").is_none(), "{a}");
     assert_eq!(a["vps"]["detail"], false);
 
+    // An old answer (the server stopped answering): still shown, but stale and not live.
+    let mut snap = deck_snapshot();
+    server::merge_status(&mut snap, "vps-a", &status, &detail, true);
+    let a = &snap["accounts"][1];
+    assert_eq!(a["me"]["hp"], "800/1000", "the last values stay visible");
+    assert_eq!((a["vps"]["stale"].as_bool(), a["vps"]["running"].as_bool(), a["vps"]["inWorld"].as_bool()), (Some(true), Some(false), Some(false)), "{a}");
+
     // No answer yet: nothing of the last local session shows as the server's.
     let mut snap = deck_snapshot();
-    server::merge_status(&mut snap, "vps-a", &json!(null), &json!(null));
+    server::merge_status(&mut snap, "vps-a", &json!(null), &json!(null), false);
     let a = &snap["accounts"][1];
     assert!(a.get("me").is_none() && a.get("bot").is_none() && a.get("stats").is_none() && a.get("vps").is_none(), "{a}");
     assert_eq!(a["remote"], "vps-a");
@@ -199,7 +206,7 @@ fn server_rows_from_an_older_nix_fleet() {
         { "id": "away2", "character": "CharB", "phase": "waiting to start", "level": null, "bot": "", "lastEvent": null, "stats": null, "error": null },
     ]});
     let mut snap = deck_snapshot();
-    server::merge_status(&mut snap, "vps-a", &status, &json!({ "id": "away1" }));
+    server::merge_status(&mut snap, "vps-a", &status, &json!({ "id": "away1" }), false);
     let a = &snap["accounts"][1];
     assert_eq!((a["me"]["level"].as_i64(), a["me"]["hp"].as_str(), a["bot"]["status"].as_str()), (Some(41), Some("800/1000"), Some("hunting · target X")));
     assert_eq!(a["bot"]["events"], json!(["50s hunting"]));
@@ -226,4 +233,23 @@ fn storage_tab_with_server_characters() {
     assert_eq!(rows, [("CharL", "Potion", None), ("CharA", "Blade", Some("vps-a")), ("CharA", "Glove", Some("vps-a"))]);
     let chars: Vec<(&str, Value)> = m["characters"].as_array().unwrap().iter().map(|c| (c["character"].as_str().unwrap(), c["storageUsed"].clone())).collect();
     assert_eq!(chars, [("CharL", json!(null)), ("CharA", json!(2))]);
+}
+
+fn output(code: Option<i32>, stderr: &str) -> server::Output {
+    server::Output { ok: false, code, stdout: String::new(), stderr: stderr.into() }
+}
+
+#[test]
+fn call_failures_in_words() {
+    let s = settings("vps-a", "~/nixbot");
+    // An older nix-fleet without the call: its own 404, not "not installed".
+    let old = server::call_failure(&s, &output(Some(1), "nix-fleet: not found (404)\n"));
+    assert_eq!(old, "vps-a: not found (404)");
+    // The program itself missing: the shell's 127 (dash and bash word it differently).
+    for e in ["sh: 1: 'nixbot'/nix-fleet: not found", "bash: line 1: nixbot/nix-fleet: No such file or directory"] {
+        assert!(server::call_failure(&s, &output(Some(127), e)).contains("not installed on vps-a"), "{e}");
+    }
+    let refused = server::call_failure(&s, &output(Some(1), "nix-fleet: nix-fleet does not answer on 127.0.0.1:7430 (is the service running?)"));
+    assert!(refused.starts_with("vps-a: nix-fleet does not answer"), "{refused}");
+    assert!(server::call_failure(&s, &output(Some(255), "Permission denied (publickey).")).contains("refused the key"));
 }

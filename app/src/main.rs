@@ -63,11 +63,11 @@ fn snapshot_of(app: &AppHandle, fleet: &Fleet) -> Value {
     // Its characters as this deck shows its own (the last answers of server_status).
     {
         let v = VPS.lock().unwrap();
-        let (status, detail) = match v.as_ref().filter(|c| c.host == host) {
-            Some(c) => (&c.status, &c.detail),
-            None => (&Value::Null, &Value::Null),
+        let (status, detail, stale) = match v.as_ref().filter(|c| c.host == host) {
+            Some(c) => (&c.status, &c.detail, c.failed || c.at.elapsed() > VPS_STALE),
+            None => (&Value::Null, &Value::Null, false),
         };
-        server::merge_status(&mut s, &host, status, detail);
+        server::merge_status(&mut s, &host, status, detail, stale);
     }
     s["server"] = serde_json::json!(host);
     s
@@ -463,12 +463,21 @@ struct VpsCache {
     host: String,
     status: Value,
     detail: Value,
-    /// The server's `/api/stock` and when it came (the Storage tab asks every 10 s; the server
-    /// is asked at most once a minute).
-    stock: Option<(Instant, Value)>,
+    /// When the last answer came.
+    at: Instant,
+    /// The last poll failed: the answer kept is old.
+    failed: bool,
 }
 
 static VPS: Mutex<Option<VpsCache>> = Mutex::new(None);
+
+/// An answer older than this (the deck polls every 8 s) shows as stale, not live.
+const VPS_STALE: Duration = Duration::from_secs(30);
+
+/// The server's `/api/stock` (or why it failed), its host and when it came: the Storage tab asks
+/// every 10 s, the server at most once a minute (after a failure, once in 20 s).
+#[allow(clippy::type_complexity)]
+static VPS_STOCK: Mutex<Option<(String, Instant, Result<Value, String>)>> = Mutex::new(None);
 
 /// The server this account runs on (remote.json), if any.
 fn on_server(id: &str) -> Option<String> {
@@ -505,19 +514,26 @@ async fn server_status(app: AppHandle, fleet: State<'_, Arc<Fleet>>, detail: Opt
     let s = server_or_err()?;
     let detail = detail.filter(|d| fleet::remote().1.contains(d));
     let path = match &detail {
-        Some(id) => format!("/api/status?detail={}{}", api_id(id)?, if chat == Some(true) { "&chat=1" } else { "" }),
-        None => "/api/status".to_string(),
+        Some(id) => format!("/api/status?view=1&detail={}{}", api_id(id)?, if chat == Some(true) { "&chat=1" } else { "" }),
+        None => "/api/status?view=1".to_string(),
     };
     let host = s.host.clone();
-    let mut status = blocking(move || server::call(&s, "GET", &path, b"", Duration::from_secs(30))).await?;
+    let answer = blocking(move || server::call(&s, "GET", &path, b"", Duration::from_secs(30))).await;
+    let mut status = match answer {
+        Ok(v) => v,
+        Err(e) => {
+            // The last answer stays, marked stale (snapshot_of), so nothing old reads as live.
+            if let Some(c) = VPS.lock().unwrap().as_mut().filter(|c| c.host == host) {
+                c.failed = true;
+            }
+            let _ = app.emit("snapshot", snapshot_of(&app, &fleet));
+            return Err(e);
+        }
+    };
     let got = status.as_object_mut().and_then(|o| o.remove("detail")).unwrap_or(Value::Null);
-    {
-        let mut v = VPS.lock().unwrap();
-        let stock = v.as_mut().filter(|c| c.host == host).and_then(|c| c.stock.take());
-        // A server too old for the detail keeps the last one of this character (none, as a rule).
-        let detail = if got.is_object() { got } else { Value::Null };
-        *v = Some(VpsCache { host, status: status.clone(), detail, stock });
-    }
+    // A server too old for the detail sends none.
+    let detail = if got.is_object() { got } else { Value::Null };
+    *VPS.lock().unwrap() = Some(VpsCache { host, status: status.clone(), detail, at: Instant::now(), failed: false });
     let _ = app.emit("snapshot", snapshot_of(&app, &fleet));
     Ok(status)
 }
@@ -818,27 +834,25 @@ async fn stock(fleet: State<'_, Arc<Fleet>>) -> Result<Value, String> {
         return Ok(local);
     }
     let names: Vec<String> = fleet::saved_accounts().unwrap_or_default().into_iter().filter(|a| ids.contains(&a.id)).map(|a| if a.character.is_empty() { a.label } else { a.character }).collect();
-    let cached = VPS.lock().unwrap().as_ref().filter(|c| c.host == host).and_then(|c| c.stock.clone()).filter(|(at, _)| at.elapsed() < Duration::from_secs(60));
+    let fresh = |at: &Instant, r: &Result<Value, String>| at.elapsed() < Duration::from_secs(if r.is_ok() { 60 } else { 20 });
+    let cached = VPS_STOCK.lock().unwrap().as_ref().filter(|(h, at, r)| *h == host && fresh(at, r)).map(|(_, _, r)| r.clone());
     let theirs = match cached {
-        Some((_, v)) => v,
+        Some(r) => r,
         None => {
             let s = server_or_err()?;
-            match blocking(move || server::call(&s, "GET", "/api/stock", b"", Duration::from_secs(30))).await {
-                Ok(v) => {
-                    if let Some(c) = VPS.lock().unwrap().as_mut().filter(|c| c.host == host) {
-                        c.stock = Some((Instant::now(), v.clone()));
-                    }
-                    v
-                }
-                Err(e) => {
-                    let mut local = local;
-                    local["note"] = serde_json::json!(format!("{host}'s characters as they were when they moved: {e}"));
-                    return Ok(local);
-                }
-            }
+            let r = blocking(move || server::call(&s, "GET", "/api/stock", b"", Duration::from_secs(30))).await;
+            *VPS_STOCK.lock().unwrap() = Some((host.clone(), Instant::now(), r.clone()));
+            r
         }
     };
-    Ok(server::merge_stock(&local, &theirs, &names, &host))
+    match theirs {
+        Ok(v) => Ok(server::merge_stock(&local, &v, &names, &host)),
+        Err(e) => {
+            let mut local = local;
+            local["note"] = serde_json::json!(format!("{host}'s characters as they were when they moved: {e}"));
+            Ok(local)
+        }
+    }
 }
 
 #[tauri::command]

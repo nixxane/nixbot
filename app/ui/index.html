@@ -410,6 +410,8 @@ function stateOf(a) {
     const v = a.vps;
     if (!v) return ["", "on " + a.remote + (vps.error ? " (no answer)" : "")];
     const ph = v.phase || "–";
+    // The server did not answer lately: its last word, not as live.
+    if (v.stale) return ["", "VPS · " + ph + " (no answer)"];
     return [/^(hunting|gold storage)/.test(ph) ? "world" : /^(town|recalling|reverse)/.test(ph) ? "town" : ph === "failed" ? "fail" : /^(stopped|ended|waiting)/.test(ph) ? "" : "busy", "VPS · " + ph];
   }
   if (!a.running) return a.phase === "stopped" ? ["", "stopped"] : a.error ? ["fail", "failed"] : a.phase === "ended" ? ["", "ended"] : ["", "–"];
@@ -528,7 +530,8 @@ function render() {
         + (onVps && snap.server ? ["start", "stop", "restart"].map(x => `<button data-vpsact="${x}" data-id="${esc(sel.id)}" title="${x[0].toUpperCase() + x.slice(1)} it on ${esc(sel.remote)}">${x === "start" ? "Start" : x === "stop" ? "Stop" : "Restart"} on VPS</button>`).join("") + `<button class="primary" data-fromvps="${esc(sel.id)}" title="Stop it on ${esc(sel.remote)} and bring it back here">Bring back</button>` : "")
         + (!onVps && !inWeb && snap.server && sel.hasLogin ? `<button data-tovps="${esc(sel.id)}" title="Stop it here and run it on ${esc(snap.server)}">Move to VPS</button>` : "");
     // A server whose nix-fleet is older sends only part of this (no MP, position, tabs): say so.
-    const old = onVps && sel.vps && !sel.vps.full ? `the server's nix-fleet is older: update it there for MP, the map and the tabs` : "";
+    const old = onVps && sel.vps?.stale ? `no answer from ${sel.remote} lately: these are its last values${vps.error ? " (" + vps.error + ")" : ""}`
+      : onVps && sel.vps && !sel.vps.full ? `the server's nix-fleet is older: update it there for MP, the map and the tabs` : "";
     const detail = [st.split(" · ").slice(1).join(" · "), sel.deaths ? `${sel.deaths} death${sel.deaths === 1 ? "" : "s"}` : "", sel.pingMs != null ? sel.pingMs + " ms" : "", old].filter(Boolean).join(" · ");
     $("detail").className = "detail";
     $("detail").innerHTML = `<div class="who"><b>${esc(me.name || sel.character || sel.label)}</b><span class="muted">${me.level ? "level " + me.level : ""}${sel.group ? " · " + esc(sel.group) : ""}</span>
@@ -547,7 +550,7 @@ function render() {
         ? `<button data-vpslog="${esc(a.id)}" title="Today's log on ${esc(a.remote)}: its last 400 lines, newest first">${vpsLog.id === a.id ? "Bot events" : "Server log"}</button>`
         : `<button data-log="${esc(a.id)}" title="Today's full log: events, every HP change and command">Open log file</button>`}`;
     const lines = (vpsLog.id === a.id ? vpsLog.lines : a.bot?.events || []).slice().reverse();
-    $("log").innerHTML = (a.error ? `<span class="err">${esc(a.error)}</span>\n` : "") + (lines.length ? esc(lines.join("\n")) : `<span class="muted">${waitingForServer(a) ? "Asking the server…" : "Nothing yet."}</span>`);
+    $("log").innerHTML = (a.error ? `<span class="err">${esc(a.error)}</span>\n` : "") + (lines.length ? esc(lines.join("\n")) : `<span class="muted">${esc(serverNote(a) || "Nothing yet.")}</span>`);
   } else {
     // No character selected: the character's own tabs wait (Stats: the whole table).
     if (tab === "settings" || tab === "inventory" || tab === "chat") tab = "log";
@@ -569,7 +572,8 @@ function render() {
   if (tab === "map") drawMap();
   if (tab === "chat" && a) loadChat(a.id);
   // The form is drawn on load and after a save, never by the snapshot (it would steal the focus).
-  if (tab === "settings" && a && settings.id !== a.id) loadSettings(a.id);
+  // Also after Move to VPS or Bring back: the settings then come from elsewhere.
+  if (tab === "settings" && a && (settings.id !== a.id || settings.remote !== (a.remote || ""))) loadSettings(a.id);
   // A character on the server just picked (or its Chat tab opened): its detail now, not in 8 s.
   const onServer = a && a.remote && !a.running ? a.id : null;
   if (vpsLog.id && vpsLog.id !== onServer) vpsLog = { id: null, lines: [] };
@@ -622,7 +626,7 @@ function drawStats(one) {
 
 // ───────────── Inventory (the selected character) and Storage (every character's stock files) ─────────────
 const SEAL = { star: "Star", moon: "Moon", sun: "Sun" };
-let inv = { id: null, at: 0, view: null }, stock = { at: 0, data: null };
+let inv = { id: null, at: 0, view: null }, stock = { at: 0, data: null, busy: false };
 async function loadInventory(id) {
   if (inv.id === id && Date.now() - inv.at < 2000) return;
   inv.at = Date.now();
@@ -631,7 +635,7 @@ async function loadInventory(id) {
 }
 function drawInventory() {
   const a = snap.accounts.find(x => x.id === inv.id), v = inv.view;
-  if (!a || !v || !v.items) { $("invview").innerHTML = `<div class="f hint">${!a ? "Select a character." : waitingForServer(a) ? esc(a.label) + ": asking " + esc(a.remote) + "…" : a.vps && !a.vps.full ? esc(a.label) + ": update nix-fleet on " + esc(a.remote) + " to see its inventory here." : esc(a.label) + ": the inventory shows once the character is in the world."}</div>`; return; }
+  if (!a || !v || !v.items) { $("invview").innerHTML = `<div class="f hint">${!a ? "Select a character." : serverNote(a) ? esc(a.label) + ": " + esc(serverNote(a)) : esc(a.label) + ": the inventory shows once the character is in the world."}</div>`; return; }
   const eq = v.equipment ?? 13, bagUsed = v.items.filter(i => i.slot >= eq).length;
   const pet = v.pet;
   const head = `${esc(a.label)}${a.remote && !a.running ? " (on " + esc(a.remote) + ")" : ""} · bag ${bagUsed}/${Math.max(0, (v.slots || 0) - eq)}${pet ? ` · pet ${pet.items.length}/${pet.slots}` : ""} · gold ${fmt(Number(v.gold))}`;
@@ -640,9 +644,11 @@ function drawInventory() {
   $("invview").innerHTML = `<div class="tools"><b>${head}</b></div><table class="stats"><thead><tr><th>Item</th><th>Where</th><th class="num">Slot</th><th class="num">Qty</th><th class="num">Plus</th><th>Seal</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 async function loadStock(force) {
-  if (!force && stock.data && Date.now() - stock.at < 10000) return;
-  stock.at = Date.now();
+  // One ask at a time (the server's part can take a few seconds over ssh), then every 10 s.
+  if (stock.busy || (!force && stock.data && Date.now() - stock.at < 10000)) return;
+  stock.busy = true; stock.at = Date.now();
   try { stock.data = await invoke("stock"); } catch { stock.data = { rows: [], characters: [] }; }
+  stock.busy = false; stock.at = Date.now();
   drawStock();
 }
 function drawStock() {
@@ -683,7 +689,7 @@ function drawChat() {
   const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
   const time = ms => ms ? new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
   box.innerHTML = lines.map(l => `<div class="ch${l.channel}${l.outgoing ? " out" : ""}" data-ch="${l.channel}" data-name="${esc(l.name)}" title="${l.channel === 2 || l.channel === 3 ? "Click to answer " + esc(l.name) : ""}"><span class="t">${time(l.at)}</span> <span class="c">${esc(l.channelName)}</span> <span class="n">${l.outgoing ? (l.channel === 2 ? "to " + esc(l.name) : "you") : esc(l.name)}</span>${l.name || l.outgoing ? ": " : ""}${esc(l.text)}</div>`).join("") ||
-    `<div class="empty">${v?.inWorld === false ? "The character is not in the world." : all ? "Nothing said yet this run." : "No PM, GM, party or guild line yet this run. Everything shows general chat too."}</div>`;
+    `<div class="empty">${v?.remote && !lines.length && serverNote(snap.accounts.find(x => x.id === chatState.id) || {}) ? esc(serverNote(snap.accounts.find(x => x.id === chatState.id))) : v?.inWorld === false ? "The character is not in the world." : all ? "Nothing said yet this run." : "No PM, GM, party or guild line yet this run. Everything shows general chat too."}</div>`;
   if (stick) box.scrollTop = box.scrollHeight;
   $("chatinfo").textContent = `${lines.length} lines${v?.queued ? ` · ${v.queued} on the way` : ""} · kept in memory for this run${v?.remote ? ` · read only: it runs on ${v.remote} (every 8 s)` : ""}`;
   $("chatto").disabled = $("chatch").value !== "2";
@@ -1129,7 +1135,7 @@ function drawSettings() {
   $("settings").innerHTML = v.readOnly ? status + `<fieldset disabled style="border:0;padding:0;margin:0;min-width:0">${grid}</fieldset>` : tools + status + grid;
 }
 async function loadSettings(id) {
-  settings = { id, view: null, status: "Loading…", ok: true };
+  settings = { id, view: null, status: "Loading…", ok: true, remote: snap.accounts.find(x => x.id === id)?.remote || "" };
   drawSettings();
   try { settings.skills = (await invoke("skills", { id })) || []; } catch { settings.skills = []; }
   try {
@@ -1347,8 +1353,14 @@ async function pollVps(now) {
   vps.busy = false; render();
 }
 setInterval(pollVps, 2000);
-// A character on the server whose detail has not come yet (an older nix-fleet never sends one).
-const waitingForServer = a => !!a.remote && !a.running && (!a.vps || (a.vps.full && !a.vps.detail));
+// Why a tab of a character on the server is empty: no answer, an older nix-fleet, or still asking.
+function serverNote(a) {
+  if (!a.remote || a.running) return "";
+  if (a.vps?.stale || (!a.vps && vps.error)) return `No answer from ${a.remote}${vps.error ? ": " + vps.error : ""}`;
+  if (a.vps && !a.vps.full) return `update nix-fleet on ${a.remote} to see this here`;
+  if (!a.vps || !a.vps.detail) return `Asking ${a.remote}…`;
+  return "";
+}
 // The selected character's log on the server (Server log in its Log tab), until another is picked.
 let vpsLog = { id: null, lines: [] };
 async function depositNow(ids) {
