@@ -248,7 +248,7 @@ const previewAlerts = { webhook: "", off: [6], watchdogOn: true, watchdogMinutes
   { kind: 8, text: "A GM says something near a character" }, { kind: 7, text: "A character gets a PM (one alert per sender every 5 min)" }, { kind: 0, text: "A character died" }, { kind: 1, text: "Out of the game for 3+ minutes (and back again)" }, { kind: 2, text: "Inventory full, hunting stopped" },
   { kind: 5, text: "Hunting stopped without the deck asking (the reason with it)" }, { kind: 6, text: "SoX item found" },
   { kind: 4, text: "Automatic login gave up (refused, wrong character…)" }, { kind: 9, text: "Hunting but earning nothing (watchdog)" }] };
-const previewGold = { storage: "", trigger: 1000000000, keep: 100000000, allow: "", items: false };
+const previewGold = { storage: "", trigger: 1000000000, keep: 100000000, allow: "", items: false, keepFree: 12 };
 const previewServer = { host: "", user: "", key: "", folder: "~/nixbot", port: 8787 };
 async function previewInvoke(cmd, args) {
   if (cmd === "server_settings") return { ...previewServer, configured: !!previewServer.host, version: "0.1.0", releaseBuild: true };
@@ -1295,6 +1295,7 @@ async function openGold() {
     <div class="f"><label for="gs-trigger">Deposit when gold reaches</label><input type="number" id="gs-trigger" min="1" step="1" value="${esc(s.trigger)}" style="width:150px"></div>
     <div class="f"><label for="gs-keep">… down to (kept)</label><input type="number" id="gs-keep" min="0" step="1" value="${esc(s.keep)}" style="width:150px"></div>
     <div class="f"><label for="gs-allow">Accept only (names, comma separated; empty: this deck's characters)</label><input type="text" id="gs-allow" maxlength="2000" value="${esc(s.allow)}"></div>
+    <div class="f"><label for="gs-keepfree">Items: the storage character takes what it received to its own warehouse below this many free bag slots</label><input type="number" id="gs-keepfree" min="0" max="96" step="1" value="${esc(s.keepFree ?? 12)}" style="width:80px"></div>
     <div class="hint" style="font-size:11px;color:var(--muted);margin-top:8px">Both characters must run in this deck, in the same town and in view of each other (the exchange reaches 320 units). The deposit happens on the next town trip, after selling; when the storage character is offline, busy or does not answer within 3 minutes, the character skips it and tries again next trip. "Deposit gold now" (per character or per group) makes the next town trip happen now and deposits down to the amount kept, below the trigger too. Above 4,294,967,295 gold it takes several exchanges.</div>
     <div class="row3"><button data-gsall title="Every running character: the next town trip now, and a deposit">Deposit now: all running</button><span class="hint" id="gs-status" style="font-size:12px;align-self:center"></span></div>
     <div class="msg" id="gs-msg"></div>
@@ -1643,7 +1644,7 @@ $("modal").addEventListener("click", async e => {
     const trigger = Number($("gs-trigger").value), keep = Number($("gs-keep").value);
     if (!Number.isSafeInteger(trigger) || !Number.isSafeInteger(keep) || keep < 0 || trigger <= keep) { $("gs-msg").textContent = "Whole numbers, with the trigger above the amount kept."; return; }
     try {
-      const r = await invoke("save_gold_settings", { settings: { storage: $("gs-name").value.trim(), trigger, keep, allow: $("gs-allow").value } });
+      const r = await invoke("save_gold_settings", { settings: { storage: $("gs-name").value.trim(), trigger, keep, allow: $("gs-allow").value, keepFree: Number($("gs-keepfree").value) } });
       if (r?.warning) { $("gs-msg").textContent = `Saved, but: ${r.warning}`; return; }
       modal.close();
       if (settings.id && tab === "settings") loadSettings(settings.id);

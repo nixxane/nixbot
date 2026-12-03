@@ -34,6 +34,12 @@ fn rare_codename(codename: &str) -> bool {
     ["_RARE", "_MAGIC", "_LEGEND", "_MYTH"].iter().any(|s| c.ends_with(s))
 }
 
+/// What the gold storage character itself uses (town_round.rs keeper_stores): return-like scrolls
+/// and what its own round restocks. Other potions and scrolls a depositor handed it are surplus.
+pub(crate) fn own_need(rules: &ItemRules, ref_id: u32, item: &ItemRef) -> bool {
+    return_like(item.type_flags) || restocked(rules, ref_id)
+}
+
 /// The character wants it on hand: it is neither sold nor stored from the bag.
 pub(crate) fn on_hand(rules: &ItemRules, ref_id: u32, item: &ItemRef) -> bool {
     let tf = item.type_flags;

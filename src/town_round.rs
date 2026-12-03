@@ -90,6 +90,9 @@ pub struct Round {
     pub gear: GearShopping,
     /// Pieces the game would not equip, for auto-equip (kept by the bot for the session).
     pub refused: HashSet<PieceId>,
+    /// The storage character's own warehouse trip: only this NPC, by `keeper_stores`, no staying.
+    pub only: Option<&'static str>,
+    pub store_all: bool,
     /// The character may leave with potions still low when it lacks the gold for them (leveling: a new
     /// character starts with none and hunts for it).
     pub hunt_when_poor: bool,
@@ -374,6 +377,11 @@ impl Round {
         self.end.as_ref()
     }
 
+    /// The warehouse was full in this visit.
+    pub fn storage_full(&self) -> bool {
+        self.st.as_ref().is_some_and(|st| st.given_up.contains(&Thing::StorageFull))
+    }
+
     /// NPCs left undone, as `Town::services` keys.
     pub fn left_undone(&self) -> &[&'static str] {
         &self.undone
@@ -499,7 +507,7 @@ impl Round {
             let names: Vec<&str> = self.undone.iter().map(|r| npc_name(r)).collect();
             log.push(format!("town: left undone: {}", names.join(", ")));
         }
-        let end = if leave || low.is_empty() || s.leveling || (self.hunt_when_poor && poor) {
+        let end = if leave || self.only.is_some() || low.is_empty() || s.leveling || (self.hunt_when_poor && poor) {
             if poor {
                 log.push("town: potions are still low for want of gold; leaving all the same".into());
             }
@@ -907,6 +915,9 @@ impl Round {
     fn job(&self, st: &State, role: &str, c: &Ctx, gid: Option<u32>) -> Option<Job> {
         let shop = gid.and(c.w.shop.as_ref());
         let r: &'static str = ORDER.iter().copied().find(|r| *r == role)?;
+        if self.only.is_some_and(|o| o != r) {
+            return None;
+        }
         match r {
             // A replaced piece is sold back before the next purchase.
             "smith" => self
@@ -1102,7 +1113,7 @@ impl Round {
         }
         for (slot, s) in carried(c) {
             let thing = Thing::Store(slot, s.ref_id);
-            let ok = stored(c, st.from_pet.get(&slot), s);
+            let ok = if self.store_all { keeper_stores(c, slot, s) } else { stored(c, st.from_pet.get(&slot), s) };
             if st.given_up.contains(&thing) || self.gear.wants(s.ref_id) || !ok {
                 continue;
             }
@@ -1176,6 +1187,19 @@ fn stored(c: &Ctx, from_pet: Option<&(u32, Purpose)>, s: &Slot) -> bool {
         Some((_, Purpose::Sell)) => false,
         None => town_rules::to_storage(&c.rules, s.ref_id, item, true) || c.rules.stone(s.ref_id, item),
     }
+}
+
+/// The gold storage character's own warehouse rule: everything it carries except what a keep rule
+/// protects and the first stack of what it uses itself (town_rules::own_need); the rest came from
+/// depositors. No canTrade check: its own warehouse takes untradeable items too. Should the game
+/// refuse one, the round's usual rule gives it up for the visit, as any warehouse refusal.
+fn keeper_stores(c: &Ctx, slot: u8, s: &Slot) -> bool {
+    let Some(item) = c.refs.item(s.ref_id) else { return false };
+    if c.rules.kept(s.ref_id, item) {
+        return false;
+    }
+    let first = !c.w.bag.range(c.w.equipment_slots..slot).any(|(_, x)| x.ref_id == s.ref_id);
+    !(first && town_rules::own_need(&c.rules, s.ref_id, item))
 }
 
 fn open_frame(npc: &Npc, c: &Ctx, stage: u8) -> Frame {
