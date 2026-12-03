@@ -332,13 +332,57 @@ pub fn load() -> GoldSettings {
 }
 
 pub fn save(s: &GoldSettings) -> Result<()> {
+    save_keeping(s, &Value::Null)
+}
+
+/// gold-storage.json as it is, with the fields a newer deck wrote that this build does not know
+/// (an empty object when there is none).
+pub fn raw() -> Value {
+    settings_path()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
+}
+
+/// The fields of `extra` this build does not know (plain values only, not the dialog's own
+/// `characters` and `warning`), kept beside the settings: a deck newer than this nix-fleet sends
+/// its settings whole, and they come back unchanged in the status.
+pub fn unknown_fields(extra: &Value) -> serde_json::Map<String, Value> {
+    let known = GoldSettings::default().json();
+    extra
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| known.get(k.as_str()).is_none() && !matches!(k.as_str(), "characters" | "warning") && k.len() <= 64)
+        .filter(|(_, v)| v.is_boolean() || v.is_number() || v.as_str().is_some_and(|s| s.len() <= 1024))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// The settings whole, as the deck and nix-fleet compare them: load() and the fields this build
+/// does not know, as they are in the file.
+pub fn settings_json() -> Value {
+    let mut doc = unknown_fields(&raw());
+    if let Value::Object(known) = load().json() {
+        doc.extend(known);
+    }
+    Value::Object(doc)
+}
+
+/// save, keeping `extra`'s fields this build does not know (unknown_fields).
+pub fn save_keeping(s: &GoldSettings, extra: &Value) -> Result<()> {
     s.check()?;
     let Some(file) = settings_path() else { bail!("LOCALAPPDATA is not set") };
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    let mut doc = unknown_fields(extra);
+    if let Value::Object(known) = s.json() {
+        doc.extend(known);
+    }
     let tmp = file.with_extension(format!("json.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_string_pretty(&s.json())?)?;
+    std::fs::write(&tmp, serde_json::to_string_pretty(&Value::Object(doc))?)?;
     std::fs::rename(&tmp, &file)?;
     Ok(())
 }

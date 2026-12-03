@@ -816,7 +816,7 @@ impl Fleet {
 
     /// The Gold storage dialog (exchange.rs): the deck's settings and the deck's character names.
     pub fn gold_settings(&self) -> Value {
-        let mut v = crate::exchange::load().json();
+        let mut v = crate::exchange::settings_json();
         let names: Vec<String> = saved_accounts().unwrap_or_default().into_iter().map(|a| if a.character.is_empty() { a.label } else { a.character }).collect();
         v["characters"] = json!(names);
         v
@@ -828,7 +828,7 @@ impl Fleet {
         let before = crate::exchange::load();
         let mut s = crate::exchange::GoldSettings::from_json(v);
         s.storage = s.storage.trim().to_string();
-        crate::exchange::save(&s)?;
+        crate::exchange::save_keeping(&s, v)?;
         let mut notes = vec![];
         let mut mark = |name: &str, on: bool| {
             if name.is_empty() || crate::profile_edit::load_record(name).is_err() {

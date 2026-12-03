@@ -476,3 +476,59 @@ pub fn merge_stock(local: &serde_json::Value, server: &serde_json::Value, names:
     };
     json!({ "rows": pick("rows"), "characters": pick("characters") })
 }
+
+// ───────────────────── the deck's settings, sent to the server ─────────────────────
+
+/// Gold storage and alert settings live in this deck: when characters run on the server, they are
+/// sent there on each save, after a Move to VPS, and again when the server's differ (at most this
+/// often, so a server that keeps refusing is not asked on every poll).
+pub const SETTINGS_PUSH_EVERY: Duration = Duration::from_secs(60);
+
+/// Whether to send the settings again: never sent, or the last try is `SETTINGS_PUSH_EVERY` old.
+pub fn push_due(last_try: Option<Instant>, now: Instant) -> bool {
+    last_try.is_none_or(|t| now.saturating_duration_since(t) >= SETTINGS_PUSH_EVERY)
+}
+
+/// Whether the server's gold storage settings (its `/api/status` `goldStorage`) differ from this
+/// deck's (Fleet::gold_settings): every field the deck has, the server's unknown ones included.
+/// A server that does not send its settings (an older nix-fleet) counts as different.
+pub fn gold_differs(local: &serde_json::Value, server: &serde_json::Value) -> bool {
+    let Some(theirs) = server["settings"].as_object() else { return true };
+    local.as_object().into_iter().flatten().filter(|(k, _)| !matches!(k.as_str(), "characters" | "warning")).any(|(k, v)| theirs.get(k) != Some(v))
+}
+
+/// The alert settings as the deck and the server compare them (Fleet::alert_settings without the
+/// webhook): the kinds this deck shows that are off, the watchdog, and a short hash of the webhook
+/// so it is never sent back.
+pub fn alert_view(a: &serde_json::Value) -> serde_json::Value {
+    use sha2::{Digest, Sha256};
+    let webhook = a["webhook"].as_str().unwrap_or("").trim();
+    let hash = if webhook.is_empty() { String::new() } else { Sha256::digest(webhook.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect() };
+    let mut off: Vec<u64> = a["off"].as_array().into_iter().flatten().filter_map(|k| k.as_u64()).filter(|k| crate::alerts::KINDS.iter().any(|(s, _)| u64::from(*s) == *k)).collect();
+    off.sort_unstable();
+    off.dedup();
+    serde_json::json!({
+        "webhookHash": hash, "off": off,
+        "watchdogOn": a["watchdogOn"], "watchdogMinutes": a["watchdogMinutes"], "watchdogAction": a["watchdogAction"],
+    })
+}
+
+/// What the deck sends to the server's `/api/alert-settings`: the webhook, the kinds off and the
+/// watchdog (Fleet::save_alert_settings's fields). Telegram stays the server's own.
+pub fn alert_body(a: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "webhook": a["webhook"].as_str().unwrap_or(""), "off": alert_view(a)["off"],
+        "watchdogOn": a["watchdogOn"], "watchdogMinutes": a["watchdogMinutes"], "watchdogAction": a["watchdogAction"],
+    })
+}
+
+/// The dialog's note when the settings could not be sent: saved here either way.
+pub fn push_hint(host: &str, why: &str) -> String {
+    if why.contains("(404)") {
+        format!("Saved here. The nix-fleet on {host} is too old for these settings: update it (Server → Set up server).")
+    } else if why.contains("(400)") {
+        format!("Saved here, but {host} refused them: {why}")
+    } else {
+        format!("Saved here. {host} could not be reached; they are sent again within a minute ({why}).")
+    }
+}

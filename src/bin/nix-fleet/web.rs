@@ -7,7 +7,8 @@
 //!   inline script or style, no other origin.
 //! - `GET /api/status`: status.json's content plus gold per hour and fleet totals. `?view=1` (NIX
 //!   Deck) adds per character its `view`: the snapshot row NIX Deck shows for its own characters
-//!   (fleet::remote_row, without the map's monsters and the bot's events). `&detail=<account id>`
+//!   (fleet::remote_row, without the map's monsters and the bot's events), and `alertSettings`
+//!   (as `/api/alert-settings`); `goldStorage.settings` is gold-storage.json whole. `&detail=<account id>`
 //!   adds `detail`, that character's `/api/account` answer, so NIX Deck needs one call per poll;
 //!   `&chat=1` its chat too.
 //! - `GET /api/account?id=<account id>[&chat=1]`: one character's detail, read only: `{id, row,
@@ -21,6 +22,13 @@
 //! - `GET /api/storage?id=<account id>`: that character's stock file (storage and bag).
 //! - `GET /api/drops`: today's Moon and Sun pickups across the fleet, from the logs.
 //! - `GET /icon/<path>.png`: a game item icon (no token: public game art, from the asset packs).
+//! - `GET /api/gold-storage`: gold-storage.json whole (exchange::settings_json).
+//! - `GET /api/alert-settings`: the alert settings without the webhook (server::alert_view: a
+//!   short hash of it instead).
+//! - `POST /api/gold-storage` `{storage, trigger, keep, allow, ...}`: NIX Deck's gold storage
+//!   settings, saved as its dialog saves them (Fleet::save_gold_settings); unknown fields are kept.
+//! - `POST /api/alert-settings` `{webhook, off, watchdogOn, watchdogMinutes, watchdogAction}`: NIX
+//!   Deck's alert settings (Fleet::save_alert_settings). Telegram stays this server's own.
 //! - `POST /api/action` `{"action": "start"|"stop"|"restart"|"deposit", "id": "<account id>"|"*"}`.
 //!   Deposit is the deck's "Deposit gold now" (Fleet::deposit_now, gold-storage.json).
 //! - `POST /api/accounts` `{"accounts": [{"row": {...}, "profile": "<text>"|null, "stock": "<text>"|null}], "start": bool}`:
@@ -390,11 +398,59 @@ async fn route(web: &Arc<Web>, req: &Request, peer: SocketAddr) -> (u16, &'stati
         }
         ("GET", "/api/drops") => json_reply(200, drops(web)),
         ("GET", "/api/storages") => json_reply(200, storages(web)),
-        (_, "/api/status" | "/api/log" | "/api/action" | "/api/storage" | "/api/storages" | "/api/drops" | "/api/accounts" | "/api/accounts/remove" | "/api/account" | "/api/profile" | "/api/stock") => {
+        ("GET", "/api/gold-storage") => json_reply(200, nix_native::exchange::settings_json()),
+        ("GET", "/api/alert-settings") => json_reply(200, nix_native::server::alert_view(&web.fleet.alert_settings())),
+        ("POST", p @ ("/api/gold-storage" | "/api/alert-settings")) => {
+            let body = match post_json(req, peer) {
+                Ok(b) if b.is_object() => b,
+                Ok(_) => return err(400, "send a JSON object"),
+                Err((code, why)) => return err(code, why),
+            };
+            let _one = web.edits.lock().await;
+            let saved = if p == "/api/gold-storage" { save_gold(web, &body, peer) } else { save_alerts(web, &body, peer) };
+            match saved {
+                Ok(v) => json_reply(200, v),
+                Err(e) => err(400, &format!("{e:#}")),
+            }
+        }
+        (
+            _,
+            "/api/status" | "/api/log" | "/api/action" | "/api/storage" | "/api/storages" | "/api/drops" | "/api/accounts" | "/api/accounts/remove" | "/api/account" | "/api/profile" | "/api/stock"
+            | "/api/gold-storage" | "/api/alert-settings",
+        ) => {
             err(405, "method not allowed")
         }
         _ => err(404, "not found"),
     }
+}
+
+/// NIX Deck's gold storage settings (Fleet::save_gold_settings: gold-storage.json, the storage
+/// character's goldStorage.on, running bots reload). Fields this build does not know are kept.
+fn save_gold(web: &Web, body: &Value, peer: SocketAddr) -> Result<Value> {
+    let mut v = web.fleet.save_gold_settings(body)?;
+    let storage = v["storage"].as_str().filter(|s| !s.is_empty()).unwrap_or("off").to_string();
+    println!("{} web {peer}: gold storage settings saved (storage {storage})", nix_native::logfile::iso_now());
+    if let Some(o) = v.as_object_mut() {
+        o.remove("characters");
+    }
+    Ok(v)
+}
+
+/// NIX Deck's alert settings (Fleet::save_alert_settings: the Discord webhook, the kinds off, the
+/// watchdog). Telegram is not touched; the answer never carries the webhook.
+fn save_alerts(web: &Web, body: &Value, peer: SocketAddr) -> Result<Value> {
+    let keys = ["webhook", "off", "watchdogOn", "watchdogMinutes", "watchdogAction"];
+    let given: serde_json::Map<String, Value> = body.as_object().into_iter().flatten().filter(|(k, _)| keys.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let a = web.fleet.save_alert_settings(&Value::Object(given))?;
+    let view = nix_native::server::alert_view(&a);
+    println!(
+        "{} web {peer}: alert settings saved (webhook {}, {} kind(s) off, watchdog {})",
+        nix_native::logfile::iso_now(),
+        if view["webhookHash"] == "" { "none" } else { "set" },
+        view["off"].as_array().map_or(0, Vec::len),
+        if a["watchdogOn"] == true { "on" } else { "off" },
+    );
+    Ok(view)
 }
 
 /// A POST's JSON body, refused when it comes from another page (CSRF: a browser POST carries
@@ -502,9 +558,12 @@ fn detail(web: &Web, snap: &Value, id: &str, chat: bool) -> Value {
 }
 
 /// The status file's content, plus gold per hour, the fleet's totals and, with `view`, each
-/// character's view.
+/// character's view and the alert settings (without the webhook), for NIX Deck to compare.
 fn status(web: &Web, snap: &Value, view: bool) -> Value {
     let mut s = crate::status_from(snap, &web.ids_now(), web.started, view);
+    if view {
+        s["alertSettings"] = nix_native::server::alert_view(&web.fleet.alert_settings());
+    }
     let (mut gold, mut gph, mut deaths, mut kills) = (0i64, 0f64, 0i64, 0i64);
     for a in s["accounts"].as_array_mut().into_iter().flatten() {
         gold += a["gold"].as_i64().unwrap_or(0);

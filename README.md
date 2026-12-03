@@ -135,7 +135,13 @@ computer's `ssh` (built into Windows 10/11, macOS and Linux) with a key: no pass
 A character never runs in both places: a moved one is listed in `remote.json` and this deck refuses to start it.
 On the server the logins are in `<folder>/data/accounts.json`, readable by your server user only but **not
 encrypted** (as with `nix-export`). The control page listens on the server's `127.0.0.1` only; its token stays
-there (`nix-fleet call` reads it). Gold storage, alert and Telegram settings are not moved: set them up there.
+there (`nix-fleet call` reads it).
+
+While characters run on the server, this deck's **Gold storage** and **Alerts / Watchdog** settings (the Discord
+webhook, the kinds off, the watchdog) are the server's too: they are sent there on every save, after each move, and
+again when the server's differ (at most once a minute), so a change made on the server is overwritten. When the server
+cannot be reached the dialog says so; they are saved here and sent once it answers. Telegram is set up on the server
+and stays its own. After the last character comes back, the server keeps the settings it had.
 
 ## Game files
 

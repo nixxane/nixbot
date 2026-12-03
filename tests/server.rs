@@ -253,3 +253,63 @@ fn call_failures_in_words() {
     assert!(refused.starts_with("vps-a: nix-fleet does not answer"), "{refused}");
     assert!(server::call_failure(&s, &output(Some(255), "Permission denied (publickey).")).contains("refused the key"));
 }
+
+/// The deck's gold storage and alert settings on the server: when to send them again.
+#[test]
+fn settings_sent_again_when_they_differ() {
+    let local = json!({ "storage": "Keeper", "trigger": 5000, "keep": 1000, "allow": "", "items": true, "keepFree": 12, "characters": ["Here"] });
+    let same = json!({ "on": true, "settings": { "storage": "Keeper", "trigger": 5000, "keep": 1000, "allow": "", "items": true, "keepFree": 12 } });
+    assert!(!server::gold_differs(&local, &same), "the dialog's character list is not compared");
+    // A field the server has and this deck does not know is the server's business.
+    let mut more = same.clone();
+    more["settings"]["future"] = json!(1);
+    assert!(!server::gold_differs(&local, &more));
+    for (k, v) in [("storage", json!("Other")), ("trigger", json!(6000)), ("keep", json!(0)), ("items", json!(false))] {
+        let mut changed = same.clone();
+        changed["settings"][k] = v;
+        assert!(server::gold_differs(&local, &changed), "{k}");
+    }
+    let mut lost = same.clone();
+    lost["settings"].as_object_mut().unwrap().remove("keepFree");
+    assert!(server::gold_differs(&local, &lost), "a field the server dropped");
+    // An older nix-fleet sends no settings: different (sending tells the player to update it).
+    assert!(server::gold_differs(&local, &json!({ "on": false })));
+    assert!(server::gold_differs(&local, &Value::Null));
+
+    // Alerts: compared without the webhook, which never comes back; kinds this deck does not show
+    // are left out, the order does not count.
+    let a = json!({ "webhook": "https://discord.com/api/webhooks/1/abc", "off": [6, 0, 6, 200], "watchdogOn": true, "watchdogMinutes": 10, "watchdogAction": 0, "kinds": [] });
+    let v = server::alert_view(&a);
+    assert_eq!(v["off"], json!([0, 6]));
+    assert_eq!(v["webhookHash"].as_str().unwrap().len(), 16);
+    assert!(!v.to_string().contains("abc"), "{v}");
+    let mut b = a.clone();
+    b["off"] = json!([0, 6]);
+    assert_eq!(server::alert_view(&b), v);
+    b["webhook"] = json!("https://discord.com/api/webhooks/1/abd");
+    assert_ne!(server::alert_view(&b), v, "another webhook");
+    b["webhook"] = json!("");
+    assert_eq!(server::alert_view(&b)["webhookHash"], "");
+    b["webhook"] = a["webhook"].clone();
+    b["watchdogMinutes"] = json!(11);
+    assert_ne!(server::alert_view(&b), v);
+    // What goes to the server: the webhook in full (over ssh's stdin), no kinds list, no Telegram.
+    let body = server::alert_body(&a);
+    assert_eq!(body, json!({ "webhook": "https://discord.com/api/webhooks/1/abc", "off": [0, 6], "watchdogOn": true, "watchdogMinutes": 10, "watchdogAction": 0 }));
+
+    // At most once a minute, also while the server keeps failing.
+    let t0 = std::time::Instant::now();
+    assert!(server::push_due(None, t0));
+    assert!(!server::push_due(Some(t0), t0));
+    assert!(!server::push_due(Some(t0), t0 + std::time::Duration::from_secs(59)));
+    assert!(server::push_due(Some(t0), t0 + server::SETTINGS_PUSH_EVERY));
+    assert!(!server::push_due(Some(t0 + std::time::Duration::from_secs(5)), t0), "a clock read before the try");
+
+    // The dialog's note: an older nix-fleet (404) is told apart from an unreachable server.
+    let old = server::push_hint("vps.example", "vps.example: not found (404)");
+    assert!(old.contains("update it") && old.starts_with("Saved here"), "{old}");
+    let down = server::push_hint("vps.example", "ssh: connect timed out");
+    assert!(down.contains("could not be reached") && down.contains("again"), "{down}");
+    let refused = server::push_hint("vps.example", "vps.example: That is not a character name. (400)");
+    assert!(refused.contains("refused them") && refused.contains("not a character name"), "{refused}");
+}
