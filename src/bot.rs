@@ -173,6 +173,9 @@ pub struct Bot {
     pub(crate) move_check: Option<Instant>,
     /// A leveling walk that gave up is tried again from this time.
     pub(crate) walk_retry: Option<Instant>,
+    /// When a walk to the hunting spot that found no way last sent the character to town by return
+    /// scroll to set out again (trips.rs walk_rescue): another such give-up soon after parks.
+    pub(crate) walk_rescued: Option<Instant>,
     /// The scroll use awaiting its buff, tries, the next try, and the note last logged.
     pub(crate) speed_pending: Option<Instant>,
     pub(crate) speed_tries: u32,
@@ -424,6 +427,7 @@ impl Bot {
             move_failed: HashMap::new(),
             move_check: None,
             walk_retry: None,
+            walk_rescued: None,
             speed_pending: None,
             speed_tries: 0,
             speed_next: None,
@@ -1250,7 +1254,13 @@ impl Bot {
                         self.event(format!("leveling: could not walk to a spot ({why}); trying again in a minute"));
                         return out;
                     }
-                    if self.travel.take().is_some() {
+                    let travelling = self.travel.take().is_some();
+                    // Out in the field with no walkable way on: by return scroll to town and out
+                    // again from there, before parking.
+                    if trips::walk_rescue(self, w, refs, &why, now) {
+                        return out;
+                    }
+                    if travelling {
                         self.park(&format!("travel stopped: walk: {why}"));
                     } else {
                         self.park(&format!("walk stopped: {why}"));

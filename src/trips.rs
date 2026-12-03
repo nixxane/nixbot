@@ -400,7 +400,8 @@ pub(crate) fn to_town(bot: &mut Bot, w: &World, refs: &RefView, cause: TripCause
         bot.trips.trip = Some((cause, why.to_string()));
         return;
     }
-    if cause.key() == "potions" {
+    // Only potions to drink make it a park: a trip for cure pills alone waits as the others do.
+    if cause.key() == "potions" && town::short_of_potions(&bot.profile.town, w, refs) {
         bot.event(format!("no return scroll and no walk into town for: {why}"));
         bot.park_supply("no return scroll for the trip to town for potions");
     } else {
@@ -409,6 +410,25 @@ pub(crate) fn to_town(bot: &mut Bot, w: &World, refs: &RefView, cause: TripCause
         }
         bot.event(format!("no way to town (no return scroll): {why}; hunting on, tried again in {HOLD_MINUTES} minutes"));
     }
+}
+
+/// A second walk that finds no way within this long of the last rescue parks (no scroll after
+/// scroll from a place the routes cannot leave).
+pub(crate) const RESCUE_AGAIN: Duration = Duration::from_secs(30 * 60);
+
+/// A walk to the hunting spot, or a travel's walk, that found no way on from out in the field (a
+/// river, a cliff, a map that disagrees with the ground): instead of parking there, a return scroll
+/// to town, whose round then sets out for the spot again. Once: a second give-up within
+/// RESCUE_AGAIN parks as before, and so does one inside a town or without a way to town. True when
+/// the character is on its way to town.
+pub(crate) fn walk_rescue(bot: &mut Bot, w: &World, refs: &RefView, why: &str, now: Instant) -> bool {
+    if town::detect_town(&w.me.pos).is_some() || bot.walk_rescued.is_some_and(|t| now.saturating_duration_since(t) < RESCUE_AGAIN) {
+        return false;
+    }
+    bot.walk_rescued = Some(now);
+    to_town(bot, w, refs, TripCause::Stuck, &format!("no way to the hunting spot from here ({why}): back to town to set out again"), now);
+    // By scroll (Recalling), or walking into the home town nearby.
+    bot.mode != Mode::Hunting || bot.walk.is_some()
 }
 
 /// A trip by return scroll under way (`Bot::scroll`): the scroll's use, then the wait for the town. A
@@ -770,12 +790,84 @@ mod tests {
         w.bag.remove(&SLOT);
         let t0 = Instant::now();
         let mut b = bot(spot());
+        // 15 HP potions in the bag, at their low mark.
+        b.profile.town.supplies = vec![town::Supply { kind: "hp", ref_id: HP, low: 15, target: 200 }];
         to_town(&mut b, &w, &r, POTIONS, "HP potions low", t0);
         assert!(matches!(b.mode, Mode::Parked(_)) && b.supply_parked, "{:?}", b.mode);
         let mut b = bot(spot());
         to_town(&mut b, &w, &r, FULL, "full", t0);
         assert_eq!(b.mode, Mode::Hunting);
         assert!(b.events.iter().any(|e| e.contains("10 minutes")), "{:?}", b.events);
+    }
+
+    #[test]
+    fn a_potions_trip_for_cure_pills_alone_waits_without_a_scroll() {
+        let r = refs();
+        let mut w = world(spot());
+        w.bag.remove(&SLOT);
+        let t0 = Instant::now();
+        let mut b = bot(spot());
+        // HP potions above their low mark; cure pills wanted and none in the bag.
+        b.profile.town.supplies = vec![town::Supply { kind: "hp", ref_id: HP, low: 5, target: 200 }, town::Supply { kind: "cure", ref_id: 58, low: 10, target: 100 }];
+        assert_eq!(town::low_supply(&b.profile.town, &w, &r).map(|x| x.kind), Some("cure"));
+        to_town(&mut b, &w, &r, POTIONS, "cure pills low", t0);
+        assert_eq!(b.mode, Mode::Hunting, "{:?}", b.events);
+        assert!(!b.supply_parked);
+        assert!(b.events.iter().any(|e| e.contains("hunting on") && e.contains("10 minutes")), "{:?}", b.events);
+        // The potions reason is held: no trip for it again at once.
+        let mut s = b.profile.town.clone();
+        s.enabled = true;
+        let rules = town::ItemRules { settings: &s, by_item: &b.profile.pickup.rules };
+        let c = town::Ctx { w: &w, refs: &r, nav: None, s: &s, rules, now: t0 + Duration::from_secs(1) };
+        assert_eq!(b.trip_reasons.due(&c), None);
+    }
+
+    #[test]
+    fn a_walk_with_no_way_goes_to_town_once_then_parks() {
+        let r = refs();
+        let w = world(spot());
+        let mut b = bot(spot());
+        let t0 = Instant::now();
+        assert!(walk_rescue(&mut b, &w, &r, "no walkable route", t0));
+        assert!(matches!(b.mode, Mode::Recalling { revived: false, .. }) && b.scroll.is_some(), "{:?}", b.mode);
+        assert_eq!(b.trips.trip.as_ref().map(|t| t.0), Some(TripCause::Stuck));
+        assert!(b.events.iter().any(|e| e.contains("no way to the hunting spot from here (no walkable route)")), "{:?}", b.events);
+        // Back out and stuck again soon after: no second scroll (the caller parks).
+        b.mode = Mode::Hunting;
+        b.scroll = None;
+        b.trips.trip = None;
+        assert!(!walk_rescue(&mut b, &w, &r, "no walkable route", t0 + RESCUE_AGAIN - Duration::from_secs(1)));
+        assert_eq!(b.mode, Mode::Hunting);
+        assert!(b.scroll.is_none());
+        // Long after: rescued again.
+        assert!(walk_rescue(&mut b, &w, &r, "no walkable route", t0 + RESCUE_AGAIN + Duration::from_secs(1)));
+        // Inside a town: none.
+        let mut b = bot(spot());
+        assert!(!walk_rescue(&mut b, &world(hotan()), &r, "no walkable route", t0));
+        assert_eq!(b.mode, Mode::Hunting);
+        // No return scroll: none.
+        let mut w = world(spot());
+        w.bag.remove(&SLOT);
+        let mut b = bot(spot());
+        assert!(!walk_rescue(&mut b, &w, &r, "no walkable route", t0));
+        assert_eq!(b.mode, Mode::Hunting);
+    }
+
+    #[test]
+    fn short_of_potions_counts_drinks_only() {
+        let r = refs();
+        let w = world(spot());
+        let hp = |low| town::Supply { kind: "hp", ref_id: HP, low, target: 200 };
+        let cure = town::Supply { kind: "cure", ref_id: 58, low: 10, target: 100 };
+        let mut s = town::TownSettings { enabled: true, supplies: vec![hp(5), cure], ..Default::default() };
+        assert!(!town::short_of_potions(&s, &w, &r), "cure pills alone");
+        s.supplies[0] = hp(15);
+        assert!(town::short_of_potions(&s, &w, &r), "HP potions at their low mark");
+        // A broke leveler buys none: never short (low_supply is off for it too).
+        s.leveling = true;
+        let mut poor = world(spot());
+        poor.me.gold = town::LEVELING_POTION_GOLD - 1;
+        assert!(!town::short_of_potions(&s, &poor, &r));
     }
 
     // ── 3.4 ──

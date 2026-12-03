@@ -302,6 +302,17 @@ pub fn low_supply<'a>(s: &'a TownSettings, w: &World, refs: &RefView) -> Option<
     s.supplies.iter().find(|x| supply_count(s, w, refs, x) <= x.low)
 }
 
+/// At or under the low mark of something to drink (HP, MP or vigor potions), counted as
+/// `low_supply` counts. Cure pills and other supplies alone are not: a potions trip with no return
+/// scroll parks the character only when this is true, else it hunts on and the trip waits like any
+/// other (trips.rs to_town). A broke leveler that never had cure pills parked for good before.
+pub fn short_of_potions(s: &TownSettings, w: &World, refs: &RefView) -> bool {
+    if s.leveling && w.me.gold < LEVELING_POTION_GOLD {
+        return false;
+    }
+    s.supplies.iter().filter(|x| matches!(x.kind, "hp" | "mp" | "vigor")).any(|x| supply_count(s, w, refs, x) <= x.low)
+}
+
 /// A supply's count: its own item, or (leveling) every potion of its kind.
 pub fn supply_count(s: &TownSettings, w: &World, refs: &RefView, x: &Supply) -> u32 {
     let lane = match x.kind {
