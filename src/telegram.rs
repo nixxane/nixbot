@@ -27,7 +27,7 @@ const QUIET_FOR: Duration = Duration::from_secs(10 * 60);
 
 pub const HELP: &str = "<b>NIX fleet</b>\n\
 /status · who is in, by phase, parked and failed\n\
-/gold · storage, on characters, picked up\n\
+/gold · storage, on characters, earned\n\
 /deposit [name|all] · deposit gold now (all by default)\n\
 /restart &lt;name|parked|failed|all&gt;\n\
 /stop &lt;name|all&gt; · asks to confirm\n\
@@ -512,7 +512,7 @@ fn name_of(a: &Value) -> String {
     a["character"].as_str().filter(|n| !n.is_empty()).or(a["label"].as_str()).unwrap_or("?").to_string()
 }
 
-/// Gold: (storage character's gold on hand, gold on the others, picked up since start).
+/// Gold: (storage character's gold on hand, gold on the others, earned since start).
 fn gold_sums(status: &Value) -> (i64, i64, i64) {
     let (mut storage, mut chars, mut picked) = (0, 0, 0);
     for a in status["accounts"].as_array().into_iter().flatten() {
@@ -578,7 +578,8 @@ pub fn status_text(status: &Value, warehouse: Option<i64>) -> String {
     out.trim_end().to_string()
 }
 
-/// `/gold`: storage, on characters, total, and what the characters picked up since the start.
+/// `/gold`: storage, on characters, total, and what the characters earned since the start: pickups
+/// and sales less costs (gold handed to the storage character still counts, stats.rs handed).
 pub fn gold_text(status: &Value, warehouse: Option<i64>) -> String {
     let (on_hand, chars, picked) = gold_sums(status);
     let storage = on_hand + warehouse.unwrap_or(0);
@@ -591,7 +592,7 @@ pub fn gold_text(status: &Value, warehouse: Option<i64>) -> String {
     out.push_str(&format!("<b>total: {}</b>\n", group_digits(storage + chars)));
     let hours = status["uptimeS"].as_f64().unwrap_or(0.0) / 3600.0;
     let rate = if hours >= 0.25 { format!(" ({}/h)", group_digits((picked as f64 / hours).round() as i64)) } else { String::new() };
-    out.push_str(&format!("picked up since start: {}{rate}", group_digits(picked)));
+    out.push_str(&format!("earned since start: {}{rate}", group_digits(picked)));
     out
 }
 

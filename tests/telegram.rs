@@ -182,7 +182,7 @@ fn status_and_gold_texts() {
     assert!(t.contains("<b>Cee</b> failed: wrong password"), "{t}");
     let g = tg::gold_text(&s, Some(1_000_000_000));
     assert!(g.contains("total: 1,053,000,000"), "{g}");
-    assert!(g.contains("picked up since start: 600,000 (300,000/h)"), "{g}");
+    assert!(g.contains("earned since start: 600,000 (300,000/h)"), "{g}");
 }
 
 #[test]
