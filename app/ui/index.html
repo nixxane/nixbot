@@ -157,6 +157,8 @@
   .box .f input[type=text], .box .f input[type=password] { width: 230px; }
   .box .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
   .box .actions .left { margin-right: auto; }
+  .ask { z-index: 30; }
+  .ask p { margin: 0; white-space: pre-wrap; font-size: 13px; }
   .box .msg { min-height: 18px; font-size: 12px; color: var(--bad); margin-top: 6px; }
   .box .list { max-height: 300px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; margin: 6px 0; }
   .tools { display: flex; gap: 8px; margin-bottom: 8px; }
@@ -199,6 +201,7 @@
   </section>
 </main>
 <div id="modal" class="modal" hidden><div class="box" id="modalbox"></div></div>
+<div id="ask" class="modal ask" hidden><div class="box" id="askbox" role="alertdialog" aria-modal="true"></div></div>
 <div id="tipjar" class="tipjar" role="status" hidden></div>
 <script>
 const tauri = window.__TAURI__;
@@ -1120,6 +1123,23 @@ document.addEventListener("change", async e => {
 
 // ───────────── Dialogs: account add/edit/remove, copy settings ─────────────
 const modal = { close() { $("modal").hidden = true; $("modalbox").innerHTML = ""; } };
+// The page's own confirm() and alert(): the macOS window (WKWebView) answers confirm() with false and shows
+// no alert(), so these ask in a box above everything else. One at a time; Escape or a click beside it cancels.
+let asking = Promise.resolve();
+function ask(text, cancel = true) {
+  const shown = asking.then(() => new Promise(done => {
+    $("askbox").innerHTML = `<p>${esc(text)}</p><div class="actions">${cancel ? "<button data-ask>Cancel</button>" : ""}<button class="primary" data-ask="ok">OK</button></div>`;
+    $("ask").hidden = false;
+    $("askbox").querySelector(".primary").focus();
+    const end = ok => { $("ask").hidden = true; $("askbox").innerHTML = ""; $("ask").onclick = null; document.removeEventListener("keydown", key, true); done(ok); };
+    const key = e => { if (e.key === "Escape") { e.stopPropagation(); end(false); } };
+    document.addEventListener("keydown", key, true);
+    $("ask").onclick = e => { const b = e.target.closest("[data-ask]"); if (b) end(b.dataset.ask === "ok"); else if (e.target === $("ask")) end(false); };
+  }));
+  asking = shown;
+  return shown;
+}
+const tell = text => ask(String(text), false).then(() => undefined);
 function openAccount(a) {
   const f = (id, label, value = "", type = "text", ph = "") => `<div class="f"><label for="${id}">${label}</label><input type="${type}" id="${id}" value="${esc(value)}" placeholder="${esc(ph)}" maxlength="64" autocomplete="off"></div>`;
   $("modalbox").innerHTML = `<h3>${a ? "Edit account" : "Add account"}</h3>
@@ -1212,19 +1232,21 @@ async function moveToVps(ids) {
   if (vpsBusy || !ids.length) return;
   const names = ids.map(id => snap.accounts.find(a => a.id === id)).filter(Boolean).map(a => a.character || a.label);
   const running = ids.filter(id => snap.accounts.find(a => a.id === id)?.running).length;
-  if (!confirm(`Move ${names.length === 1 ? names[0] : plural(names.length, "character")} to ${snap.server}?\n\n${names.length > 1 ? names.join(", ") + "\n\n" : ""}${running ? `${plural(running, "character")} running here will leave the world first. ` : ""}${names.length === 1 ? "It then runs on the server, and this deck will not start it until you bring it back." : "They then run on the server, and this deck will not start them until you bring them back."}`)) return;
-  vpsBusy = true; document.body.style.cursor = "progress";
-  try { const r = await invoke("server_move", { ids }); vps.at = 0; pollVps(); alert(`Moved to ${r.host}: ${r.moved.join(", ")}`); }
-  catch (err) { alert(String(err)); }
+  vpsBusy = true; // the question waits now, so a second click must not ask again
+  if (!await ask(`Move ${names.length === 1 ? names[0] : plural(names.length, "character")} to ${snap.server}?\n\n${names.length > 1 ? names.join(", ") + "\n\n" : ""}${running ? `${plural(running, "character")} running here will leave the world first. ` : ""}${names.length === 1 ? "It then runs on the server, and this deck will not start it until you bring it back." : "They then run on the server, and this deck will not start them until you bring them back."}`)) { vpsBusy = false; return; }
+  document.body.style.cursor = "progress";
+  try { const r = await invoke("server_move", { ids }); vps.at = 0; pollVps(); tell(`Moved to ${r.host}: ${r.moved.join(", ")}`); }
+  catch (err) { tell(err); }
   finally { vpsBusy = false; document.body.style.cursor = ""; if (!tauri) render(); }
 }
 async function bringBack(ids) {
   if (vpsBusy || !ids.length) return;
   const names = ids.map(id => snap.accounts.find(a => a.id === id)).filter(Boolean).map(a => a.character || a.label);
-  if (!confirm(`Bring ${names.length === 1 ? names[0] : plural(names.length, "character")} back from ${snap.server}?\n\n${names.length === 1 ? "It leaves the world there and is removed from the server (its settings come back with it). Start it here afterwards." : "They leave the world there and are removed from the server (their settings come back with them). Start them here afterwards."}`)) return;
-  vpsBusy = true; document.body.style.cursor = "progress";
-  try { const r = await invoke("server_bring_back", { ids }); ids.forEach(id => vps.rows.delete(id)); if (r.failed?.length) alert(`Some stayed on ${r.host}: ${r.failed.join("; ")}`); }
-  catch (err) { alert(String(err)); }
+  vpsBusy = true; // the question waits now, so a second click must not ask again
+  if (!await ask(`Bring ${names.length === 1 ? names[0] : plural(names.length, "character")} back from ${snap.server}?\n\n${names.length === 1 ? "It leaves the world there and is removed from the server (its settings come back with it). Start it here afterwards." : "They leave the world there and are removed from the server (their settings come back with them). Start them here afterwards."}`)) { vpsBusy = false; return; }
+  document.body.style.cursor = "progress";
+  try { const r = await invoke("server_bring_back", { ids }); ids.forEach(id => vps.rows.delete(id)); if (r.failed?.length) tell(`Some stayed on ${r.host}: ${r.failed.join("; ")}`); }
+  catch (err) { tell(err); }
   finally { vpsBusy = false; document.body.style.cursor = ""; render(); }
 }
 // The server's rows (status, level, gold), asked over ssh every 8 s while this window is open
@@ -1291,7 +1313,7 @@ async function runAddExisting(id) {
   try {
     const added = await invoke("add_login_characters", { id, names, group: $("ae-group").value });
     modal.close(); if (tauri) snap = await invoke("snapshot"); render();
-    if (!added.length) alert("They were in the deck already.");
+    if (!added.length) tell("They were in the deck already.");
   } catch (err) { $("ae-msg").style.color = ""; $("ae-msg").textContent = String(err); }
 }
 async function openCreate(one) {
@@ -1375,7 +1397,7 @@ document.addEventListener("click", e => {
   if (b.dataset.ctx === "fromvps") bringBack([ctx.dataset.id]);
 }, true);
 document.addEventListener("keydown", e => { if (e.key === "Escape") ctx.hidden = true; });
-$("alertsbtn").addEventListener("click", () => openAlerts().catch(err => alert(err)));
+$("alertsbtn").addEventListener("click", () => openAlerts().catch(tell));
 $("statsbtn").addEventListener("click", () => { tab = "allstats"; render(); });
 $("statsview").addEventListener("click", async e => {
   const th = e.target.closest("[data-sort]");
@@ -1426,12 +1448,12 @@ $("accounts").addEventListener("drop", async e => {
   const byId = new Map(snap.accounts.map(a => [a.id, a]));
   snap.accounts = ids.map(id => byId.get(id)); byId.get(moved).group = group;
   render();
-  try { await invoke("reorder", { ids, moved, group }); } catch (err) { alert(err); if (tauri) { snap = await invoke("snapshot"); render(); } }
+  try { await invoke("reorder", { ids, moved, group }); } catch (err) { tell(err); if (tauri) { snap = await invoke("snapshot"); render(); } }
 });
-$("watchdogbtn").addEventListener("click", () => openWatchdog().catch(err => alert(err)));
-$("updatesbtn").addEventListener("click", () => openUpdates().catch(err => alert(err)));
-$("goldbtn").addEventListener("click", () => openGold().catch(err => alert(err)));
-$("serverbtn").addEventListener("click", () => openServer().catch(err => alert(err)));
+$("watchdogbtn").addEventListener("click", () => openWatchdog().catch(tell));
+$("updatesbtn").addEventListener("click", () => openUpdates().catch(tell));
+$("goldbtn").addEventListener("click", () => openGold().catch(tell));
+$("serverbtn").addEventListener("click", () => openServer().catch(tell));
 function openCopy(fromId) {
   const from = snap.accounts.find(x => x.id === fromId);
   const others = snap.accounts.filter(x => x.id !== fromId && x.character);
@@ -1460,7 +1482,7 @@ $("modal").addEventListener("click", async e => {
     return;
   }
   const ae = t.closest("[data-addexist]");
-  if (ae) return offerLoginCharacters(ae.dataset.addexist, null).catch(err => alert(err));
+  if (ae) return offerLoginCharacters(ae.dataset.addexist, null).catch(tell);
   if (t.closest("[data-aego]")) return runAddExisting(t.closest("[data-aego]").dataset.aego);
   const rm = t.closest("[data-acremove]");
   if (rm) {
@@ -1526,7 +1548,7 @@ $("modal").addEventListener("click", async e => {
     return;
   }
   if (t.closest("[data-svsetup]")) {
-    if (!confirm(`Set up ${snap.server || "the server"}? NIX Deck installs (or updates) nix-fleet there and starts or restarts its service; characters running there leave the world for a moment.`)) return;
+    if (!await ask(`Set up ${snap.server || "the server"}? NIX Deck installs (or updates) nix-fleet there and starts or restarts its service; characters running there leave the world for a moment.`)) return;
     $("sv-msg").textContent = ""; $("sv-status").textContent = "Setting up… (downloading on the server, up to a few minutes)";
     try { $("sv-status").textContent = await invoke("server_setup"); }
     catch (err) { $("sv-status").textContent = ""; $("sv-msg").textContent = String(err); }
@@ -1580,7 +1602,7 @@ document.addEventListener("click", async e => {
   if (va) {
     e.stopPropagation();
     try { await invoke("server_action", { action: va.dataset.vpsact, id: va.dataset.id }); vps.at = 0; setTimeout(pollVps, 1500); }
-    catch (err) { alert(String(err)); }
+    catch (err) { tell(err); }
     return;
   }
   const dep = e.target.closest("[data-deposit]");
@@ -1588,23 +1610,23 @@ document.addEventListener("click", async e => {
     e.stopPropagation();
     const said = await depositNow(dep.dataset.deposit.split(","));
     dep.title = said; const was = dep.textContent; dep.textContent = said.startsWith("Asked") ? "Asked ✓" : "Not asked"; setTimeout(() => { dep.textContent = was; }, 2500);
-    if (!said.startsWith("Asked")) alert(said);
+    if (!said.startsWith("Asked")) tell(said);
     return;
   }
   const t = e.target.closest("[data-start],[data-stop],[data-webopen],[data-webclose],[data-sel],[data-gstart],[data-gstop],[data-log]");
   if (!t) return;
-  if (t.dataset.log) { try { await invoke("open_log", { id: t.dataset.log }); } catch (err) { alert(err); } return; }
+  if (t.dataset.log) { try { await invoke("open_log", { id: t.dataset.log }); } catch (err) { tell(err); } return; }
   // Group start: one at a time, a moment apart (the login server limits bursts).
   if (t.dataset.gstart) return startInTurn(t.dataset.gstart.split(","));
   if (t.dataset.gstop) { for (const id of t.dataset.gstop.split(",")) await invoke("stop", { id }); return; }
-  if (t.dataset.start) { e.stopPropagation(); try { await invoke("start", { id: t.dataset.start }); } catch (err) { alert(err); } return; }
+  if (t.dataset.start) { e.stopPropagation(); try { await invoke("start", { id: t.dataset.start }); } catch (err) { tell(err); } return; }
   if (t.dataset.stop) { e.stopPropagation(); await invoke("stop", { id: t.dataset.stop }); return; }
   if (t.dataset.webopen || t.dataset.webclose) {
     e.stopPropagation();
     const id = t.dataset.webopen || t.dataset.webclose;
     if (webBusy.has(id)) return;
     webBusy.add(id); render();
-    try { await invoke(t.dataset.webopen ? "web_open" : "web_close", { id }); } catch (err) { alert(err); }
+    try { await invoke(t.dataset.webopen ? "web_open" : "web_close", { id }); } catch (err) { tell(err); }
     webBusy.delete(id); render();
     return;
   }
@@ -1620,16 +1642,16 @@ async function startInTurn(ids) {
 }
 // Every character not running, as the list shows them: group by group, top to bottom (skipped as
 // in a group's Start all: no saved login, on a VPS, in a game window).
-$("startall").addEventListener("click", () => {
+$("startall").addEventListener("click", async () => {
   const groups = new Map();
   for (const a of snap.accounts) { const k = ((a.group || "").trim() || "Accounts").toLowerCase(); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(a); }
   const ids = [...groups.values()].flat().filter(a => a.hasLogin && !a.remote && !a.running && !(snap.web || []).includes(a.id)).map(a => a.id);
-  if (!ids.length) return alert("Every character with a saved login is running already.");
-  if (ids.length >= 30 && !confirm(`Start ${ids.length} characters? The server takes one login every 6 seconds, so the last one starts in about ${Math.ceil(ids.length * 6 / 60)} minutes.`)) return;
+  if (!ids.length) return tell("Every character with a saved login is running already.");
+  if (ids.length >= 30 && !await ask(`Start ${ids.length} characters? The server takes one login every 6 seconds, so the last one starts in about ${Math.ceil(ids.length * 6 / 60)} minutes.`)) return;
   startInTurn(ids);
 });
 document.addEventListener("click", e => {
-  if (e.target.closest("[data-kofi]")) { invoke("open_kofi").catch(err => alert(err)); $("tipjar").hidden = true; }
+  if (e.target.closest("[data-kofi]")) { invoke("open_kofi").catch(tell); $("tipjar").hidden = true; }
   else if (e.target.closest("[data-tipclose]")) $("tipjar").hidden = true;
 });
 
