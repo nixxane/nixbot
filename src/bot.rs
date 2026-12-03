@@ -2642,8 +2642,10 @@ impl Bot {
                 vec![cmd::move_to(self.move_id, p)]
             }
             crate::exchange::Act::Wait => vec![],
-            crate::exchange::Act::Done { send, note, .. } => {
+            crate::exchange::Act::Done { send, note, deposited } => {
                 self.deposit = None;
+                // Handed over, not lost: the hunter's stats count it back (stats.rs handed).
+                self.stats.handed(deposited as i64);
                 self.event(note);
                 let mut out: Vec<Frame> = send.into_iter().collect();
                 out.extend(self.leave_town(w, refs, nav, now));
@@ -2697,6 +2699,11 @@ impl Bot {
         let notes: Vec<String> = self.keeper.notes.drain(..).collect();
         for n in notes {
             self.event(n);
+        }
+        // Received from the deck's hunters: not farmed by the storage character.
+        let got = std::mem::take(&mut self.keeper.received);
+        if got > 0 {
+            self.stats.handed(-(got as i64));
         }
         if let Some(f) = f {
             out.push(f);

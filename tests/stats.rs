@@ -56,3 +56,38 @@ fn moon_and_sun_pickups_are_counted_apart() {
     let j = s.json();
     assert_eq!((j["moon"].as_i64(), j["sun"].as_i64()), (Some(1), Some(2)));
 }
+
+/// Gold handed to the storage character is not a loss for the hunter, nor farmed gold for the
+/// storage character: both count it back, and keep it apart as `bank`.
+#[test]
+fn gold_handed_to_storage_is_neither_a_loss_nor_farmed() {
+    let t0 = Instant::now();
+    let at = |s: u64| t0 + Duration::from_secs(s);
+    let mut w = World::default();
+    w.me.gid = 1;
+    w.me.gold = 1_000;
+
+    // The hunter: farms 500, hands 1,200 over.
+    let mut hunter = Counter::default();
+    hunter.sample(&w, true, 0, 0, at(0));
+    w.me.gold = 1_500;
+    hunter.sample(&w, true, 0, 0, at(10));
+    w.me.gold = 300;
+    hunter.sample(&w, true, 0, 0, at(20));
+    hunter.handed(1_200);
+    assert_eq!((hunter.session.gold, hunter.session.bank), (500, 1_200));
+
+    // The storage character: receives the 1,200.
+    let mut storage = Counter::default();
+    w.me.gold = 5_000;
+    storage.sample(&w, true, 0, 0, at(0));
+    w.me.gold = 6_200;
+    storage.sample(&w, true, 0, 0, at(10));
+    storage.handed(-1_200);
+    assert_eq!((storage.session.gold, storage.session.bank), (0, -1_200));
+
+    // Not counting (parked, or not in the world): a hand-over changes nothing.
+    let mut idle = Counter::default();
+    idle.handed(900);
+    assert_eq!((idle.session.gold, idle.session.bank), (0, 0));
+}

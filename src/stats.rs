@@ -21,6 +21,10 @@ pub struct Stats {
     /// Moon and Sun gear among the SoX (Stars are sold).
     pub moon: i64,
     pub sun: i64,
+    /// Gold handed to the storage character (Gold storage), or, on the storage character, minus
+    /// what it received. Not part of `gold`: a deposit is not a loss for the hunter, nor farmed
+    /// gold for the storage character (Counter::handed).
+    pub bank: i64,
 }
 
 impl Stats {
@@ -36,6 +40,7 @@ impl Stats {
             sox: self.sox + o.sox,
             moon: self.moon + o.moon,
             sun: self.sun + o.sun,
+            bank: self.bank + o.bank,
         }
     }
 
@@ -51,11 +56,12 @@ impl Stats {
             sox: self.sox - o.sox,
             moon: self.moon - o.moon,
             sun: self.sun - o.sun,
+            bank: self.bank - o.bank,
         }
     }
 
     pub fn json(&self) -> Value {
-        json!({ "ms": self.ms, "xp": self.xp, "gold": self.gold, "kills": self.kills, "deaths": self.deaths, "potions": self.potions, "items": self.items, "sox": self.sox, "moon": self.moon, "sun": self.sun })
+        json!({ "ms": self.ms, "xp": self.xp, "gold": self.gold, "kills": self.kills, "deaths": self.deaths, "potions": self.potions, "items": self.items, "sox": self.sox, "moon": self.moon, "sun": self.sun, "bank": self.bank })
     }
 }
 
@@ -111,6 +117,17 @@ impl Counter {
             }
         }
         self.last = active.then_some(cur);
+    }
+
+    /// Gold that changed hands with the storage character: `amount` handed over (positive, a
+    /// depositor) or received (negative, the storage character). The gold sample saw it as a drop
+    /// (or a gain); counted back here, and kept apart as `bank`. Only while the gold is being
+    /// counted (hunting or on a town trip), as the sample that saw it.
+    pub fn handed(&mut self, amount: i64) {
+        if self.last.is_some() {
+            self.session.gold += amount;
+            self.session.bank += amount;
+        }
     }
 
     /// A sealed item picked up: tier 2 Moon, 3 Sun (Stars count in `sox` only).

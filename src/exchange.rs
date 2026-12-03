@@ -784,6 +784,8 @@ pub struct Keeper {
     /// (the gold before, the amount, the depositor): the gold check after a swap.
     check: Option<(u64, u64, String, Instant)>,
     pub notes: Vec<String>,
+    /// Gold received and checked since the bot last took it (stats.rs Counter::handed).
+    pub received: u64,
 }
 
 impl Keeper {
@@ -814,6 +816,7 @@ impl Keeper {
         if let Some((before, amount, name, at)) = self.check.clone() {
             if w.me.gold == before + amount {
                 self.notes.push(format!("gold storage: received {} from {name}; gold {} → {}", gold_text(amount), gold_text(before), gold_text(w.me.gold)));
+                self.received += amount;
                 self.check = None;
             } else if now.saturating_duration_since(at) > GOLD_CHECK {
                 self.notes.push(format!("gold storage: after the exchange with {name} the gold is {} (was {}, {} expected)", gold_text(w.me.gold), gold_text(before), gold_text(before + amount)));

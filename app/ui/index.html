@@ -590,11 +590,13 @@ const STAT_COLS = [
   ["Group", r => (r.group || "").toLowerCase(), r => r.group || ""],
   ["Hunting", r => r.s.ms, r => hm(r.s.ms)],
   ["Kills", r => r.s.kills, r => fmt(r.s.kills)],
-  ["Kills/h", r => rate(r.s.kills, r.s.ms), r => perHour(r.s.kills, r.s.ms)],
+  ["Kills/h", r => r.rate ? r.rate.kills : rate(r.s.kills, r.s.ms), r => r.rate ? fmt(Math.round(r.rate.kills)) : perHour(r.s.kills, r.s.ms)],
   ["XP", r => r.s.xp, r => fmt(r.s.xp)],
-  ["XP/h", r => rate(r.s.xp, r.s.ms), r => perHour(r.s.xp, r.s.ms)],
+  ["XP/h", r => r.rate ? r.rate.xp : rate(r.s.xp, r.s.ms), r => r.rate ? fmt(Math.round(r.rate.xp)) : perHour(r.s.xp, r.s.ms)],
   ["Gold", r => r.s.gold, r => fmt(r.s.gold)],
-  ["Gold/h", r => rate(r.s.gold, r.s.ms), r => perHour(r.s.gold, r.s.ms)],
+  ["Gold/h", r => r.rate ? r.rate.gold : rate(r.s.gold, r.s.ms), r => r.rate ? fmt(Math.round(r.rate.gold)) : perHour(r.s.gold, r.s.ms)],
+  // Gold handed to the storage character (negative on the storage character: received); not in Gold.
+  ["To bank", r => r.s.bank || 0, r => fmt(r.s.bank || 0)],
   ["Deaths", r => r.s.deaths, r => fmt(r.s.deaths)],
   ["Potions", r => r.s.potions, r => fmt(r.s.potions)],
   ["Items", r => r.s.items, r => fmt(r.s.items)],
@@ -612,8 +614,11 @@ function drawStats(one) {
     const v = STAT_COLS[statSort.col][1];
     rows.sort((x, y) => { const p = v(x), q = v(y); const c = typeof p === "string" ? p.localeCompare(q) : p - q; return statSort.desc ? -c : c; });
   }
-  const keys = ["ms", "xp", "gold", "kills", "deaths", "potions", "items", "sox", "moon", "sun"];
+  const keys = ["ms", "xp", "gold", "kills", "deaths", "potions", "items", "sox", "moon", "sun", "bank"];
   const all = { name: "All characters", group: "", s: rows.reduce((t, r) => Object.fromEntries(keys.map(k => [k, (t[k] || 0) + (r.s[k] || 0)])), {}) };
+  // The fleet's rates are the characters' rates added up (total ÷ total hours would be per
+  // character-hour, not per hour).
+  all.rate = Object.fromEntries(["kills", "xp", "gold"].map(k => [k, rows.reduce((t, r) => t + rate(r.s[k] || 0, r.s.ms), 0)]));
   const cols = one ? STAT_COLS.filter(c => c[0] !== "Group") : STAT_COLS;
   const tr = (r, cls, reset) => `<tr class="${cls}">${cols.map((c, i) => `<td class="${i ? "num" : ""}">${esc(c[2](r))}</td>`).join("")}<td>${reset ? `<button class="rs" data-resetone="${esc(r.id)}" title="${esc(r.name)}'s counters from zero">↺</button>` : ""}</td></tr>`;
   const body = rows.length ? rows.map(r => tr(r, r.id === selected && !one ? "mine" : "", !r.vps)).join("") + (!one && rows.length > 1 ? tr(all, "total", false) : "")
