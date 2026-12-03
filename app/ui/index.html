@@ -103,6 +103,7 @@
   .chatlines .ch0 { color: var(--warn); } .chatlines .out .n { color: var(--muted); }
   .chatsend { display: flex; gap: 6px; padding: 6px 14px 10px; border-top: 1px solid var(--border); }
   .chatsend input[type=text] { flex: 1; }
+  .chatsend[hidden] { display: none; }
   .badge { display: inline-block; min-width: 16px; padding: 0 5px; border-radius: 8px; background: var(--accent); color: #fff; font-size: 10px; text-align: center; margin-left: 4px; }
   .badge.gm { background: var(--bad); }
   .badge.vps { background: var(--raised); color: var(--town); border: 1px solid var(--town); }
@@ -261,11 +262,23 @@ async function previewInvoke(cmd, args) {
   if (cmd === "server_move") {
     await new Promise(r => setTimeout(r, 900));
     const moved = args.ids.map(id => snap.accounts.find(a => a.id === id)).filter(Boolean);
-    moved.forEach(a => { Object.assign(a, { remote: previewServer.host, running: false, phase: "stopped" }); previewVps.set(a.id, { id: a.id, phase: "starting", level: a.me?.level, gold: a.me?.gold }); });
+    moved.forEach(a => { previewVps.set(a.id, { id: a.id, phase: "starting", me: a.me, bot: a.bot, stats: a.stats, monsters: a.monsters, party: a.party }); Object.assign(a, { remote: previewServer.host, running: false, phase: "stopped" }); });
     return { host: previewServer.host, moved: moved.map(a => a.character || a.label) };
   }
-  if (cmd === "server_bring_back") { await new Promise(r => setTimeout(r, 900)); args.ids.forEach(id => { const a = snap.accounts.find(x => x.id === id); if (a) delete a.remote; previewVps.delete(id); }); return { host: previewServer.host, back: args.ids.length, failed: [] }; }
-  if (cmd === "server_status") return { accounts: [...previewVps.values()].map(r => ({ ...r, phase: r.phase === "starting" ? "hunting" : r.phase })) };
+  if (cmd === "server_bring_back") { await new Promise(r => setTimeout(r, 900)); args.ids.forEach(id => { const a = snap.accounts.find(x => x.id === id); if (a) { delete a.remote; delete a.vps; } previewVps.delete(id); }); return { host: previewServer.host, back: args.ids.length, failed: [] }; }
+  if (cmd === "server_status") {
+    // As the core does (server::merge_status): the server's data on the rows of the characters there.
+    for (const a of snap.accounts) {
+      const r = previewVps.get(a.id);
+      if (!r || a.running) continue;
+      if (r.phase === "starting") r.phase = "hunting";
+      const on = r.phase !== "stopped";
+      a.vps = { phase: r.phase, running: on, inWorld: on, full: true, detail: args.detail === a.id };
+      if (on && r.me) Object.assign(a, { me: r.me, bot: r.bot, stats: r.stats, monsters: r.monsters, party: r.party });
+    }
+    return { accounts: [...previewVps.values()] };
+  }
+  if (cmd === "server_log") return { id: args.id, lines: ["16:01:02.120 E town: starting the round", "16:01:09.441 E hunting again"] };
   if (cmd === "server_action") { const r = previewVps.get(args.id); if (r) r.phase = args.action === "stop" ? "stopped" : "starting"; return { ok: true, queued: 1 }; }
   if (cmd === "skills") return args.id === "1" ? PREVIEW_SKILLS : [];
   if (cmd === "inventory") return args.id === "1" ? { equipment: 13, slots: 109, gold: "37434442", items: [
@@ -296,7 +309,7 @@ async function previewInvoke(cmd, args) {
   if (cmd === "save_map_tile") return;
   if (cmd === "chat") {
     const a = snap.accounts.find(x => x.id === args.id); if (a) { a.chatUnread = 0; a.chatUnreadGm = 0; }
-    return { lastWhisperer: "Bob", queued: 0, inWorld: true, lines: previewChat };
+    return { lastWhisperer: "Bob", queued: 0, inWorld: true, lines: previewChat, ...(a?.remote ? { remote: a.remote } : {}) };
   }
   if (cmd === "send_chat") {
     if (!args.text.trim()) throw "Write 1 to 100 characters";
@@ -354,7 +367,8 @@ async function previewInvoke(cmd, args) {
       mall: { on: true, budgetSilk: 1245, pet: { on: false }, reverse: { on: true, low: 10, target: 50 }, hp: { on: false, low: 10, target: 1000 }, mp: { on: false, low: 10, target: 1000 }, damageInc: { on: false, low: 5, target: 20 }, damageAbs: { on: false, low: 5, target: 20 } },
       buffs: [{ group: 672, id: 10376, enabled: true, name: "Spear Spin C", entry: { id: 10376, group: 672, enabled: true, mode: "hunt", refreshS: 3, gearSet: 0 } }],
       rotations: { normal: [{ id: 19696, group: 776, name: "Spear Spin D 4" }, { id: 19781, group: 786, name: "Heavenly Spear D 3" }], champion: [], giant: [], party: [{ id: 19696, group: 776, name: "Spear Spin D 4" }], elite: [], unique: [] } };
-    return structuredClone(previewView);
+    const a = snap.accounts.find(x => x.id === args.id);
+    return a?.remote ? { ...structuredClone(previewView), readOnly: true, remote: a.remote } : structuredClone(previewView);
   }
   if (cmd === "profile_edit") {
     for (const [path, value] of args.edits) {
@@ -393,7 +407,7 @@ function stateOf(a) {
   if (webBusy.has(a.id)) return ["busy", "switching"];
   if ((snap.web || []).includes(a.id)) return ["play", "playing in a game window"];
   if (!a.running && a.remote) {
-    const v = vps.rows.get(a.id);
+    const v = a.vps;
     if (!v) return ["", "on " + a.remote + (vps.error ? " (no answer)" : "")];
     const ph = v.phase || "–";
     return [/^(hunting|gold storage)/.test(ph) ? "world" : /^(town|recalling|reverse)/.test(ph) ? "town" : ph === "failed" ? "fail" : /^(stopped|ended|waiting)/.test(ph) ? "" : "busy", "VPS · " + ph];
@@ -440,7 +454,7 @@ function showTipJar() {
 
 function render() {
   showTipJar();
-  $("inworld").textContent = snap.inWorld ?? 0;
+  $("inworld").textContent = (snap.inWorld ?? 0) + snap.accounts.filter(a => a.vps?.inWorld).length;
   // Nothing can be saved: say so at once, rather than as each save fails.
   $("dataerror").hidden = !snap.dataError;
   if (snap.dataError) $("dataerror").innerHTML = `<b>NIX Deck cannot save its files</b> (accounts, settings, alerts, stock, map tiles): ${esc(snap.dataError)}.`;
@@ -474,9 +488,10 @@ function render() {
     const vbtn = !snap.server ? "" : (movable.length ? `<button data-tovps="${esc(movable.join(","))}" title="Move every character of ${esc(g)} to ${esc(snap.server)}: they stop here and run there">To VPS</button>` : "")
       + (away.length ? `<button data-fromvps="${esc(away.join(","))}" title="Bring every character of ${esc(g)} back from the server: they stop there and can run here again">Bring back</button>` : "");
     // The group's totals: online, hunting, gold and gold per hour.
-    const online = list.filter(a => a.running).length, hunting = list.filter(a => a.running && stateOf(a)[0] === "world" && /^hunting/.test(a.bot?.status || "")).length;
-    const gold = list.reduce((t, a) => t + (Number(a.remote ? vps.rows.get(a.id)?.gold : a.me?.gold) || 0), 0);
-    const gph = list.reduce((t, a) => t + (a.remote ? Number(vps.rows.get(a.id)?.goldPerHour) || 0 : a.stats?.ms >= 60000 ? a.stats.gold * 3600000 / a.stats.ms : 0), 0);
+    // A character on the server counts as here: its row carries the server's data (server::merge_status).
+    const online = list.filter(a => a.running || a.vps?.running).length, hunting = list.filter(a => (a.running || a.vps?.running) && stateOf(a)[0] === "world" && /^hunting/.test(a.bot?.status || "")).length;
+    const gold = list.reduce((t, a) => t + (Number(a.me?.gold) || 0), 0);
+    const gph = list.reduce((t, a) => t + (a.stats?.ms >= 60000 ? a.stats.gold * 3600000 / a.stats.ms : 0), 0);
     const sum = `${online}/${list.length}${online ? ` · ${hunting} hunting` : ""}${gold ? ` · ${short(gold)}` : ""}${gph ? ` · ${short(gph)}/h` : ""}`;
     return `<div class="group" data-dropgroup="${esc(list[0].group || "")}"><span>${esc(g)}<span class="gsum">${sum}</span></span><span class="gbtn">${gbtn}${vbtn}</span></div>` + list.map(a => {
     const [cls, text] = stateOf(a);
@@ -491,9 +506,8 @@ function render() {
       ? `<span class="badge vps" title="This character runs on ${esc(a.remote)}: starting it here would log it out there. Bring it back first (select it, or right-click)">VPS</span>` : a.running
       ? `<button data-stop="${esc(a.id)}">Stop</button>` : `<button class="primary" data-start="${esc(a.id)}">Start</button>`;
     const name = a.me?.name || a.character || a.label;
-    const v = onVps ? vps.rows.get(a.id) : null;
-    const gph = v ? (v.goldPerHour ? short(v.goldPerHour) + "/h" : "") : a.stats?.ms >= 60000 ? short(a.stats.gold * 3600000 / a.stats.ms) + "/h" : "";
-    const level = v?.level || a.me?.level;
+    const gph = a.stats?.ms >= 60000 ? short(a.stats.gold * 3600000 / a.stats.ms) + "/h" : "";
+    const level = a.me?.level;
     return `<div class="acct ${a.id === selected ? "sel" : ""}" data-sel="${esc(a.id)}" data-drag="${esc(a.id)}" draggable="true"><span class="grip" title="Drag to change the order (Start all goes top to bottom) or the group">⠿</span><span class="dot ${cls}"></span>
       <span class="name"><b>${esc(name)}</b> <small>${level ? "lv " + level : esc(a.label !== name ? a.label : "")}</small><span class="phase c-${cls}">${esc(text)}</span></span>
       ${a.chatUnread ? `<span class="badge ${a.chatUnreadGm ? "gm" : ""}" title="${a.chatUnreadGm ? "A GM spoke · " : ""}${a.chatUnread} unread in Chat">${a.chatUnreadGm ? "GM " : ""}${a.chatUnread}</span>` : ""}
@@ -504,8 +518,8 @@ function render() {
   const sel = snap.accounts.find(x => x.id === selected);
   if (sel) {
     const inWeb = (snap.web || []).includes(sel.id), onVps = sel.remote && !sel.running;
-    // On the server: its state there, not the last one seen here.
-    const [cls, text] = stateOf(sel), me = onVps ? {} : sel.me || {}, st = onVps ? "" : sel.bot?.status || "";
+    // On the server: its state there (the row carries the server's data, server::merge_status).
+    const [cls, text] = stateOf(sel), me = sel.me || {}, st = sel.bot?.status || "";
     const acts = inWeb ? `<button class="primary" data-webclose="${esc(sel.id)}">Back to bot</button>`
       : (sel.running ? `<button data-deposit="${esc(sel.id)}" title="The next town trip now, and the gold above the keep amount to the storage character (Gold storage)">Go to town</button>` : "")
         + (sel.hasLogin && !onVps ? `<button class="primary" data-webopen="${esc(sel.id)}">Play</button>` : "")
@@ -513,10 +527,11 @@ function render() {
         + (sel.hasLogin && !onVps ? `<button data-createfor="${esc(sel.id)}" title="Fill this game login's free character slots with new leveling characters">Create characters…</button>` : "")
         + (onVps && snap.server ? ["start", "stop", "restart"].map(x => `<button data-vpsact="${x}" data-id="${esc(sel.id)}" title="${x[0].toUpperCase() + x.slice(1)} it on ${esc(sel.remote)}">${x === "start" ? "Start" : x === "stop" ? "Stop" : "Restart"} on VPS</button>`).join("") + `<button class="primary" data-fromvps="${esc(sel.id)}" title="Stop it on ${esc(sel.remote)} and bring it back here">Bring back</button>` : "")
         + (!onVps && !inWeb && snap.server && sel.hasLogin ? `<button data-tovps="${esc(sel.id)}" title="Stop it here and run it on ${esc(snap.server)}">Move to VPS</button>` : "");
-    const vrow = onVps ? vps.rows.get(sel.id) : null;
-    const detail = [vrow ? [vrow.gold != null ? short(vrow.gold) + " gold" : "", vrow.lastEvent || ""].filter(Boolean).join(" · ") : "", st.split(" · ").slice(1).join(" · "), !onVps && sel.deaths ? `${sel.deaths} death${sel.deaths === 1 ? "" : "s"}` : "", !onVps && sel.pingMs != null ? sel.pingMs + " ms" : ""].filter(Boolean).join(" · ");
+    // A server whose nix-fleet is older sends only part of this (no MP, position, tabs): say so.
+    const old = onVps && sel.vps && !sel.vps.full ? `the server's nix-fleet is older: update it there for MP, the map and the tabs` : "";
+    const detail = [st.split(" · ").slice(1).join(" · "), sel.deaths ? `${sel.deaths} death${sel.deaths === 1 ? "" : "s"}` : "", sel.pingMs != null ? sel.pingMs + " ms" : "", old].filter(Boolean).join(" · ");
     $("detail").className = "detail";
-    $("detail").innerHTML = `<div class="who"><b>${esc(me.name || sel.character || sel.label)}</b><span class="muted">${me.level || vrow?.level ? "level " + (me.level || vrow.level) : ""}${sel.group ? " · " + esc(sel.group) : ""}</span>
+    $("detail").innerHTML = `<div class="who"><b>${esc(me.name || sel.character || sel.label)}</b><span class="muted">${me.level ? "level " + me.level : ""}${sel.group ? " · " + esc(sel.group) : ""}</span>
       <div class="status"><span class="c-${cls}">${esc(text)}</span>${detail ? ` <span class="muted">· ${esc(detail)}</span>` : ""}${sel.error ? ` <span class="err">${esc(sel.error)}</span>` : ""}</div></div>
       ${me.hp ? `<div class="bars"><div class="b">HP ${bar(me.hp, "var(--hp)")}</div><div class="b">MP ${bar(me.mp, "var(--mp)")}</div></div>` : ""}
       <div class="acts" style="${me.hp ? "" : "margin-left:auto"}">${acts}</div>`;
@@ -528,9 +543,11 @@ function render() {
   const a = snap.accounts.find(x => x.id === selected);
   if (a) {
     $("logtitle").innerHTML = `<span class="tabs"><button class="${tab === "log" ? "on" : ""}" data-tab="log">Log</button><button class="${tab === "settings" ? "on" : ""}" data-tab="settings">Bot settings</button><button class="${tab === "stats" ? "on" : ""}" data-tab="stats">Stats</button><button class="${tab === "inventory" ? "on" : ""}" data-tab="inventory">Inventory</button><button class="${tab === "chat" ? "on" : ""}" data-tab="chat">Chat${a.chatUnread ? `<span class="badge ${a.chatUnreadGm ? "gm" : ""}">${a.chatUnread}</span>` : ""}</button><button class="${tab === "storage" ? "on" : ""}" data-tab="storage">Storage</button><button class="${tab === "map" ? "on" : ""}" data-tab="map">Map</button>
-      </span><button data-log="${esc(a.id)}" title="Today's full log: events, every HP change and command">Open log file</button>`;
-    const lines = (a.bot?.events || []).slice().reverse();
-    $("log").innerHTML = (a.error ? `<span class="err">${esc(a.error)}</span>\n` : "") + (lines.length ? esc(lines.join("\n")) : '<span class="muted">Nothing yet.</span>');
+      </span>${a.remote && !a.running
+        ? `<button data-vpslog="${esc(a.id)}" title="Today's log on ${esc(a.remote)}: its last 400 lines, newest first">${vpsLog.id === a.id ? "Bot events" : "Server log"}</button>`
+        : `<button data-log="${esc(a.id)}" title="Today's full log: events, every HP change and command">Open log file</button>`}`;
+    const lines = (vpsLog.id === a.id ? vpsLog.lines : a.bot?.events || []).slice().reverse();
+    $("log").innerHTML = (a.error ? `<span class="err">${esc(a.error)}</span>\n` : "") + (lines.length ? esc(lines.join("\n")) : `<span class="muted">${waitingForServer(a) ? "Asking the server…" : "Nothing yet."}</span>`);
   } else {
     // No character selected: the character's own tabs wait (Stats: the whole table).
     if (tab === "settings" || tab === "inventory" || tab === "chat") tab = "log";
@@ -553,6 +570,10 @@ function render() {
   if (tab === "chat" && a) loadChat(a.id);
   // The form is drawn on load and after a save, never by the snapshot (it would steal the focus).
   if (tab === "settings" && a && settings.id !== a.id) loadSettings(a.id);
+  // A character on the server just picked (or its Chat tab opened): its detail now, not in 8 s.
+  const onServer = a && a.remote && !a.running ? a.id : null;
+  if (vpsLog.id && vpsLog.id !== onServer) vpsLog = { id: null, lines: [] };
+  if (onServer && (vps.detailFor !== onServer || (tab === "chat") !== vps.chat) && Date.now() - vps.at > 1000) setTimeout(() => pollVps(true), 0);
 }
 
 // ───────────── Stats: hunting time, kills, XP, gold, deaths, potions, items, SoX ─────────────
@@ -561,7 +582,7 @@ const perHour = (v, ms) => ms >= 60000 ? fmt(Math.round(v * 3600000 / ms)) : "�
 // Stats: one character (its own tab) or every character with the totals (the top bar's Stats).
 // Click a heading to sort; ↺ starts one character's counters again.
 const STAT_COLS = [
-  ["Character", r => r.name, r => r.name],
+  ["Character", r => r.name, r => r.name + (r.vps ? " (VPS)" : "")],
   ["Group", r => (r.group || "").toLowerCase(), r => r.group || ""],
   ["Hunting", r => r.s.ms, r => hm(r.s.ms)],
   ["Kills", r => r.s.kills, r => fmt(r.s.kills)],
@@ -581,7 +602,8 @@ const rate = (n, ms) => ms >= 60000 ? n * 3600000 / ms : 0;
 let statSort = { col: -1, desc: true };
 function drawStats(one) {
   const pick = one ? [one] : snap.accounts.filter(a => a.stats && (a.stats.ms > 0 || a.stats.kills > 0));
-  const rows = pick.filter(a => a.stats).map(a => ({ id: a.id, name: a.me?.name || a.character || a.label, group: (a.group || "").trim(), s: a.stats }));
+  // A character on the server: its counters there, read only (no ↺).
+  const rows = pick.filter(a => a.stats).map(a => ({ id: a.id, name: a.me?.name || a.character || a.label, group: (a.group || "").trim(), s: a.stats, vps: !!a.remote && !a.running }));
   if (statSort.col >= 0) {
     const v = STAT_COLS[statSort.col][1];
     rows.sort((x, y) => { const p = v(x), q = v(y); const c = typeof p === "string" ? p.localeCompare(q) : p - q; return statSort.desc ? -c : c; });
@@ -590,7 +612,7 @@ function drawStats(one) {
   const all = { name: "All characters", group: "", s: rows.reduce((t, r) => Object.fromEntries(keys.map(k => [k, (t[k] || 0) + (r.s[k] || 0)])), {}) };
   const cols = one ? STAT_COLS.filter(c => c[0] !== "Group") : STAT_COLS;
   const tr = (r, cls, reset) => `<tr class="${cls}">${cols.map((c, i) => `<td class="${i ? "num" : ""}">${esc(c[2](r))}</td>`).join("")}<td>${reset ? `<button class="rs" data-resetone="${esc(r.id)}" title="${esc(r.name)}'s counters from zero">↺</button>` : ""}</td></tr>`;
-  const body = rows.length ? rows.map(r => tr(r, r.id === selected && !one ? "mine" : "", true)).join("") + (!one && rows.length > 1 ? tr(all, "total", false) : "")
+  const body = rows.length ? rows.map(r => tr(r, r.id === selected && !one ? "mine" : "", !r.vps)).join("") + (!one && rows.length > 1 ? tr(all, "total", false) : "")
     : `<tr><td colspan="${cols.length + 1}" class="empty">${one ? `${esc(one.label)} has not hunted since the deck started.` : "No hunting yet: stats appear once a bot is hunting."}</td></tr>`;
   const head = cols.map(c => { const i = STAT_COLS.indexOf(c); return `<th class="${i ? "num" : ""}" data-sort="${i}" title="Sort">${c[0]}${statSort.col === i ? (statSort.desc ? " ▾" : " ▴") : ""}</th>`; }).join("");
   $("statsview").innerHTML = `<div class="tools">${one ? "" : `<b style="align-self:center">All characters</b><button data-resetstats title="Every character's counters start again from zero; nothing stops">Reset all stats</button>`}
@@ -609,10 +631,10 @@ async function loadInventory(id) {
 }
 function drawInventory() {
   const a = snap.accounts.find(x => x.id === inv.id), v = inv.view;
-  if (!a || !v || !v.items) { $("invview").innerHTML = `<div class="f hint">${a ? esc(a.label) + ": the inventory shows once the character is in the world." : "Select a character."}</div>`; return; }
+  if (!a || !v || !v.items) { $("invview").innerHTML = `<div class="f hint">${!a ? "Select a character." : waitingForServer(a) ? esc(a.label) + ": asking " + esc(a.remote) + "…" : a.vps && !a.vps.full ? esc(a.label) + ": update nix-fleet on " + esc(a.remote) + " to see its inventory here." : esc(a.label) + ": the inventory shows once the character is in the world."}</div>`; return; }
   const eq = v.equipment ?? 13, bagUsed = v.items.filter(i => i.slot >= eq).length;
   const pet = v.pet;
-  const head = `${esc(a.label)} · bag ${bagUsed}/${Math.max(0, (v.slots || 0) - eq)}${pet ? ` · pet ${pet.items.length}/${pet.slots}` : ""} · gold ${fmt(Number(v.gold))}`;
+  const head = `${esc(a.label)}${a.remote && !a.running ? " (on " + esc(a.remote) + ")" : ""} · bag ${bagUsed}/${Math.max(0, (v.slots || 0) - eq)}${pet ? ` · pet ${pet.items.length}/${pet.slots}` : ""} · gold ${fmt(Number(v.gold))}`;
   const row = (where, i) => `<tr><td>${esc(i.name)}</td><td>${where}</td><td class="num">${i.slot}</td><td class="num">${i.quantity > 1 ? fmt(i.quantity) : ""}</td><td class="num">${i.plus > 0 ? "+" + i.plus : ""}</td><td>${SEAL[i.quality] || ""}</td></tr>`;
   const rows = v.items.map(i => row(i.slot < eq ? "Worn" : "Bag", i)).join("") + (pet ? pet.items.map(i => row("Pet", i)).join("") : "");
   $("invview").innerHTML = `<div class="tools"><b>${head}</b></div><table class="stats"><thead><tr><th>Item</th><th>Where</th><th class="num">Slot</th><th class="num">Qty</th><th class="num">Plus</th><th>Seal</th></tr></thead><tbody>${rows}</tbody></table>`;
@@ -630,10 +652,10 @@ function drawStock() {
   const hit = r => (!where || r.where === where) && words.every(w => `${r.name} ${r.character} ${r.where} ${r.plus ? "+" + r.plus : ""} ${SEAL[r.quality] || ""}`.toLowerCase().includes(w));
   const rows = d.rows.filter(hit).sort((x, y) => String(x.name).localeCompare(String(y.name)) || String(x.character).localeCompare(String(y.character)));
   const seen = ms => ms ? new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "–";
-  $("stockinfo").textContent = `${rows.length} of ${d.rows.length} items · ${d.characters.length} characters · storage as of its last visit, bag and pet as of their last change`;
+  $("stockinfo").textContent = `${rows.length} of ${d.rows.length} items · ${d.characters.length} characters · storage as of its last visit, bag and pet as of their last change${d.note ? " · " + d.note : ""}`;
   const shown = rows.slice(0, 500);
   $("stocktable").innerHTML = `<table class="stats"><thead><tr><th>Item</th><th>Character</th><th>Where</th><th class="num">Qty</th><th class="num">Plus</th><th>Seal</th><th>Seen</th></tr></thead><tbody>${
-    shown.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.character)}</td><td>${esc(r.where)}</td><td class="num">${r.quantity > 1 ? fmt(r.quantity) : ""}</td><td class="num">${r.plus > 0 ? "+" + r.plus : ""}</td><td>${SEAL[r.quality] || ""}</td><td class="muted">${seen(r.at)}</td></tr>`).join("") ||
+    shown.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.character)}${r.remote ? ` <span class="muted" title="On ${esc(r.remote)}">(VPS)</span>` : ""}</td><td>${esc(r.where)}</td><td class="num">${r.quantity > 1 ? fmt(r.quantity) : ""}</td><td class="num">${r.plus > 0 ? "+" + r.plus : ""}</td><td>${SEAL[r.quality] || ""}</td><td class="muted">${seen(r.at)}</td></tr>`).join("") ||
     `<tr><td colspan="7" class="empty">${d.rows.length ? "Nothing matches." : "No stock yet: it fills as characters run and open their storage."}</td></tr>`}</tbody></table>${rows.length > 500 ? `<div class="f hint">Showing the first 500; search to narrow.</div>` : ""}`;
 }
 $("stocksearch").addEventListener("input", drawStock);
@@ -663,8 +685,10 @@ function drawChat() {
   box.innerHTML = lines.map(l => `<div class="ch${l.channel}${l.outgoing ? " out" : ""}" data-ch="${l.channel}" data-name="${esc(l.name)}" title="${l.channel === 2 || l.channel === 3 ? "Click to answer " + esc(l.name) : ""}"><span class="t">${time(l.at)}</span> <span class="c">${esc(l.channelName)}</span> <span class="n">${l.outgoing ? (l.channel === 2 ? "to " + esc(l.name) : "you") : esc(l.name)}</span>${l.name || l.outgoing ? ": " : ""}${esc(l.text)}</div>`).join("") ||
     `<div class="empty">${v?.inWorld === false ? "The character is not in the world." : all ? "Nothing said yet this run." : "No PM, GM, party or guild line yet this run. Everything shows general chat too."}</div>`;
   if (stick) box.scrollTop = box.scrollHeight;
-  $("chatinfo").textContent = `${lines.length} lines${v?.queued ? ` · ${v.queued} on the way` : ""} · kept in memory for this run`;
+  $("chatinfo").textContent = `${lines.length} lines${v?.queued ? ` · ${v.queued} on the way` : ""} · kept in memory for this run${v?.remote ? ` · read only: it runs on ${v.remote} (every 8 s)` : ""}`;
   $("chatto").disabled = $("chatch").value !== "2";
+  // A character on the server: its chat shows, but nothing is sent from here.
+  $("chatform").hidden = !!v?.remote;
 }
 $("chatshow").addEventListener("change", drawChat);
 $("chatch").addEventListener("change", drawChat);
@@ -775,11 +799,12 @@ function tileAt(rx, rz) {
   return null;
 }
 function mapMarkers() {
-  return snap.accounts.filter(a => a.running && a.me).map(a => {
+  // Characters on the server too (their rows carry its data), marked VPS.
+  return snap.accounts.filter(a => (a.running || a.vps?.inWorld) && a.me).map(a => {
     const w = worldOf(a.me.region, a.me.x, a.me.z);
     if (!w) return null;
     const st = a.bot?.status || "", dead = a.me.dead === true || /^0\//.test(a.me.hp || "");
-    return { id: a.id, name: a.me.name || a.label, ...w, dead, hunting: st.startsWith("hunting"), a };
+    return { id: a.id, name: a.me.name || a.label, ...w, dead, hunting: st.startsWith("hunting"), vps: !a.running, a };
   }).filter(Boolean);
 }
 function drawMap() {
@@ -841,10 +866,11 @@ function drawMap() {
     g.lineWidth = on ? 2.5 : 1.5; g.strokeStyle = on ? "#fff" : "#000"; g.stroke(); g.lineWidth = 1;
     g.fillStyle = "rgba(0,0,0,0.8)"; g.fillText(m.name, p.x + 10, p.y + 5);
     g.fillStyle = on ? "#fff" : "#dcdce1"; g.fillText(m.name, p.x + 9, p.y + 4);
+    if (m.vps) { const w = g.measureText(m.name + " ").width; g.fillStyle = "#00a8fc"; g.font = "10px Segoe UI, sans-serif"; g.fillText("VPS", p.x + 9 + w, p.y + 4); g.font = "12px Segoe UI, sans-serif"; }
   }
   // The legend: each dot in its colour, then its words.
   let at = 10;
-  for (const [c, t] of [["#2ecc71", " hunting   "], ["#f1c40f", " busy or parked   "], ["#e74c3c", " dead   ·   selected: its spot and the monsters it sees   ·   wheel: zoom, drag: move, click: select, right-click: set its spot"]]) {
+  for (const [c, t] of [["#2ecc71", " hunting   "], ["#f1c40f", " busy or parked   "], ["#e74c3c", " dead   ·   VPS: on your server   ·   selected: its spot and the monsters it sees   ·   wheel: zoom, drag: move, click: select, right-click: set its spot"]]) {
     g.fillStyle = c; g.fillText("●", at, H - 10); at += g.measureText("●").width;
     g.fillStyle = "rgba(220,220,230,0.9)"; g.fillText(t, at, H - 10); at += g.measureText(t).width;
   }
@@ -893,6 +919,7 @@ function drawMap() {
     const rx = Math.floor(wx / SECTOR), rz = Math.floor(wz / SECTOR);
     const place = (html) => { box.innerHTML = html; box.hidden = false; box.style.left = Math.min(px, s.W - 290) + "px"; box.style.top = Math.min(py, s.H - 120) + "px"; };
     if (!a) { place(`<span>Select a character first (click its dot or its row).</span><div class="row3"><button data-pick="close">OK</button></div>`); return; }
+    if (a.remote && !a.running) { place(`<span>${esc(a.me?.name || a.character || a.label)} runs on ${esc(a.remote)}: its hunting spot is read only here. Bring it back to change it.</span><div class="row3"><button data-pick="close">OK</button></div>`); return; }
     if (rx < 0 || rx > 255 || rz < 0 || rz > 127) return;
     const spot = { regionId: (rz << 8) | rx, x: Math.round((wx - rx * SECTOR) * 10) / 10, z: Math.round((wz - rz * SECTOR) * 10) / 10 };
     let v = null;
@@ -1023,7 +1050,7 @@ function skillsBlock(v) {
   const inRot = new Set(rot.map(r => Number(r.group))), inBuffs = new Set((v.buffs || []).map(b => Number(b.group)));
   const attacks = learned.filter(s => s.attack && !inRot.has(Number(s.group)));
   const buffs = learned.filter(s => s.buff && !inBuffs.has(Number(s.group)));
-  const none = running ? "" : `<div class="f hint">Start the character to add skills: its learned skills come from the game.</div>`;
+  const none = running || v.readOnly ? "" : `<div class="f hint">Start the character to add skills: its learned skills come from the game.</div>`;
   const rows = rot.length ? rot.map((r, i) => `<div class="f"><label>${i + 1}. ${esc(r.name || skillName(byGroup.get(Number(r.group)), r.id))}</label>
       <span class="row3"><button data-rot="up" data-i="${i}" ${i ? "" : "disabled"}>↑</button><button data-rot="down" data-i="${i}" ${i < rot.length - 1 ? "" : "disabled"}>↓</button><button data-rot="del" data-i="${i}">✕</button></span></div>`).join("")
     : `<div class="f hint">No skills: ${rotationClass === "normal" ? "only the normal attack" : "falls back to the normal list"}.</div>`;
@@ -1096,14 +1123,20 @@ function drawSettings() {
   const tools = `<div class="tools"><button data-import>Import bot-lean backup…</button>${v ? `<button data-copy>Copy to other characters…</button>` : ""}
     <input type="file" id="importfile" accept=".json,application/json" hidden></div>`;
   if (!v) { $("settings").innerHTML = tools + status; return; }
-  $("settings").innerHTML = tools + status + `<div class="sgrid">` + fields(v).map(([name, list]) =>
+  // A character on the server: its settings there, every control off (they are changed at home, after Bring back).
+  const grid = `<div class="sgrid">` + fields(v).map(([name, list]) =>
     `<fieldset><legend>${esc(name)}</legend>${list.map(f => control(f, v, a)).join("")}</fieldset>`).join("") + skillsBlock(v) + `</div>`;
+  $("settings").innerHTML = v.readOnly ? status + `<fieldset disabled style="border:0;padding:0;margin:0;min-width:0">${grid}</fieldset>` : tools + status + grid;
 }
 async function loadSettings(id) {
   settings = { id, view: null, status: "Loading…", ok: true };
   drawSettings();
   try { settings.skills = (await invoke("skills", { id })) || []; } catch { settings.skills = []; }
-  try { settings.view = await invoke("profile_view", { id }); settings.status = settings.view?.editedAt ? `Last saved ${new Date(settings.view.editedAt).toLocaleString()}` : ""; }
+  try {
+    settings.view = await invoke("profile_view", { id });
+    settings.status = settings.view?.readOnly ? `Read only: it runs on ${settings.view.remote}, with these settings. Bring it back to change them.`
+      : settings.view?.editedAt ? `Last saved ${new Date(settings.view.editedAt).toLocaleString()}` : "";
+  }
   catch (err) { settings.status = String(err); settings.ok = false; }
   drawSettings();
 }
@@ -1295,21 +1328,29 @@ async function bringBack(ids) {
   vpsBusy = true; // the question waits now, so a second click must not ask again
   if (!await ask(`Bring ${names.length === 1 ? names[0] : plural(names.length, "character")} back from ${snap.server}?\n\n${names.length === 1 ? "It leaves the world there and is removed from the server (its settings come back with it). Start it here afterwards." : "They leave the world there and are removed from the server (their settings come back with them). Start them here afterwards."}`)) { vpsBusy = false; return; }
   document.body.style.cursor = "progress";
-  try { const r = await invoke("server_bring_back", { ids }); ids.forEach(id => vps.rows.delete(id)); if (r.failed?.length) tell(`Some stayed on ${r.host}: ${r.failed.join("; ")}`); }
+  try { const r = await invoke("server_bring_back", { ids }); if (vpsLog.id && ids.includes(vpsLog.id)) vpsLog = { id: null, lines: [] }; if (r.failed?.length) tell(`Some stayed on ${r.host}: ${r.failed.join("; ")}`); }
   catch (err) { tell(err); }
   finally { vpsBusy = false; document.body.style.cursor = ""; render(); }
 }
-// The server's rows (status, level, gold), asked over ssh every 8 s while this window is open
-// and some character is on the server.
-const vps = { rows: new Map(), at: 0, busy: false, error: "" };
-async function pollVps() {
-  if (vps.busy || !snap.server || !snap.accounts.some(a => a.remote) || Date.now() - vps.at < 8000) return;
+// The server's characters, asked over ssh every 8 s while this window is open and some character
+// is on the server: one call brings every character's view and the selected one's detail (events,
+// monsters, bag, and its chat while the Chat tab is open). The core puts them on the rows
+// (server::merge_status), so they show as this deck's own; a new selection asks at once.
+const vps = { at: 0, busy: false, error: "", detailFor: null, chat: false };
+async function pollVps(now) {
+  if (vps.busy || !snap.server || !snap.accounts.some(a => a.remote) || (!now && Date.now() - vps.at < 8000)) return;
   vps.busy = true; vps.at = Date.now();
-  try { const s = await invoke("server_status"); vps.rows = new Map((s.accounts || []).map(r => [r.id, r])); vps.error = ""; }
+  const sel = snap.accounts.find(a => a.id === selected && a.remote && !a.running);
+  vps.detailFor = sel?.id || null; vps.chat = !!sel && tab === "chat";
+  try { await invoke("server_status", { detail: vps.detailFor, chat: vps.chat }); vps.error = ""; }
   catch (err) { vps.error = String(err); }
   vps.busy = false; render();
 }
 setInterval(pollVps, 2000);
+// A character on the server whose detail has not come yet (an older nix-fleet never sends one).
+const waitingForServer = a => !!a.remote && !a.running && (!a.vps || (a.vps.full && !a.vps.detail));
+// The selected character's log on the server (Server log in its Log tab), until another is picked.
+let vpsLog = { id: null, lines: [] };
 async function depositNow(ids) {
   try {
     const names = await invoke("deposit_now", { ids });
@@ -1658,6 +1699,14 @@ document.addEventListener("click", async e => {
   }
   const tv = e.target.closest("[data-tovps],[data-fromvps]");
   if (tv) { e.stopPropagation(); return tv.dataset.tovps ? moveToVps(tv.dataset.tovps.split(",")) : bringBack(tv.dataset.fromvps.split(",")); }
+  const vl = e.target.closest("[data-vpslog]");
+  if (vl) {
+    const id = vl.dataset.vpslog;
+    if (vpsLog.id === id) { vpsLog = { id: null, lines: [] }; render(); return; }
+    try { const r = await invoke("server_log", { id }); vpsLog = { id, lines: r.lines?.length ? r.lines : [r.note || "No log there today."] }; render(); }
+    catch (err) { tell(err); }
+    return;
+  }
   const va = e.target.closest("[data-vpsact]");
   if (va) {
     e.stopPropagation();

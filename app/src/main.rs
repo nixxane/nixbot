@@ -59,7 +59,17 @@ fn snapshot_of(app: &AppHandle, fleet: &Fleet) -> Value {
     s["web"] = serde_json::json!(web_open_ids(app));
     s["update"] = serde_json::json!(UPDATE.lock().unwrap().line.clone());
     // The player's server (Server window): Move to VPS shows only once one is set.
-    s["server"] = serde_json::json!(server::load().host);
+    let host = server::load().host;
+    // Its characters as this deck shows its own (the last answers of server_status).
+    {
+        let v = VPS.lock().unwrap();
+        let (status, detail) = match v.as_ref().filter(|c| c.host == host) {
+            Some(c) => (&c.status, &c.detail),
+            None => (&Value::Null, &Value::Null),
+        };
+        server::merge_status(&mut s, &host, status, detail);
+    }
+    s["server"] = serde_json::json!(host);
     s
 }
 
@@ -189,13 +199,27 @@ fn stop(fleet: State<Arc<Fleet>>, id: String) {
     fleet.stop(&id);
 }
 
+/// The settings panel's values; for a character on the server, its settings there (read only:
+/// `readOnly` and `remote` say so).
 #[tauri::command]
-fn profile_view(fleet: State<Arc<Fleet>>, id: String) -> Result<Value, String> {
+async fn profile_view(fleet: State<'_, Arc<Fleet>>, id: String) -> Result<Value, String> {
+    if let Some(host) = on_server(&id) {
+        let s = server_or_err()?;
+        let path = format!("/api/profile?id={}", api_id(&id)?);
+        let mut v = blocking(move || server::call(&s, "GET", &path, b"", Duration::from_secs(30))).await.map_err(|e| {
+            // nix-fleet 0.1.0 has no /api/profile.
+            if e.ends_with(": not found (404)") { format!("{host}'s nix-fleet is too old to show settings here: update it there") } else { e }
+        })?;
+        v["readOnly"] = serde_json::json!(true);
+        v["remote"] = serde_json::json!(host);
+        return Ok(v);
+    }
     fleet.profile_view(&id).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
 fn profile_edit(fleet: State<Arc<Fleet>>, id: String, edits: Vec<(String, Value)>) -> Result<Value, String> {
+    not_on_server(&id)?;
     fleet.profile_edit(&id, &edits).map_err(|e| format!("{e:#}"))
 }
 
@@ -222,11 +246,15 @@ fn reorder(ids: Vec<String>, moved: String, group: String) -> Result<(), String>
 
 #[tauri::command]
 fn profile_import(fleet: State<Arc<Fleet>>, id: String, text: String, file_name: String) -> Result<Value, String> {
+    not_on_server(&id)?;
     fleet.profile_import(&id, &text, &file_name).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
 fn profile_copy(fleet: State<Arc<Fleet>>, from: String, to: Vec<String>) -> Result<usize, String> {
+    for id in &to {
+        not_on_server(id)?;
+    }
     fleet.profile_copy(&from, &to).map_err(|e| format!("{e:#}"))
 }
 
@@ -428,11 +456,81 @@ async fn server_bring_back(app: AppHandle, fleet: State<'_, Arc<Fleet>>, ids: Ve
     Ok(serde_json::json!({ "host": s.host, "back": back.len(), "failed": failed }))
 }
 
-/// The server fleet's status (its control page API), for the VPS rows.
+/// The server's last answers: its status (every character's view) and the selected character's
+/// detail. snapshot_of shows them on the rows of the characters there (server::merge_status);
+/// inventory and chat read the detail.
+struct VpsCache {
+    host: String,
+    status: Value,
+    detail: Value,
+    /// The server's `/api/stock` and when it came (the Storage tab asks every 10 s; the server
+    /// is asked at most once a minute).
+    stock: Option<(Instant, Value)>,
+}
+
+static VPS: Mutex<Option<VpsCache>> = Mutex::new(None);
+
+/// The server this account runs on (remote.json), if any.
+fn on_server(id: &str) -> Option<String> {
+    let (host, ids) = fleet::remote();
+    ids.iter().any(|i| i == id).then_some(host)
+}
+
+/// An error for a change that would only reach this deck's copy of a character on the server.
+fn not_on_server(id: &str) -> Result<(), String> {
+    match on_server(id) {
+        Some(host) => Err(format!("{} runs on {host}: its bot settings and chat are read only here. Bring it back to change them", character_of(id))),
+        None => Ok(()),
+    }
+}
+
+/// An account id as a query value (ids are letters, digits, '-' and '_').
+fn api_id(id: &str) -> Result<&str, String> {
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) {
+        return Err("Not a character on the server".into());
+    }
+    Ok(id)
+}
+
+/// The server's detail for a character on it, once server_status brought it.
+fn vps_detail(id: &str) -> Option<Value> {
+    let v = VPS.lock().unwrap();
+    v.as_ref().map(|c| &c.detail).filter(|d| d["id"].as_str() == Some(id)).cloned()
+}
+
+/// The server fleet's status (its control page API), for the VPS rows; `detail` (a character on
+/// the server, the selected one) brings its detail in the same call, with its chat when `chat`.
 #[tauri::command]
-async fn server_status() -> Result<Value, String> {
+async fn server_status(app: AppHandle, fleet: State<'_, Arc<Fleet>>, detail: Option<String>, chat: Option<bool>) -> Result<Value, String> {
     let s = server_or_err()?;
-    blocking(move || server::call(&s, "GET", "/api/status", b"", Duration::from_secs(30))).await
+    let detail = detail.filter(|d| fleet::remote().1.contains(d));
+    let path = match &detail {
+        Some(id) => format!("/api/status?detail={}{}", api_id(id)?, if chat == Some(true) { "&chat=1" } else { "" }),
+        None => "/api/status".to_string(),
+    };
+    let host = s.host.clone();
+    let mut status = blocking(move || server::call(&s, "GET", &path, b"", Duration::from_secs(30))).await?;
+    let got = status.as_object_mut().and_then(|o| o.remove("detail")).unwrap_or(Value::Null);
+    {
+        let mut v = VPS.lock().unwrap();
+        let stock = v.as_mut().filter(|c| c.host == host).and_then(|c| c.stock.take());
+        // A server too old for the detail keeps the last one of this character (none, as a rule).
+        let detail = if got.is_object() { got } else { Value::Null };
+        *v = Some(VpsCache { host, status: status.clone(), detail, stock });
+    }
+    let _ = app.emit("snapshot", snapshot_of(&app, &fleet));
+    Ok(status)
+}
+
+/// The last lines of a character's log on the server (today's), for its Log tab.
+#[tauri::command]
+async fn server_log(id: String) -> Result<Value, String> {
+    let s = server_or_err()?;
+    if on_server(&id).is_none() {
+        return Err("Not a character on the server".into());
+    }
+    let path = format!("/api/log?id={}&lines=400", api_id(&id)?);
+    blocking(move || server::call(&s, "GET", &path, b"", Duration::from_secs(30))).await
 }
 
 /// Start, stop or restart a character on the server (its `/api/action`).
@@ -700,14 +798,47 @@ fn folders() {
     }
 }
 
+/// The Inventory tab; for a character on the server, its bag and pet from the server's detail.
 #[tauri::command]
 fn inventory(fleet: State<Arc<Fleet>>, id: String) -> Value {
+    if on_server(&id).is_some() {
+        return vps_detail(&id).map(|d| d["inventory"].clone()).unwrap_or(Value::Null);
+    }
     fleet.inventory(&id)
 }
 
+/// The Storage tab: every character's stock files, the server's characters from the server
+/// (server::merge_stock). When it cannot be reached, this deck's copies from the move show.
 #[tauri::command]
-fn stock(fleet: State<Arc<Fleet>>) -> Value {
-    fleet.stock()
+async fn stock(fleet: State<'_, Arc<Fleet>>) -> Result<Value, String> {
+    let local = fleet.stock();
+    let (host, ids) = fleet::remote();
+    let s = server::load();
+    if ids.is_empty() || !s.configured() || s.host != host {
+        return Ok(local);
+    }
+    let names: Vec<String> = fleet::saved_accounts().unwrap_or_default().into_iter().filter(|a| ids.contains(&a.id)).map(|a| if a.character.is_empty() { a.label } else { a.character }).collect();
+    let cached = VPS.lock().unwrap().as_ref().filter(|c| c.host == host).and_then(|c| c.stock.clone()).filter(|(at, _)| at.elapsed() < Duration::from_secs(60));
+    let theirs = match cached {
+        Some((_, v)) => v,
+        None => {
+            let s = server_or_err()?;
+            match blocking(move || server::call(&s, "GET", "/api/stock", b"", Duration::from_secs(30))).await {
+                Ok(v) => {
+                    if let Some(c) = VPS.lock().unwrap().as_mut().filter(|c| c.host == host) {
+                        c.stock = Some((Instant::now(), v.clone()));
+                    }
+                    v
+                }
+                Err(e) => {
+                    let mut local = local;
+                    local["note"] = serde_json::json!(format!("{host}'s characters as they were when they moved: {e}"));
+                    return Ok(local);
+                }
+            }
+        }
+    };
+    Ok(server::merge_stock(&local, &theirs, &names, &host))
 }
 
 #[tauri::command]
@@ -773,13 +904,21 @@ fn save_map_tile(fleet: State<Arc<Fleet>>, rx: u8, rz: u8, png: String) -> Resul
     fleet.save_map_tile(rx, rz, &png).map_err(|e| format!("{e:#}"))
 }
 
+/// The Chat tab; for a character on the server, its chat from the server's detail (read only:
+/// `remote` says so).
 #[tauri::command]
 fn chat(fleet: State<Arc<Fleet>>, id: String) -> Value {
+    if let Some(host) = on_server(&id) {
+        let mut c = vps_detail(&id).map(|d| d["chat"].clone()).filter(Value::is_object).unwrap_or_else(|| serde_json::json!({ "lines": [], "lastWhisperer": "" }));
+        c["remote"] = serde_json::json!(host);
+        return c;
+    }
     fleet.chat(&id, 300)
 }
 
 #[tauri::command]
 fn send_chat(fleet: State<Arc<Fleet>>, id: String, channel: u8, target: String, text: String) -> Result<(), String> {
+    not_on_server(&id)?;
     fleet.send_chat(&id, channel, &target, &text).map_err(|e| format!("{e:#}"))
 }
 
@@ -833,7 +972,7 @@ fn main() {
             let cache = ctx.app_handle().state::<GameFiles>().cache.clone();
             std::thread::spawn(move || responder.respond(pack_mirror::respond(&cache, &request)));
         })
-        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, add_login_characters, reorder, update_info, save_update_settings, install_update_now, tipjar_shown, open_kofi, server_settings, save_server_settings, server_test, server_setup, server_move, server_bring_back, server_status, server_action, game_files, game_files_download, game_files_pause, game_files_remove])
+        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, add_login_characters, reorder, update_info, save_update_settings, install_update_now, tipjar_shown, open_kofi, server_settings, save_server_settings, server_test, server_setup, server_move, server_bring_back, server_status, server_action, server_log, game_files, game_files_download, game_files_pause, game_files_remove])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(format!("NIX Deck {}", update::current()))

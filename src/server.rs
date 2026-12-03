@@ -172,12 +172,16 @@ pub fn ssh_args(s: &Settings, remote: &str) -> Vec<String> {
     a
 }
 
-/// The remote command that runs nix-fleet's API client: `METHOD path`, the body on stdin.
+/// The remote command that runs nix-fleet's API client: `METHOD path`, the body on stdin. A
+/// query (`?id=…&chat=1`: letters, digits, `_`, `-`, `=` and `&`) makes the path a quoted word.
 pub fn call_command(s: &Settings, method: &str, path: &str) -> Result<String> {
-    if !matches!(method, "GET" | "POST") || !path.starts_with("/api/") || !path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_-".contains(&b)) {
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    let plain = |t: &str, more: &[u8]| t.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b) || more.contains(&b));
+    if !matches!(method, "GET" | "POST") || !route.starts_with("/api/") || !plain(route, b"/") || !plain(query, b"=&") || path.ends_with('?') {
         bail!("not an API call: {method} {path}");
     }
     let d = remote_dir(&s.folder)?;
+    let path = if query.is_empty() { path.to_string() } else { sh_quote(path) };
     Ok(format!("{d}/nix-fleet call {method} {path} --data {d}/data"))
 }
 
@@ -374,4 +378,88 @@ pub fn call(s: &Settings, method: &str, path: &str, body: &[u8], wait: Duration)
         bail!("{}", explain(s, &o));
     }
     serde_json::from_str(o.stdout.trim()).with_context(|| format!("{} answered something that is not JSON", s.host))
+}
+
+// ───────────────────── characters on the server, shown in the deck ─────────────────────
+
+/// The fields of a snapshot row (fleet.rs Fleet::snapshot) that NIX Deck shows for a running
+/// character: on the row of a character that runs on the server they come from the server.
+const LIVE_FIELDS: [&str; 13] = ["me", "party", "bot", "stats", "deaths", "pingMs", "uptimeS", "reconnects", "chatUnread", "chatUnreadGm", "monsters", "bagItems", "error"];
+
+/// A character on the player's server as the deck shows its own: its row in this deck's
+/// snapshot gets the server's live fields (nix-fleet's `/api/status` `view`, and for the selected
+/// one its `/api/status?detail=` detail: the bot's events and the monsters in view), so every tab,
+/// the bars and the map read it as they read a local character. What the row still held from its
+/// last session here goes first, so nothing old shows as the server's. The row stays
+/// `running: false` (nothing here runs it, so no local action reaches it) and gets `vps`: the
+/// server's own words (phase, gold per hour, gold storage, the last event), whether it runs and
+/// is in the world there, and whether the answer had the detail (`detail`) and the view (`full`).
+///
+/// A server whose nix-fleet sends no `view` (0.1.0) still fills what its status has: name,
+/// level, gold, HP, region, the bot's state and last event, and the stats. Rows on another host
+/// than `host`, and rows running here, are left alone; a row the server did not list gets no `vps`.
+pub fn merge_status(snapshot: &mut serde_json::Value, host: &str, status: &serde_json::Value, detail: &serde_json::Value) {
+    use serde_json::json;
+    let Some(rows) = snapshot["accounts"].as_array_mut() else { return };
+    for row in rows.iter_mut() {
+        if row["remote"].as_str() != Some(host) || row["running"] == true {
+            continue;
+        }
+        if let Some(o) = row.as_object_mut() {
+            for k in LIVE_FIELDS {
+                o.remove(k);
+            }
+        }
+        let Some(id) = row["id"].as_str().map(String::from) else { continue };
+        let Some(v) = status["accounts"].as_array().into_iter().flatten().find(|r| r["id"].as_str() == Some(&id)) else { continue };
+        let full = v["view"].is_object();
+        let mut live = if full {
+            v["view"].clone()
+        } else {
+            // An older nix-fleet: what its status row carries, in the snapshot's shape.
+            let phase = v["phase"].as_str().unwrap_or("");
+            let running = !["", "failed", "waiting to start", "stopped", "ended"].contains(&phase);
+            json!({
+                "running": running, "phase": if running && v["level"].is_number() { "world" } else { "" },
+                "me": if v["character"].is_string() && v["level"].is_number() { json!({ "name": v["character"], "level": v["level"], "gold": v["gold"], "hp": v["hp"], "region": v["region"] }) } else { json!(null) },
+                "bot": { "status": v["bot"], "lastEventAgeS": v["lastEventAgeS"], "events": v["lastEvent"].as_str().map(|e| vec![e]).unwrap_or_default() },
+                "stats": v["stats"], "deaths": v["deaths"], "pingMs": v["pingMs"], "uptimeS": v["uptimeS"], "reconnects": v["reconnects"], "error": v["error"],
+            })
+        };
+        let detailed = detail["id"].as_str() == Some(&id) && detail["row"].is_object();
+        if detailed {
+            for (k, x) in detail["row"].as_object().into_iter().flatten() {
+                live[k.as_str()] = x.clone();
+            }
+        }
+        for k in LIVE_FIELDS {
+            if let Some(x) = live.get(k).filter(|x| !x.is_null()) {
+                row[k] = x.clone();
+            }
+        }
+        let running = live["running"] == true;
+        row["vps"] = json!({
+            "phase": v["phase"], "goldPerHour": v["goldPerHour"], "goldStorage": v["goldStorage"], "lastEvent": v["lastEvent"], "lastEventAgeS": v["lastEventAgeS"],
+            "running": running, "inWorld": running && live["phase"] == "world", "detail": detailed, "full": full,
+        });
+    }
+}
+
+/// The deck's Storage tab with the server's characters: their rows (and character entries) from
+/// the server's `/api/stock` in place of the copies this deck kept when they moved, marked with
+/// `remote: host`. `names` are the characters on the server.
+pub fn merge_stock(local: &serde_json::Value, server: &serde_json::Value, names: &[String], host: &str) -> serde_json::Value {
+    use serde_json::{json, Value};
+    let away = |v: &Value| v["character"].as_str().is_some_and(|c| names.iter().any(|n| n == c));
+    let mark = |v: &Value| {
+        let mut v = v.clone();
+        v["remote"] = json!(host);
+        v
+    };
+    let pick = |key: &str| -> Vec<Value> {
+        let mine = local[key].as_array().into_iter().flatten().filter(|v| !away(v)).cloned();
+        let theirs = server[key].as_array().into_iter().flatten().filter(|v| away(v)).map(mark);
+        mine.chain(theirs).collect()
+    };
+    json!({ "rows": pick("rows"), "characters": pick("characters") })
 }

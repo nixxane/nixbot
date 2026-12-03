@@ -2,6 +2,7 @@
 //! test runs ssh or contacts a host; the settings file goes to a temporary data folder.
 
 use nix_native::server::{self, Settings};
+use serde_json::{json, Value};
 
 fn settings(host: &str, folder: &str) -> Settings {
     Settings { host: host.into(), folder: folder.into(), ..Settings::default() }
@@ -81,6 +82,12 @@ fn ssh_command_lines() {
     assert!(server::call_command(&s, "DELETE", "/api/accounts").is_err());
     assert!(server::call_command(&s, "GET", "/api/x;id").is_err());
     assert!(server::call_command(&s, "GET", "/etc/passwd").is_err());
+    // A query (the selected character's detail) makes the path one quoted word.
+    let q = server::call_command(&s, "GET", "/api/status?detail=aaaaaaaaaaaa&chat=1").unwrap();
+    assert_eq!(q, "'nixbot'/nix-fleet call GET '/api/status?detail=aaaaaaaaaaaa&chat=1' --data 'nixbot'/data");
+    for bad in ["/api/status?detail=a;id", "/api/status?x='y'", "/api/status?a b", "/api/status?", "/api/x?y/z", "/api/status?$(id)"] {
+        assert!(server::call_command(&s, "GET", bad).is_err(), "{bad:?} must be refused");
+    }
 
     let t = server::test_command(&s).unwrap();
     assert!(t.starts_with("echo nixbot-ok") && t.contains("'nixbot'/nix-fleet version") && t.contains(server::SERVICE), "{t}");
@@ -121,4 +128,102 @@ fn settings_file() {
     let off = server::save(&settings("", "~/nixbot")).unwrap();
     assert!(!off.configured() && !server::load().configured());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A snapshot as this deck's core makes it: a character running here, two moved to the server
+/// "vps-a" (one still holding its last local session), one listed for another host.
+fn deck_snapshot() -> Value {
+    json!({ "inWorld": 1, "accounts": [
+        { "id": "local1", "label": "CharL", "running": true, "phase": "world", "me": { "name": "CharL", "level": 30 }, "stats": { "ms": 1 } },
+        { "id": "away1", "label": "CharA", "character": "CharA", "running": false, "phase": "stopped", "remote": "vps-a",
+          "me": { "name": "CharA", "level": 10, "hp": "1/100" }, "bot": { "status": "old", "events": ["1s old"] }, "stats": { "kills": 1 }, "error": "old error" },
+        { "id": "away2", "label": "CharB", "running": false, "phase": "", "remote": "vps-a" },
+        { "id": "other", "label": "CharC", "running": false, "phase": "", "remote": "vps-b" },
+    ]})
+}
+
+#[test]
+fn server_rows_shown_as_local_ones() {
+    // nix-fleet with views: CharA hunts there and is the selected one (its detail came too).
+    let status = json!({ "accounts": [
+        { "id": "away1", "phase": "hunting", "goldPerHour": 1200.0, "goldStorage": false, "lastEvent": "50s hunting", "bot": "hunting · target X",
+          "view": { "id": "away1", "running": true, "phase": "world",
+                    "me": { "name": "CharA", "level": 41, "hp": "800/1000", "mp": "90/300", "dead": false, "region": 23664, "x": 220.0, "z": 950.0, "gold": 5000 },
+                    "bot": { "status": "hunting · target X", "center": { "region": 23664, "x": 200.0, "z": 900.0 }, "radius": 600, "lastEventAgeS": 3 },
+                    "party": { "inParty": false, "status": "solo" }, "stats": { "ms": 600000, "kills": 40, "gold": 1000 }, "deaths": 2, "pingMs": 120, "chatUnread": 1, "error": null } },
+        { "id": "away2", "phase": "failed", "error": "login refused", "view": { "id": "away2", "running": false, "phase": "failed", "error": "login refused" } },
+        { "id": "other", "phase": "hunting", "view": { "id": "other", "running": true, "phase": "world", "me": { "name": "CharC" } } },
+    ]});
+    let detail = json!({ "id": "away1", "inventory": { "items": [] },
+        "row": { "id": "away1", "running": true, "phase": "world", "monsters": [[23664, 300, 1000, 0]], "bot": { "status": "hunting · target X", "center": { "region": 23664, "x": 200.0, "z": 900.0 }, "radius": 600, "events": ["40s walked to the spot", "50s hunting"] } } });
+    let mut snap = deck_snapshot();
+    server::merge_status(&mut snap, "vps-a", &status, &detail);
+    let rows = snap["accounts"].as_array().unwrap();
+    assert_eq!(rows[0]["me"]["level"], 30, "a character running here is left alone");
+    assert!(rows[0].get("vps").is_none());
+    let a = &rows[1];
+    assert_eq!((a["running"].as_bool(), a["phase"].as_str()), (Some(false), Some("stopped")), "never running here: no local action reaches it");
+    assert_eq!(a["me"]["mp"], "90/300");
+    assert_eq!((a["me"]["x"].as_f64(), a["bot"]["radius"].as_i64()), (Some(220.0), Some(600)), "map position and hunt circle");
+    assert_eq!(a["bot"]["events"], json!(["40s walked to the spot", "50s hunting"]), "the detail's events");
+    assert_eq!(a["monsters"][0][3], 0);
+    assert_eq!((a["stats"]["kills"].as_i64(), a["deaths"].as_i64(), a["pingMs"].as_i64(), a["chatUnread"].as_i64()), (Some(40), Some(2), Some(120), Some(1)));
+    assert!(a.get("error").is_none(), "the last local session's error is gone: {a}");
+    assert_eq!(a["vps"], json!({ "phase": "hunting", "goldPerHour": 1200.0, "goldStorage": false, "lastEvent": "50s hunting", "lastEventAgeS": null, "running": true, "inWorld": true, "detail": true, "full": true }));
+    let b = &rows[2];
+    assert_eq!((b["error"].as_str(), b["vps"]["running"].as_bool(), b["vps"]["inWorld"].as_bool()), (Some("login refused"), Some(false), Some(false)));
+    assert!(b.get("me").is_none());
+    assert!(rows[3].get("vps").is_none() && rows[3].get("me").is_none(), "a row listed for another host is left alone");
+
+    // Without the detail (another character selected): the view only, no events or monsters.
+    let mut snap = deck_snapshot();
+    server::merge_status(&mut snap, "vps-a", &status, &json!(null));
+    let a = &snap["accounts"][1];
+    assert!(a["bot"].get("events").is_none() && a.get("monsters").is_none(), "{a}");
+    assert_eq!(a["vps"]["detail"], false);
+
+    // No answer yet: nothing of the last local session shows as the server's.
+    let mut snap = deck_snapshot();
+    server::merge_status(&mut snap, "vps-a", &json!(null), &json!(null));
+    let a = &snap["accounts"][1];
+    assert!(a.get("me").is_none() && a.get("bot").is_none() && a.get("stats").is_none() && a.get("vps").is_none(), "{a}");
+    assert_eq!(a["remote"], "vps-a");
+}
+
+#[test]
+fn server_rows_from_an_older_nix_fleet() {
+    // 0.1.0 sends no view: what its status row has, in the snapshot's shape.
+    let status = json!({ "accounts": [
+        { "id": "away1", "character": "CharA", "phase": "hunting", "level": 41, "gold": 5000, "hp": "800/1000", "region": 23664, "bot": "hunting · target X",
+          "lastEvent": "50s hunting", "lastEventAgeS": 4, "stats": { "kills": 40 }, "deaths": 2, "pingMs": 120, "uptimeS": 60, "reconnects": 0, "error": null, "goldPerHour": null },
+        { "id": "away2", "character": "CharB", "phase": "waiting to start", "level": null, "bot": "", "lastEvent": null, "stats": null, "error": null },
+    ]});
+    let mut snap = deck_snapshot();
+    server::merge_status(&mut snap, "vps-a", &status, &json!({ "id": "away1" }));
+    let a = &snap["accounts"][1];
+    assert_eq!((a["me"]["level"].as_i64(), a["me"]["hp"].as_str(), a["bot"]["status"].as_str()), (Some(41), Some("800/1000"), Some("hunting · target X")));
+    assert_eq!(a["bot"]["events"], json!(["50s hunting"]));
+    assert_eq!(a["stats"]["kills"], 40);
+    assert!(a["me"].get("mp").is_none() && a["me"].get("x").is_none(), "no MP or position from an older server");
+    assert_eq!((a["vps"]["running"].as_bool(), a["vps"]["inWorld"].as_bool(), a["vps"]["full"].as_bool(), a["vps"]["detail"].as_bool()), (Some(true), Some(true), Some(false), Some(false)));
+    let b = &snap["accounts"][2];
+    assert!(b.get("me").is_none() && b.get("stats").is_none(), "{b}");
+    assert_eq!(b["vps"]["running"], false);
+}
+
+#[test]
+fn storage_tab_with_server_characters() {
+    let local = json!({
+        "rows": [{ "character": "CharL", "where": "Bag", "name": "Potion" }, { "character": "CharA", "where": "Storage", "name": "Old copy" }],
+        "characters": [{ "character": "CharL" }, { "character": "CharA", "storageUsed": 1 }],
+    });
+    let server = json!({
+        "rows": [{ "character": "CharA", "where": "Storage", "name": "Blade" }, { "character": "CharA", "where": "Pet", "name": "Glove" }, { "character": "Stranger", "where": "Bag", "name": "X" }],
+        "characters": [{ "character": "CharA", "storageUsed": 2 }, { "character": "Stranger" }],
+    });
+    let m = server::merge_stock(&local, &server, &["CharA".to_string()], "vps-a");
+    let rows: Vec<(&str, &str, Option<&str>)> = m["rows"].as_array().unwrap().iter().map(|r| (r["character"].as_str().unwrap(), r["name"].as_str().unwrap(), r["remote"].as_str())).collect();
+    assert_eq!(rows, [("CharL", "Potion", None), ("CharA", "Blade", Some("vps-a")), ("CharA", "Glove", Some("vps-a"))]);
+    let chars: Vec<(&str, Value)> = m["characters"].as_array().unwrap().iter().map(|c| (c["character"].as_str().unwrap(), c["storageUsed"].clone())).collect();
+    assert_eq!(chars, [("CharL", json!(null)), ("CharA", json!(2))]);
 }
