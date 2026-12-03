@@ -5,7 +5,18 @@
 //!
 //! - `GET /`, `/app.js`, `/app.css`: the page (no data in it). Strict CSP: only these files, no
 //!   inline script or style, no other origin.
-//! - `GET /api/status`: status.json's content plus gold per hour and fleet totals.
+//! - `GET /api/status`: status.json's content plus gold per hour and fleet totals. `?view=1` (NIX
+//!   Deck) adds per character its `view`: the snapshot row NIX Deck shows for its own characters
+//!   (fleet::remote_row, without the map's monsters and the bot's events). `&detail=<account id>`
+//!   adds `detail`, that character's `/api/account` answer, so NIX Deck needs one call per poll;
+//!   `&chat=1` its chat too.
+//! - `GET /api/account?id=<account id>[&chat=1]`: one character's detail, read only: `{id, row,
+//!   inventory, chat}` (the full snapshot row with the bot's events and the monsters in view, the
+//!   Inventory tab's bag and pet, and with `chat=1` its chat as the deck's Chat tab shows it;
+//!   reading the chat marks it read, as the tab does).
+//! - `GET /api/profile?id=<account id>`: that character's bot settings as the deck's settings panel
+//!   shows them (Fleet::profile_view), read only.
+//! - `GET /api/stock`: every character's storage, bag and pet here (the deck's Storage tab).
 //! - `GET /api/log?id=<account id>&lines=<n>`: the tail of a character's log for today.
 //! - `GET /api/storage?id=<account id>`: that character's stock file (storage and bag).
 //! - `GET /api/drops`: today's Moon and Sun pickups across the fleet, from the logs.
@@ -320,7 +331,26 @@ async fn route(web: &Arc<Web>, req: &Request, peer: SocketAddr) -> (u16, &'stati
         return err(code, why);
     }
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/api/status") => json_reply(200, status(web)),
+        ("GET", "/api/status") => {
+            let snap = web.fleet.snapshot();
+            let mut s = status(web, &snap, req.param("view").as_deref() == Some("1"));
+            if let Some(id) = req.param("detail").filter(|id| web.has(id)) {
+                s["detail"] = detail(web, &snap, &id, req.param("chat").as_deref() == Some("1"));
+            }
+            json_reply(200, s)
+        }
+        ("GET", "/api/account") => {
+            let Some(id) = req.param("id").filter(|id| web.has(id)) else { return err(404, "no such character") };
+            json_reply(200, detail(web, &web.fleet.snapshot(), &id, req.param("chat").as_deref() == Some("1")))
+        }
+        ("GET", "/api/profile") => {
+            let Some(id) = req.param("id").filter(|id| web.has(id)) else { return err(404, "no such character") };
+            match web.fleet.profile_view(&id) {
+                Ok(v) => json_reply(200, v),
+                Err(e) => err(404, &format!("{e:#}")),
+            }
+        }
+        ("GET", "/api/stock") => json_reply(200, web.fleet.stock()),
         ("GET", "/api/log") => {
             let Some(id) = req.param("id").filter(|id| web.has(id)) else { return err(404, "no such character") };
             let lines = req.param("lines").and_then(|n| n.parse().ok()).unwrap_or(60usize).clamp(1, 400);
@@ -360,7 +390,9 @@ async fn route(web: &Arc<Web>, req: &Request, peer: SocketAddr) -> (u16, &'stati
         }
         ("GET", "/api/drops") => json_reply(200, drops(web)),
         ("GET", "/api/storages") => json_reply(200, storages(web)),
-        (_, "/api/status" | "/api/log" | "/api/action" | "/api/storage" | "/api/storages" | "/api/drops" | "/api/accounts" | "/api/accounts/remove") => err(405, "method not allowed"),
+        (_, "/api/status" | "/api/log" | "/api/action" | "/api/storage" | "/api/storages" | "/api/drops" | "/api/accounts" | "/api/accounts/remove" | "/api/account" | "/api/profile" | "/api/stock") => {
+            err(405, "method not allowed")
+        }
         _ => err(404, "not found"),
     }
 }
@@ -458,9 +490,21 @@ async fn remove_accounts(web: &Arc<Web>, body: &Value, peer: SocketAddr) -> Resu
     Ok(json!({ "ok": failed.is_empty(), "removed": removed, "missing": missing, "failed": failed }))
 }
 
-/// The status file's content, plus gold per hour and the fleet's totals.
-fn status(web: &Web) -> Value {
-    let mut s = crate::status_of(&web.fleet, &web.ids_now(), web.started);
+/// One character's detail for NIX Deck (`/api/account`): its full snapshot row, its bag and pet,
+/// and with `chat` its chat (marked read, as the deck's Chat tab does).
+fn detail(web: &Web, snap: &Value, id: &str, chat: bool) -> Value {
+    let row = snap["accounts"].as_array().into_iter().flatten().find(|a| a["id"] == id).map(|a| nix_native::fleet::remote_row(a, false)).unwrap_or(Value::Null);
+    let mut d = json!({ "id": id, "row": row, "inventory": web.fleet.inventory(id) });
+    if chat {
+        d["chat"] = web.fleet.chat(id, 300);
+    }
+    d
+}
+
+/// The status file's content, plus gold per hour, the fleet's totals and, with `view`, each
+/// character's view.
+fn status(web: &Web, snap: &Value, view: bool) -> Value {
+    let mut s = crate::status_from(snap, &web.ids_now(), web.started, view);
     let (mut gold, mut gph, mut deaths, mut kills) = (0i64, 0f64, 0i64, 0i64);
     for a in s["accounts"].as_array_mut().into_iter().flatten() {
         gold += a["gold"].as_i64().unwrap_or(0);

@@ -1298,6 +1298,26 @@ impl Fleet {
     }
 }
 
+/// A snapshot row as nix-fleet's control page sends it to NIX Deck for a character on the
+/// player's server: the same fields the deck shows for its own characters, without the entity
+/// counts and decode errors only this process looks at. `light` (every character, every status
+/// poll) leaves out the map's monsters and the bot's events too; the selected character's detail
+/// has them.
+pub fn remote_row(row: &Value, light: bool) -> Value {
+    let mut out = row.clone();
+    if let Some(o) = out.as_object_mut() {
+        o.remove("entities");
+        o.remove("decodeErrors");
+        if light {
+            o.remove("monsters");
+            if let Some(b) = o.get_mut("bot").and_then(Value::as_object_mut) {
+                b.remove("events");
+            }
+        }
+    }
+    out
+}
+
 /// A bot event's own stamp: "87886s walked to the spot" → 87886 (seconds since the bot started).
 pub fn event_stamp(event: &str) -> Option<u64> {
     event.split_once("s ")?.0.parse().ok()

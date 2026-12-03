@@ -418,7 +418,13 @@ async fn shutdown() -> &'static str {
 
 /// status.json: the deck's snapshot, cut to what a check over SSH needs.
 pub(crate) fn status_of(fleet: &Fleet, ids: &[String], started: Instant) -> Value {
-    let snap = fleet.snapshot();
+    status_from(&fleet.snapshot(), ids, started, false)
+}
+
+/// status_of from a snapshot taken already. `with_view` (NIX Deck's `/api/status?view=1`, not the
+/// file) adds each character's `view`: its snapshot row as NIX Deck shows it (fleet::remote_row),
+/// so a character moved to this server shows there as it did at home.
+pub(crate) fn status_from(snap: &Value, ids: &[String], started: Instant, with_view: bool) -> Value {
     let gold = nix_native::exchange::load();
     let rows: Vec<Value> = snap["accounts"]
         .as_array()
@@ -433,7 +439,7 @@ pub(crate) fn status_of(fleet: &Fleet, ids: &[String], started: Instant) -> Valu
             let name = me["name"].as_str().filter(|n| !n.is_empty()).or(a["character"].as_str().filter(|n| !n.is_empty())).or(a["label"].as_str()).unwrap_or("");
             let storage = gold.is_storage(name);
             let gold_per_hour = if ms >= 60_000.0 { a["stats"]["gold"].as_f64().map(|g| (g / (ms / 3_600_000.0)).round()) } else { None };
-            json!({
+            let mut row = json!({
                 "id": a["id"],
                 "label": a["label"],
                 "character": me["name"].as_str().filter(|n| !n.is_empty()).or(a["character"].as_str()),
@@ -454,7 +460,11 @@ pub(crate) fn status_of(fleet: &Fleet, ids: &[String], started: Instant) -> Valu
                 "pingMs": a["pingMs"],
                 "stats": a["stats"],
                 "goldPerHour": gold_per_hour,
-            })
+            });
+            if with_view {
+                row["view"] = fleet::remote_row(a, true);
+            }
+            row
         })
         .collect();
     json!({
