@@ -311,6 +311,9 @@ pub struct World {
     pub portal_result: Option<(Instant, u8)>,
     pub ents: HashMap<u32, Entity>,
     pub bag: BTreeMap<u8, Slot>,
+    /// Bag slots whose bootstrap row could not be read: something lies there, so they are not
+    /// counted as free by gold storage (town::open_slots, the exchange swap).
+    pub unread_slots: std::collections::BTreeSet<u8>,
     pub equipment_slots: u8,
     list: Option<List>,
     pub need_ready: bool,
@@ -408,6 +411,7 @@ impl World {
             }
         }
         self.bag.clear();
+        self.unread_slots.clear();
         for it in b["equipItems"].as_array().into_iter().flatten() {
             let slot = it["slot"].as_u64().unwrap_or(0) as u8;
             let body: Vec<u8> = it["body"].as_array().into_iter().flatten().map(|x| x.as_u64().unwrap_or(0) as u8).collect();
@@ -416,7 +420,10 @@ impl World {
                     self.bag.insert(slot, s);
                 }
                 Ok(None) => {}
-                Err(e) => self.error(format!("bootstrap item slot {slot}: {e}")),
+                Err(e) => {
+                    self.unread_slots.insert(slot);
+                    self.error(format!("bootstrap item slot {slot}: {e}"));
+                }
             }
         }
         self.ents.clear();
@@ -443,7 +450,7 @@ impl World {
     }
 
     fn apply_inner(&mut self, op: u16, p: &[u8], refs: &RefView) -> Result<Vec<Out>> {
-        if crate::exchange::apply(self, op, p)? || crate::party::apply(self, op, p)? {
+        if crate::exchange::apply(self, op, p, refs)? || crate::party::apply(self, op, p)? {
             return Ok(vec![]);
         }
         let mut r = Rd::new(p);
@@ -1117,6 +1124,9 @@ impl World {
                 crate::exchange::gold_on_table(self, u32::from_le_bytes([p[2], p[3], p[4], p[5]]));
                 return Ok(());
             }
+            // An exchange item onto or off the table (wire/exchange.go:133-148): it stays in the bag
+            // until the swap; the 0x3569 list says what lies on the table.
+            crate::exchange::MOVE_PUT | crate::exchange::MOVE_TAKE => return Ok(()),
             // Item Mall receipt: frame 15 carried the bag rows.
             0x18 => {
                 crate::mall::receipt(self, p);

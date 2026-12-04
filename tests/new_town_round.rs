@@ -54,6 +54,8 @@ const ARROW: u32 = 62;
 const CURE: u32 = 58;
 const CURE_59: u32 = 59;
 const HOTAN_VENDOR: u32 = 700_010;
+/// A Moon piece the server never lets go across an exchange (CanTrade 0).
+const MOON_BOUND: u32 = 900_106;
 
 fn jangan(x: f32, z: f32) -> Pos {
     Pos { region: 25000, x, y: 0.0, z }
@@ -96,7 +98,11 @@ fn refs() -> RefView {
     r.local.items.insert(PLAIN_SWORD, gear(6, 2, "Sword", "ITEM_CH_SWORD_01_B", 1));
     let mut moon = gear(1, 3, "Moon chest", "ITEM_CH_M_HEAVY_05_BA_B_RARE", 30);
     moon.fields.rarity = Some(2);
-    r.local.items.insert(MOON, moon);
+    // No CanTrade, as the live server's references (version 4) send it.
+    r.local.items.insert(MOON, moon.clone());
+    moon.fields.can_trade = Some(0);
+    moon.name = "Bound moon chest".into();
+    r.local.items.insert(MOON_BOUND, moon);
     let mut ring = gear(5, 3, "Ring", "ITEM_CH_RING_05_A", 30);
     ring.fields.can_repair = true;
     ring.fields.variance_int_min = Some(60);

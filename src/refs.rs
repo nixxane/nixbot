@@ -34,6 +34,9 @@ pub struct ItemRef {
 #[derive(Debug, Clone, Default)]
 pub struct ItemFields {
     pub can_sell: Option<i64>,
+    /// RefObjCommon CanTrade (token 16): 0 keeps the item off the exchange table (opensro
+    /// enterworld/itemrefs.go:409-411, action/exchange.go:295). None: not sent.
+    pub can_trade: Option<i64>,
     pub can_repair: bool,
     pub rarity: Option<i64>,
     /// reqLevelType1..4 and requiredLevel, requiredLevel2..4.
@@ -137,6 +140,7 @@ fn item_ref(r: &Value) -> ItemRef {
         params: [p("itemParam1_29c"), p("itemParam2_2a0"), p("itemParam3_2a4"), p("itemParam4_2a8")],
         fields: ItemFields {
             can_sell: f.get("canSell").and_then(Value::as_i64),
+            can_trade: f.get("canTrade").and_then(Value::as_i64),
             can_repair: f.get("canRepair").and_then(Value::as_i64).unwrap_or(0) != 0,
             rarity: f.get("rarity").and_then(Value::as_i64),
             req_level_type: [p("reqLevelType1"), p("reqLevelType2"), p("reqLevelType3"), p("reqLevelType4")],
