@@ -341,8 +341,10 @@ pub struct GoldSettings {
     /// The storage character accepts only these names (empty: every character this deck runs).
     pub allow: Vec<String>,
     /// Items too: what a depositor's town round would put in the warehouse (town_round.rs
-    /// `for_keeper`) goes to the storage character at the end of the round instead; what does not
-    /// go across stays in the bag for the next trip, as gold does. Off by default: gold only.
+    /// `for_keeper`) goes to the storage character at the end of the round instead, when it runs in
+    /// this process and takes items as the round starts (bot.rs `items_to_keeper`; else the
+    /// warehouse takes them); what does not go across stays in the bag for the next trip, as gold
+    /// does. Off by default: gold only.
     pub items: bool,
     /// Items on: the storage character takes what it holds to its own warehouse when fewer bag slots
     /// than this are free (12: one full exchange).
@@ -698,6 +700,9 @@ pub struct Deposit {
     exchanges: u32,
     too_far: u32,
     busy_noted: bool,
+    /// References the game would not put on the table as untradeable (0x3A), for the bot to take:
+    /// from then on the warehouse stores them (town_round.rs `Round::tradeable`).
+    pub untradeable: Vec<u32>,
     /// Lines for the bot's event log.
     pub notes: Vec<String>,
 }
@@ -731,6 +736,7 @@ impl Deposit {
             exchanges: 0,
             too_far: 0,
             busy_noted: false,
+            untradeable: vec![],
             notes: vec![],
         }
     }
@@ -943,12 +949,20 @@ impl Deposit {
                 if w.item_refusals > refusals {
                     // Refused (0xB06D [2][code], say 0x3A: it cannot be traded): it stays in the
                     // bag, and the storage character hears the smaller list before it checks.
+                    // Untradeable (the live references carry no CanTrade to tell beforehand): the
+                    // warehouse takes it from the next trip on, rather than it being held back again.
                     chunk.items.remove(idx);
                     self.items.retain(|i| i.slot != want.slot);
+                    let code = w.last_inventory_error.unwrap_or(0);
+                    let untradeable = code == 0x3A;
+                    if untradeable && !self.untradeable.contains(&want.ref_id) {
+                        self.untradeable.push(want.ref_id);
+                    }
                     self.notes.push(format!(
-                        "gold storage: the game would not put {} on the table ({}); it stays in the bag until the next trip",
+                        "gold storage: the game would not put {} on the table ({}); it stays in the bag{}",
                         want.name,
-                        code_text(w.last_inventory_error.unwrap_or(0))
+                        code_text(code),
+                        if untradeable { ", and the warehouse takes it from the next trip on" } else { " until the next trip" }
                     ));
                     announce_offer(&w.me.name, &self.storage, chunk.manifest(), now);
                     return self.next_item(w, now, idx, chunk);

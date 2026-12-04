@@ -103,6 +103,9 @@ pub struct Round {
     /// Pet loot an earlier round took for the storage character, still in the bag (slot,
     /// reference, count): it counts as pet loot to be stored.
     pub held_for_keeper: Vec<(u8, u32, u32)>,
+    /// References the game refused onto an exchange table as untradeable (0x3A) this session
+    /// (kept by the bot): they follow the warehouse rule, not held back for the storage character.
+    pub untradeable: HashSet<u32>,
     st: Option<State>,
     end: Option<VisitEnd>,
     undone: Vec<&'static str>,
@@ -384,7 +387,7 @@ impl Round {
     pub fn for_keeper(&self, c: &Ctx) -> Vec<crate::exchange::Handover> {
         let from_pet = self.st.as_ref().map(|st| &st.from_pet);
         carried(c)
-            .filter(|(slot, s)| !self.gear.wants(s.ref_id) && tradeable(c, s.ref_id) && stored(c, from_pet.and_then(|p| p.get(slot)), s))
+            .filter(|(slot, s)| !self.gear.wants(s.ref_id) && self.tradeable(c, s.ref_id) && stored(c, from_pet.and_then(|p| p.get(slot)), s))
             .map(|(slot, s)| crate::exchange::Handover { slot, ref_id: s.ref_id, qty: s.qty.max(1), name: name_of(c, s.ref_id) })
             .collect()
     }
@@ -393,6 +396,14 @@ impl Round {
     pub fn pet_loot_held(&self, c: &Ctx) -> Vec<(u8, u32, u32)> {
         let Some(st) = self.st.as_ref() else { return vec![] };
         st.from_pet.iter().filter(|(_, (_, p))| *p == Purpose::Store).filter_map(|(k, (r, _))| c.w.bag.get(k).filter(|s| s.ref_id == *r).map(|s| (*k, *r, s.qty.max(1)))).collect()
+    }
+
+    /// It may go across an exchange as far as the references tell: only an explicit CanTrade below 1
+    /// (action/exchange.go:295) rules it out. Without the field (the live references send none) it is
+    /// tried once; refused as untradeable (0x3A), it stays in the bag that trip and the warehouse
+    /// takes it from then on (`untradeable`), so a bound item does not pile up in the bag.
+    fn tradeable(&self, c: &Ctx, ref_id: u32) -> bool {
+        !self.untradeable.contains(&ref_id) && c.refs.item(ref_id).is_some_and(|i| i.fields.can_trade.is_none_or(|v| v >= 1))
     }
 
     /// Set once the visit is over; `tick` then sends nothing more.
@@ -1083,7 +1094,7 @@ impl Round {
         let dst = town::free_bag_slot(c.w)?;
         for (src, s) in &p.bag {
             let thing = Thing::PetMove(*src, s.ref_id);
-            if st.given_up.contains(&thing) || trade.is_some_and(|t| t != tradeable(c, s.ref_id)) {
+            if st.given_up.contains(&thing) || trade.is_some_and(|t| t != self.tradeable(c, s.ref_id)) {
                 continue;
             }
             let Some(item) = c.refs.item(s.ref_id) else { continue };
@@ -1142,7 +1153,7 @@ impl Round {
                 continue;
             }
             // Kept back for the gold storage character.
-            if self.to_keeper && tradeable(c, s.ref_id) {
+            if self.to_keeper && self.tradeable(c, s.ref_id) {
                 continue;
             }
             let Some(item) = c.refs.item(s.ref_id) else { continue };
@@ -1213,12 +1224,6 @@ impl Round {
     }
 }
 
-/// It may go across an exchange as far as the references tell: only an explicit CanTrade below 1
-/// (action/exchange.go:295) rules it out. Without the field (the live references send none) it is
-/// tried; a 0x3A refusal leaves it in the bag for the next trip, as with a forged bind.
-fn tradeable(c: &Ctx, ref_id: u32) -> bool {
-    c.refs.item(ref_id).is_some_and(|i| i.fields.can_trade.is_none_or(|v| v >= 1))
-}
 
 /// A bag item goes to the warehouse: the bag's rule, or the reason it was taken from the pet.
 fn stored(c: &Ctx, from_pet: Option<&(u32, Purpose)>, s: &Slot) -> bool {

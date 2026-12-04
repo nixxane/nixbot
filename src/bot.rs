@@ -165,6 +165,9 @@ pub struct Bot {
     pub(crate) gear_key: String,
     /// Auto-equip: pieces the game refused to equip this session (equip.rs PieceId).
     pub(crate) equip_bad: std::collections::HashSet<crate::equip::PieceId>,
+    /// Gold storage: references the game refused onto an exchange table as untradeable (0x3A) this
+    /// session; the town round stores them as with items off (town_round.rs `Round::tradeable`).
+    pub(crate) trade_bad: std::collections::HashSet<u32>,
     /// Leveling's move to the next town, the towns moved away from
     /// this session, and failed moves (town, retry after).
     pub town_move: Option<TownMove>,
@@ -430,6 +433,7 @@ impl Bot {
             gear_check: None,
             gear_key: String::new(),
             equip_bad: Default::default(),
+            trade_bad: Default::default(),
             town_move: None,
             moved_from: vec![],
             move_failed: HashMap::new(),
@@ -2512,6 +2516,8 @@ impl Bot {
             r.hunt_when_poor = self.profile.leveling.on;
             // Pieces the game refused to equip stay refused for the session.
             r.refused.extend(self.equip_bad.iter().cloned());
+            // Items the game would not trade stay with the warehouse for the session.
+            r.untradeable.extend(self.trade_bad.iter().copied());
         }
         let mut log = vec![];
         let frame = {
@@ -2679,11 +2685,19 @@ impl Bot {
         }
     }
 
-    /// Gold storage takes this depositor's warehouse items (GoldSettings.items). Like the gold,
-    /// whether the storage character is there is seen at the deposit; else they wait for the next trip.
+    /// Gold storage takes this depositor's warehouse items (GoldSettings.items), seen when the round
+    /// starts: only while the storage character runs in this process and takes items (it reports
+    /// free bag slots; none when its bag is full, it is away at its warehouse or its items are
+    /// closed), and while trades are not held for an unchecked protocol. Else the warehouse takes
+    /// them as with items off, so they do not pile up in the bag.
     pub(crate) fn items_to_keeper(&mut self, w: &World, now: Instant) -> bool {
         let gold = self.gold_settings(now);
-        gold.on() && gold.items && !gold.is_storage(&w.me.name)
+        gold.on()
+            && gold.items
+            && !gold.is_storage(&w.me.name)
+            && crate::client::protocol_unchecked().is_none()
+            && crate::exchange::keeper_at(&gold.storage, now).is_some()
+            && crate::exchange::keeper_free(&gold.storage, now).is_some_and(|f| f > 0)
     }
 
     /// At the end of a round: the deposit, when gold is at or above the trigger (or the deck asked)
@@ -2747,6 +2761,7 @@ impl Bot {
     pub(crate) fn deposit_tick(&mut self, w: &World, refs: &RefView, nav: Option<&Product>, now: Instant) -> Vec<Frame> {
         let Some(d) = self.deposit.as_mut() else { return vec![] };
         let act = d.tick(w, now);
+        self.trade_bad.extend(d.untradeable.drain(..));
         let notes: Vec<String> = d.notes.drain(..).collect();
         for n in notes {
             self.event(n);
@@ -2804,7 +2819,7 @@ impl Bot {
                 self.event(format!("gold storage: the bag has room again ({free} free slots); it takes items again"));
             }
             if free == 0 && !std::mem::replace(&mut self.keeper_full_noted, true) {
-                self.event("gold storage: the bag is full; depositors keep their items for their next trip".into());
+                self.event("gold storage: the bag is full; depositors starting a round now store their items in their warehouse, and items already held wait for their next trip".into());
             } else if free > 0 {
                 self.keeper_full_noted = false;
             }
