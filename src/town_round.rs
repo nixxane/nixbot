@@ -96,6 +96,16 @@ pub struct Round {
     /// The character may leave with potions still low when it lacks the gold for them (leveling: a new
     /// character starts with none and hunts for it).
     pub hunt_when_poor: bool,
+    /// Gold storage takes items (GoldSettings.items; decided once per round, bot.rs): what the
+    /// warehouse would get stays in the bag for the storage character (`for_keeper`).
+    pub to_keeper: bool,
+    pub keeper_decided: bool,
+    /// Pet loot an earlier round took for the storage character, still in the bag (slot,
+    /// reference, count): it counts as pet loot to be stored.
+    pub held_for_keeper: Vec<(u8, u32, u32)>,
+    /// References the game refused onto an exchange table as untradeable (0x3A) this session
+    /// (kept by the bot): they follow the warehouse rule, not held back for the storage character.
+    pub untradeable: HashSet<u32>,
     st: Option<State>,
     end: Option<VisitEnd>,
     undone: Vec<&'static str>,
@@ -349,7 +359,8 @@ impl Round {
                     said: HashSet::new(),
                     sizes: HashMap::new(),
                     gold_short: false,
-                    from_pet: HashMap::new(),
+                    // Pet loot an earlier round took for the gold storage character.
+                    from_pet: self.held_for_keeper.iter().filter(|(k, r, q)| c.w.bag.get(k).is_some_and(|s| s.ref_id == *r && s.qty.max(1) == *q)).map(|(k, r, _)| (*k, (*r, Purpose::Store))).collect(),
                     sell_back: None,
                     closing: None,
                     selected_any: false,
@@ -370,6 +381,29 @@ impl Round {
         let out = if c.w.me.dead { None } else { self.step(&mut st, c, now, log) };
         self.st = Some(st);
         out
+    }
+
+    /// The bag items this visit kept back from the warehouse for the gold storage character.
+    pub fn for_keeper(&self, c: &Ctx) -> Vec<crate::exchange::Handover> {
+        let from_pet = self.st.as_ref().map(|st| &st.from_pet);
+        carried(c)
+            .filter(|(slot, s)| !self.gear.wants(s.ref_id) && self.tradeable(c, s.ref_id) && stored(c, from_pet.and_then(|p| p.get(slot)), s))
+            .map(|(slot, s)| crate::exchange::Handover { slot, ref_id: s.ref_id, qty: s.qty.max(1), name: name_of(c, s.ref_id) })
+            .collect()
+    }
+
+    /// Pet loot this visit took into the bag to be stored and still there (slot, reference, count).
+    pub fn pet_loot_held(&self, c: &Ctx) -> Vec<(u8, u32, u32)> {
+        let Some(st) = self.st.as_ref() else { return vec![] };
+        st.from_pet.iter().filter(|(_, (_, p))| *p == Purpose::Store).filter_map(|(k, (r, _))| c.w.bag.get(k).filter(|s| s.ref_id == *r).map(|s| (*k, *r, s.qty.max(1)))).collect()
+    }
+
+    /// It may go across an exchange as far as the references tell: only an explicit CanTrade below 1
+    /// (action/exchange.go:295) rules it out. Without the field (the live references send none) it is
+    /// tried once; refused as untradeable (0x3A), it stays in the bag that trip and the warehouse
+    /// takes it from then on (`untradeable`), so a bound item does not pile up in the bag.
+    fn tradeable(&self, c: &Ctx, ref_id: u32) -> bool {
+        !self.untradeable.contains(&ref_id) && c.refs.item(ref_id).is_some_and(|i| i.fields.can_trade.is_none_or(|v| v >= 1))
     }
 
     /// Set once the visit is over; `tick` then sends nothing more.
@@ -1049,17 +1083,18 @@ impl Round {
                 what: format!("sold {qty} {}", item.name),
             });
         }
-        self.pet_job(st, c, gid, Purpose::Sell)
+        self.pet_job(st, c, gid, Purpose::Sell, None)
     }
 
     /// A pet item to a free bag slot, to be sold or stored from there (the server trades from the
     /// bag only). Without a free slot it waits in the pet.
-    fn pet_job(&self, st: &State, c: &Ctx, gid: Option<u32>, purpose: Purpose) -> Option<Job> {
+    /// `trade`: only pet loot that can (true) or cannot (false) go across an exchange.
+    fn pet_job(&self, st: &State, c: &Ctx, gid: Option<u32>, purpose: Purpose, trade: Option<bool>) -> Option<Job> {
         let (pet, p, _) = loot::pickup_pet(c.w)?;
         let dst = town::free_bag_slot(c.w)?;
         for (src, s) in &p.bag {
             let thing = Thing::PetMove(*src, s.ref_id);
-            if st.given_up.contains(&thing) {
+            if st.given_up.contains(&thing) || trade.is_some_and(|t| t != self.tradeable(c, s.ref_id)) {
                 continue;
             }
             let Some(item) = c.refs.item(s.ref_id) else { continue };
@@ -1117,6 +1152,10 @@ impl Round {
             if st.given_up.contains(&thing) || self.gear.wants(s.ref_id) || !ok {
                 continue;
             }
+            // Kept back for the gold storage character.
+            if self.to_keeper && self.tradeable(c, s.ref_id) {
+                continue;
+            }
             let Some(item) = c.refs.item(s.ref_id) else { continue };
             let Some(npc) = gid else { return Some(Job::Visit) };
             let Some(room) = c.w.storage.as_ref().and_then(|r| (0..r.capacity).find(|k| !r.items.contains_key(k))) else {
@@ -1130,9 +1169,16 @@ impl Round {
                 what: format!("stored {qty} {}", item.name),
             });
         }
+        // Pet loot for the gold storage character needs bag slots, not warehouse room; a slot per
+        // supply (and one more) stays free for the merchants after the warehouse.
+        if self.to_keeper && town::free_bag_slots(c.w) > c.s.supplies.len() + c.s.ammo.len() + 1 {
+            if let Some(job) = self.pet_job(st, c, gid, Purpose::Store, Some(true)) {
+                return Some(job);
+            }
+        }
         // Pet loot only passes through the bag when the warehouse has room for it.
         let room = c.w.storage.as_ref().is_some_and(|r| (0..r.capacity).any(|k| !r.items.contains_key(&k)));
-        let job = self.pet_job(st, c, gid, Purpose::Store);
+        let job = self.pet_job(st, c, gid, Purpose::Store, self.to_keeper.then_some(false));
         if gid.is_some() && !room && job.is_some() {
             return Some(give_up(Thing::StorageFull, "town: the warehouse is full; no more deposits this visit".into()));
         }
@@ -1177,6 +1223,7 @@ impl Round {
         Some(buy(c, npc, o, Thing::Scrolls, RETURN_SCROLLS - have, "return scrolls", false))
     }
 }
+
 
 /// A bag item goes to the warehouse: the bag's rule, or the reason it was taken from the pet.
 fn stored(c: &Ctx, from_pet: Option<&(u32, Purpose)>, s: &Slot) -> bool {

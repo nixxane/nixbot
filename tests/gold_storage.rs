@@ -1,9 +1,14 @@
-//! Gold storage (exchange.rs): the storage character takes gold-only offers from this deck's
-//! characters and cancels anything else; a depositor at or above the trigger hands its gold down to
-//! the keep amount at the end of its town round (several exchanges above u32), never an item, and
-//! skips the deposit without parking when the storage character is busy or missing. The game's
-//! answers are the OpenSRO server's frames (apps/server internal/game/item/wire/exchange.go),
-//! fed through World::apply. Settings files live in a temporary folder (NIXDECK_DATA_DIR).
+//! Gold storage (exchange.rs): the storage character takes offers from this deck's characters that
+//! hold exactly what each announced (gold, and with the items setting the items) and cancels
+//! anything else; a depositor at or above the trigger hands its gold down to the keep amount at the
+//! end of its town round (several exchanges above u32), and skips the deposit without parking when
+//! the storage character is busy or missing. With the items setting the items its round would have
+//! stored go across when the round starts (12 an exchange, no more than the storage character has
+//! room for, pet loot first) and whatever does not go is stored by that round. Without the items
+//! setting no item ever goes onto a table. The
+//! game's answers are the OpenSRO server's frames (apps/server internal/game/item/wire/exchange.go,
+//! internal/game/action/exchange.go), fed through World::apply. Settings files live in a temporary
+//! folder (NIXDECK_DATA_DIR).
 
 use std::time::{Duration, Instant};
 
@@ -281,6 +286,14 @@ enum Storage {
     Answers,
     /// Every request: 0xB237 [2][0x1E].
     Busy,
+    /// Answers, and the game takes items onto the depositor's side as the server does.
+    Items,
+    /// As `Items`, but the game refuses this bag slot (0xB06D [2][0x3A]: it cannot be traded).
+    Refuses(u8),
+    /// As `Items`, but the storage character cancels once the first item is on the table.
+    CancelsAfterPut,
+    /// As `Items`, but our list after this bag slot went on cannot be read (an unknown reference).
+    UnreadOwn(u8),
 }
 
 /// A town-round depositor (town round on, nothing to buy), the storage character `vault` in view.
@@ -304,15 +317,19 @@ fn settings(vault: &str, trigger: u64, keep: u64) -> GoldSettings {
 }
 
 /// Ticks (300 ms apart) with a fake server: moves land, and the storage character answers as
-/// `storage` says. Asserts on every frame that no item goes into an exchange.
+/// `storage` says. Unless the storage character takes items, asserts on every frame that no item
+/// goes into an exchange.
 fn run(bot: &mut Bot, w: &mut World, r: &RefView, t: &mut Instant, storage: Storage, ticks: usize, stop: impl Fn(&Bot) -> bool) -> Vec<Frame> {
+    let items_ok = matches!(storage, Storage::Items | Storage::Refuses(_) | Storage::CancelsAfterPut | Storage::UnreadOwn(_));
     let mut sent = vec![];
     for _ in 0..ticks {
         *t += Duration::from_millis(300);
         let out = bot.tick(w, r, None, *t);
-        no_item_moves(&out);
+        if !items_ok {
+            no_item_moves(&out);
+        }
         for (op, p) in &out {
-            if w.exchange.partner.is_some() && *op == 0x706D {
+            if !items_ok && w.exchange.partner.is_some() && *op == 0x706D {
                 assert_eq!(p[0], exchange::MOVE_GOLD, "only gold goes onto the table: {p:?}");
             }
             match *op {
@@ -328,17 +345,72 @@ fn run(bot: &mut Bot, w: &mut World, r: &RefView, t: &mut Instant, storage: Stor
                     a.extend_from_slice(&p[1..5]);
                     feed(w, r, 0xB06D, &a);
                 }
+                0x706D if p[0] == exchange::MOVE_PUT => {
+                    assert!(items_ok, "an item onto the table: {p:?}");
+                    if storage == Storage::Refuses(p[1]) {
+                        feed(w, r, 0xB06D, &[2, 0x3A]);
+                        continue;
+                    }
+                    // action/exchange.go applyExchangeMove: the first free exchange slot, the
+                    // owner's list (with bag slots), then the answer [1][4][bag][exchange slot].
+                    let slot = w.exchange.own_offer.len() as u8;
+                    let mut rows: Vec<(Option<u8>, u8, u32, u16)> = w.exchange.own_offer.iter().map(|o| (o.bag_slot, o.slot, o.item.ref_id, o.item.qty as u16)).collect();
+                    let it = w.bag[&p[1]].clone();
+                    if storage == Storage::UnreadOwn(p[1]) {
+                        rows.push((Some(p[1]), slot, 999_999, 1));
+                        w.apply(0x3569, &offer_list(ME_GID, &rows), r);
+                        // That decode error is the point here.
+                        assert_eq!(w.decode_errors, 1);
+                        w.decode_errors = 0;
+                        feed(w, r, 0xB06D, &[1, 4, p[1], slot]);
+                        continue;
+                    }
+                    rows.push((Some(p[1]), slot, it.ref_id, it.qty as u16));
+                    feed(w, r, 0x3569, &offer_list(ME_GID, &rows));
+                    feed(w, r, 0xB06D, &[1, 4, p[1], slot]);
+                    if storage == Storage::CancelsAfterPut {
+                        feed(w, r, 0x3457, &[0x2C]);
+                    }
+                }
+                // Our cancel: 0xB2DB [1].
+                0x72DB if w.exchange.partner.is_some() => feed(w, r, 0xB2DB, &[1]),
+                // The warehouse (`with_warehouse`), served as Keep::serve does, with room.
+                0x745A => {
+                    let mut g = vec![1];
+                    g.extend_from_slice(&p[0..4]);
+                    g.push(0);
+                    g.extend(u32le(4));
+                    g.push(0);
+                    feed(w, r, 0xB45A, &g);
+                }
+                0x7338 => {
+                    let mut a = vec![1];
+                    a.extend(u32le(4));
+                    feed(w, r, 0xB338, &a);
+                }
+                0x72C3 => feed(w, r, 0x321A, &[150, 0]),
+                0x706D if p[0] == 2 => feed(w, r, 0xB06D, &[1, 2, p[1], p[2], 0]),
+                0x74B3 => feed(w, r, 0xB4B3, &[1]),
+                // Pet → bag [0x1A][u32 pet][src][dst]: answered [1][0x1A][u32 pet][src][dst].
+                0x706D if p[0] == 0x1A => {
+                    let mut a = vec![1];
+                    a.extend_from_slice(p);
+                    feed(w, r, 0xB06D, &a);
+                }
                 0x7095 => {
                     feed(w, r, 0xB095, &[1]);
                     // The storage character checks and locks its (empty) side.
                     feed(w, r, 0x37CF, &[]);
                 }
                 0x734A => {
+                    // commitExchange: 0xB34A, 0x3272, and the gold frame only when gold moved.
                     let amount = w.exchange.own_gold;
                     feed(w, r, 0xB34A, &[1]);
                     feed(w, r, 0x3272, &[]);
-                    let g = w.me.gold - amount;
-                    feed(w, r, 0x30B3, &gold_frame(g));
+                    if amount != 0 {
+                        let g = w.me.gold - amount;
+                        feed(w, r, 0x30B3, &gold_frame(g));
+                    }
                 }
                 _ => {}
             }
@@ -353,6 +425,34 @@ fn run(bot: &mut Bot, w: &mut World, r: &RefView, t: &mut Instant, storage: Stor
 
 fn round_over(b: &Bot) -> bool {
     b.events.iter().any(|e| e.ends_with("town: round done"))
+}
+
+/// Town rounds this bot finished.
+fn rounds_done(b: &Bot) -> usize {
+    b.events.iter().filter(|e| e.ends_with("town: round done")).count()
+}
+
+/// The same session's next town round: at the hunting spot, "Deposit gold now" from the deck sends
+/// it back by return scroll, and it lands in Hotan (the gold above the keep amount goes too). Returns the frames of that round.
+fn another_round(bot: &mut Bot, w: &mut World, r: &RefView, t: &mut Instant) -> Vec<Frame> {
+    let done = rounds_done(bot);
+    w.me.pos = spot();
+    run(bot, w, r, t, Storage::Items, 20, |_| false);
+    exchange::ask_deposit(&w.me.name.clone());
+    run(bot, w, r, t, Storage::Items, 5, |b| matches!(b.mode, Mode::Recalling { .. }));
+    assert!(matches!(bot.mode, Mode::Recalling { .. }), "{:?} {:?}", bot.mode, bot.events);
+    // The scroll lands (the client's position reset).
+    w.me.pos = hotan(1138.0, 153.0);
+    w.combat.resets += 1;
+    let sent = run(bot, w, r, t, Storage::Items, 4000, |b| rounds_done(b) > done);
+    assert_eq!(rounds_done(bot), done + 1, "{:?}", bot.events);
+    sent
+}
+
+/// Hotan's warehouse NPC (towns.json) in the depositor's world: `run` serves it.
+fn with_warehouse(w: &mut World) {
+    let pos = Pos { region: 23687, x: 1134.28, y: 243.75, z: 610.79 };
+    w.ents.insert(900_001, Entity { ref_id: 2083, kind: Kind::Npc, pos, name: None, hp: None, dead: false, rarity: 0, aux: 0, attack_flags: 0, gold: 0, owner: None, owner_gid: None });
 }
 
 fn gold_puts(sent: &[Frame]) -> Vec<u32> {
@@ -534,6 +634,47 @@ fn has(b: &Bot, text: &str) -> bool {
     b.events.iter().any(|e| e.contains(text))
 }
 
+fn items_settings(vault: &str, trigger: u64, keep: u64) -> GoldSettings {
+    GoldSettings { items: true, ..settings(vault, trigger, keep) }
+}
+
+/// A depositor whose bag holds `items` (slot, ref, count) that an item rule stores, with the
+/// storage character of this process standing in view with 30 free bag slots.
+fn item_depositor(name: &str, vault: &str, gold: u64, settings: GoldSettings, items: &[(u8, u32, u32)]) -> (World, RefView, Bot) {
+    let (w, r, bot) = store_depositor(name, vault, gold, settings, items);
+    // Fresh for the whole run (the test clock runs ahead of the wall clock).
+    exchange::keeper_alive(vault, None, hotan(1180.0, 160.0), 30, Instant::now() + Duration::from_secs(600));
+    (w, r, bot)
+}
+
+/// The same without the storage character in the registry.
+fn store_depositor(name: &str, vault: &str, gold: u64, settings: GoldSettings, items: &[(u8, u32, u32)]) -> (World, RefView, Bot) {
+    let (mut w, r, mut bot) = depositor(name, vault, gold, settings);
+    for id in [ELIXIR, STONE, BOUND] {
+        bot.profile.pickup.rules.insert(id, ("".into(), "store".into()));
+    }
+    for (slot, ref_id, qty) in items {
+        w.bag.insert(*slot, Slot { ref_id: *ref_id, qty: *qty, ..Default::default() });
+    }
+    (w, r, bot)
+}
+
+/// Its next town trip (a new session that starts with the round, the same character and bag).
+fn next_trip(bot: &Bot, settings: GoldSettings) -> Bot {
+    let mut b = Bot::new(bot.profile.clone(), spot());
+    b.pin_gold_settings(settings);
+    b
+}
+
+/// Index of the first event containing `text`.
+fn at(b: &Bot, text: &str) -> usize {
+    b.events.iter().position(|e| e.contains(text)).unwrap_or_else(|| panic!("no {text:?} in {:?}", b.events))
+}
+
+fn item_puts(sent: &[Frame]) -> Vec<u8> {
+    sent.iter().filter(|f| f.0 == 0x706D && f.1[0] == exchange::MOVE_PUT).map(|f| f.1[1]).collect()
+}
+
 #[test]
 fn the_exchange_item_frames_parse_and_the_swap_fills_the_bag_as_the_server_does() {
     let r = refs();
@@ -700,6 +841,414 @@ fn the_storage_character_cancels_items_it_has_no_room_for() {
     assert!(has(&k.bot, "only 1 bag slot free for 2 items"), "{:?}", k.bot.events);
 }
 
+#[test]
+fn a_depositor_hands_over_its_warehouse_items_then_its_gold() {
+    let items = [(22, ELIXIR, 5), (23, STONE, 7), (25, ELIXIR, 1)];
+    let (mut w, r, mut bot) = item_depositor("DepItems", "VaultItems", 5_000_000, items_settings("VaultItems", 2_000_000, 1_000_000), &items);
+    let mut t = Instant::now();
+    let sent = run(&mut bot, &mut w, &r, &mut t, Storage::Items, 400, round_over);
+    assert!(round_over(&bot), "{:?}", bot.events);
+    // At the end of the round, kept back from the warehouse: one item per answer, then the gold,
+    // in one exchange.
+    assert_eq!(item_puts(&sent), vec![22, 23, 25], "{:?}", bot.events);
+    assert_eq!(gold_puts(&sent), vec![4_000_000]);
+    let last_item = sent.iter().rposition(|f| f.0 == 0x706D && f.1[0] == exchange::MOVE_PUT).unwrap();
+    let gold = sent.iter().position(|f| f.0 == 0x706D && f.1[0] == exchange::MOVE_GOLD).unwrap();
+    assert!(last_item < gold);
+    assert_eq!(sent.iter().filter(|f| f.0 == 0x7237).count(), 1);
+    assert!(at(&bot, "town: the visit is over") < at(&bot, "asking VaultItems"), "{:?}", bot.events);
+    // They left the bag; what the round keeps on hand stayed.
+    for (slot, ..) in items {
+        assert!(!w.bag.contains_key(&slot), "{slot}: {:?}", w.bag);
+    }
+    assert_eq!(w.bag[&20].ref_id, HP);
+    assert_eq!(w.bag[&21].ref_id, RETURN);
+    assert_eq!(w.me.gold, 1_000_000);
+    assert!(has(&bot, "deposited 4,000,000 gold and 3 items to VaultItems in 1 exchange; 1,000,000 kept"), "{:?}", bot.events);
+    // Nothing was sold or put in the warehouse (0x706D types 9 and 2).
+    assert!(!sent.iter().any(|f| f.0 == 0x706D && matches!(f.1[0], 2 | 9)), "{sent:?}");
+    assert_eq!(exchange::announced_offer("DepItems", "VaultItems", t), None);
+}
+
+#[test]
+fn more_than_12_items_take_several_exchanges_and_the_gold_below_the_trigger_stays() {
+    let items: Vec<(u8, u32, u32)> = (0..14u8).map(|k| (22 + k, if k % 2 == 0 { ELIXIR } else { STONE }, 1 + k as u32)).collect();
+    let (mut w, r, mut bot) = item_depositor("DepMany", "VaultMany", 1_500_000, items_settings("VaultMany", 2_000_000, 1_000_000), &items);
+    let mut t = Instant::now();
+    let sent = run(&mut bot, &mut w, &r, &mut t, Storage::Items, 800, round_over);
+    assert!(round_over(&bot), "{:?}", bot.events);
+    assert_eq!(item_puts(&sent), items.iter().map(|i| i.0).collect::<Vec<_>>(), "{:?}", bot.events);
+    // 12, then 2: a request before each.
+    let requests: Vec<usize> = sent.iter().enumerate().filter(|(_, f)| f.0 == 0x7237).map(|(k, _)| k).collect();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(sent[requests[0]..requests[1]].iter().filter(|f| f.0 == 0x706D && f.1[0] == exchange::MOVE_PUT).count(), 12);
+    assert!(gold_puts(&sent).is_empty(), "the gold is below the trigger");
+    assert_eq!(w.me.gold, 1_500_000);
+    assert!(items.iter().all(|(s, ..)| !w.bag.contains_key(s)));
+    assert!(has(&bot, "handing 14 items to VaultMany (49 Test elixir, 56 Test stone); the gold stays (below the trigger)"), "{:?}", bot.events);
+    assert!(bot.events.iter().any(|e| e.contains("deposited 14 items to VaultMany in 2 exchanges")), "{:?}", bot.events);
+}
+
+#[test]
+fn an_item_the_game_refuses_stays_and_the_rest_goes() {
+    let items = [(22, ELIXIR, 5), (23, STONE, 7), (24, ELIXIR, 2)];
+    let (mut w, r, mut bot) = item_depositor("DepRefused", "VaultRefused", 1_500_000, items_settings("VaultRefused", 2_000_000, 1_000_000), &items);
+    let mut t = Instant::now();
+    let sent = run(&mut bot, &mut w, &r, &mut t, Storage::Refuses(23), 400, round_over);
+    assert!(round_over(&bot), "{:?}", bot.events);
+    assert_eq!(item_puts(&sent), vec![22, 23, 24], "tried once: {:?}", bot.events);
+    assert!(!w.bag.contains_key(&22) && !w.bag.contains_key(&24));
+    assert_eq!(w.bag[&23].ref_id, STONE);
+    assert!(bot.events.iter().any(|e| e.contains("would not put Test stone on the table (cannot be traded (0x3A)); it stays in the bag")), "{:?}", bot.events);
+    assert!(bot.events.iter().any(|e| e.contains("deposited 2 items to VaultRefused in 1 exchange")), "{:?}", bot.events);
+}
+
+#[test]
+fn without_a_storage_character_running_here_the_warehouse_takes_the_items() {
+    // Items on, but the storage character does not run in this process as the round starts: the
+    // warehouse takes the items as with items off (they would only pile up in the bag), and the
+    // gold waits for the next trip as before.
+    let (mut w, r, mut bot) = store_depositor("DepNoKeeper", "VaultNoKeeper", 5_000_000, items_settings("VaultNoKeeper", 2_000_000, 1_000_000), &[(22, ELIXIR, 5)]);
+    w.ents.remove(&VAULT_GID);
+    with_warehouse(&mut w);
+    let mut t = Instant::now();
+    let sent = run(&mut bot, &mut w, &r, &mut t, Storage::Answers, 2000, round_over);
+    assert!(round_over(&bot), "{:?}", bot.events);
+    assert!(!sent.iter().any(|f| f.0 == 0x7237), "{:?}", bot.events);
+    assert!(has(&bot, "VaultNoKeeper is not in view (offline or in another town); trying again next town trip"), "{:?}", bot.events);
+    assert!(has(&bot, "stored 5 Test elixir"), "{:?}", bot.events);
+    assert!(!w.bag.contains_key(&22));
+    assert_eq!(w.me.gold, 5_000_000);
+}
+
+#[test]
+fn a_storage_character_without_free_slots_as_the_round_starts_leaves_the_items_to_the_warehouse() {
+    // Running here but taking no items (its bag full, away at its warehouse, or closed: it says 0
+    // free slots): the warehouse takes them, and no trip goes to it for items alone.
+    let (mut w, r, mut bot) = store_depositor("DepZero", "VaultZero", 1_500_000, items_settings("VaultZero", 2_000_000, 1_000_000), &[(22, ELIXIR, 5)]);
+    exchange::keeper_alive("VaultZero", None, hotan(1180.0, 160.0), 0, Instant::now() + Duration::from_secs(600));
+    with_warehouse(&mut w);
+    let mut t = Instant::now();
+    let sent = run(&mut bot, &mut w, &r, &mut t, Storage::Items, 2000, round_over);
+    assert!(round_over(&bot), "{:?}", bot.events);
+    assert!(!sent.iter().any(|f| f.0 == 0x7237), "{:?}", bot.events);
+    assert!(has(&bot, "stored 5 Test elixir"), "{:?}", bot.events);
+    assert!(!w.bag.contains_key(&22));
+}
+
+/// The two bots against each other, the server's exchange in between (action/exchange.go), on one
+/// clock, until the depositor's round is over: the depositor's announcement is what the storage
+/// character checks, and both bags end as the server leaves them. Returns the depositor's frames.
+fn trade(dep: &mut Bot, dw: &mut World, r: &RefView, k: &mut Keep, ticks: usize) -> Vec<Frame> {
+    trade_with(dep, dw, r, k, ticks, false)
+}
+
+/// `late`: the game's 0xB06D answers to the depositor's puts come one depositor tick late, after
+/// the item's list row (0x3569) as the server sends them: list → tick → answer.
+fn trade_with(dep: &mut Bot, dw: &mut World, r: &RefView, k: &mut Keep, ticks: usize, late: bool) -> Vec<Frame> {
+    k.w.ents.insert(ME_GID, player(&dw.me.name.clone(), dw.me.pos));
+    let (mut approvals, mut dep_items, mut dep_gold) = (0, vec![], 0u32);
+    let mut sent = vec![];
+    let mut pending: Vec<Vec<u8>> = vec![];
+    for _ in 0..ticks {
+        k.t += Duration::from_millis(300);
+        let t = k.t;
+        let from_dep = dep.tick(dw, r, None, t);
+        for a in pending.drain(..) {
+            feed(dw, r, 0xB06D, &a);
+        }
+        let from_keep = k.bot.tick(&k.w, &k.r, None, t);
+        sent.extend(from_dep.clone());
+        for (op, p) in from_dep {
+            match op {
+                0x0009 => dw.me.pos = Pos { region: u16::from_le_bytes([p[6], p[7]]), x: i16::from_le_bytes([p[8], p[9]]) as f32, y: dw.me.pos.y, z: i16::from_le_bytes([p[12], p[13]]) as f32 },
+                0x7237 => {
+                    dep_items.clear();
+                    dep_gold = 0;
+                    let mut q = vec![1];
+                    q.extend(u32le(ME_GID));
+                    k.feed(0x3393, &q);
+                }
+                0x706D if p[0] == exchange::MOVE_PUT => {
+                    let slot = dep_items.len() as u8;
+                    let it = dw.bag[&p[1]].clone();
+                    dep_items.push((p[1], slot, it.ref_id, it.qty as u16));
+                    let own: Vec<_> = dep_items.iter().map(|(b, s, r, q)| (Some(*b), *s, *r, *q)).collect();
+                    let theirs: Vec<_> = dep_items.iter().map(|(_, s, r, q)| (None, *s, *r, *q)).collect();
+                    feed(dw, r, 0x3569, &offer_list(ME_GID, &own));
+                    if late {
+                        pending.push(vec![1, 4, p[1], slot]);
+                    } else {
+                        feed(dw, r, 0xB06D, &[1, 4, p[1], slot]);
+                    }
+                    k.feed(0x3569, &offer_list(ME_GID, &theirs));
+                }
+                0x706D if p[0] == exchange::MOVE_GOLD => {
+                    dep_gold = u32::from_le_bytes([p[1], p[2], p[3], p[4]]);
+                    let mut a = vec![1, 0x0D];
+                    a.extend_from_slice(&p[1..5]);
+                    if late {
+                        pending.push(a);
+                    } else {
+                        feed(dw, r, 0xB06D, &a);
+                    }
+                    let mut g = vec![2];
+                    g.extend_from_slice(&p[1..5]);
+                    k.feed(0x30BB, &g);
+                }
+                0x7095 => {
+                    feed(dw, r, 0xB095, &[1]);
+                    k.feed(0x37CF, &[]);
+                }
+                0x734A => approvals += 1,
+                0x72DB if dw.exchange.partner.is_some() => {
+                    feed(dw, r, 0xB2DB, &[1]);
+                    k.feed(0x3457, &[0x2C]);
+                }
+                _ => {}
+            }
+        }
+        for (op, p) in from_keep {
+            match op {
+                0x3393 if p == [1, 1] => {
+                    let mut a = vec![1];
+                    a.extend(u32le(VAULT_GID));
+                    feed(dw, r, 0xB237, &a);
+                    k.feed(0x3219, &u32le(ME_GID));
+                }
+                0x3393 => feed(dw, r, 0xB237, &[2, 0x28]),
+                0x7095 => {
+                    k.feed(0xB095, &[1]);
+                    feed(dw, r, 0x37CF, &[]);
+                }
+                0x734A => approvals += 1,
+                0x72DB if k.w.exchange.partner.is_some() => {
+                    k.feed(0xB2DB, &[1]);
+                    feed(dw, r, 0x3457, &[0x2C]);
+                }
+                _ => {}
+            }
+        }
+        if approvals == 2 {
+            // commitExchange: both hear 0xB34A and 0x3272, then the gold when gold moved.
+            approvals = 0;
+            for w in [&mut *dw, &mut k.w] {
+                feed(w, r, 0xB34A, &[1]);
+                feed(w, r, 0x3272, &[]);
+            }
+            if dep_gold != 0 {
+                let dg = dw.me.gold - dep_gold as u64;
+                let kg = k.w.me.gold + dep_gold as u64;
+                feed(dw, r, 0x30B3, &gold_frame(dg));
+                k.feed(0x30B3, &gold_frame(kg));
+            }
+        }
+        if round_over(dep) {
+            break;
+        }
+    }
+    k.tick();
+    sent
+}
+
+#[test]
+fn a_depositor_and_the_storage_character_trade_items_end_to_end() {
+    let items = [(22, ELIXIR, 5), (23, STONE, 7)];
+    let mut k = Keep::new("VaultE2E");
+    k.items_on();
+    k.tick();
+    let (mut dw, r, mut dep) = store_depositor("DepE2E", "VaultE2E", 5_000_000, items_settings("VaultE2E", 2_000_000, 1_000_000), &items);
+    let sent = trade(&mut dep, &mut dw, &r, &mut k, 800);
+    assert!(round_over(&dep), "{:?}", dep.events);
+    assert_eq!(sent.iter().filter(|f| f.0 == 0x7237).count(), 1);
+    assert!(has(&dep, "deposited 4,000,000 gold and 2 items to VaultE2E in 1 exchange"), "{:?}", dep.events);
+    assert!(has(&dep, "handed 4,000,000 gold and 5 Test elixir, 7 Test stone to VaultE2E"), "{:?}", dep.events);
+    assert!(has(&k.bot, "received 4,000,000 gold and 5 Test elixir, 7 Test stone from DepE2E"), "{:?}", k.bot.events);
+    assert_eq!(dw.me.gold, 1_000_000);
+    assert!(!dw.bag.contains_key(&22) && !dw.bag.contains_key(&23));
+    assert_eq!((k.w.bag[&13].ref_id, k.w.bag[&13].qty, k.w.bag[&14].ref_id, k.w.bag[&14].qty), (ELIXIR, 5, STONE, 7));
+}
+
+#[test]
+fn a_late_answer_to_the_last_item_does_not_cancel_the_gold() {
+    // list → depositor tick (gold goes on) → the last item's [1][4] answer → tick → gold answer.
+    let items = [(22, ELIXIR, 5), (23, STONE, 7)];
+    let mut k = Keep::new("VaultLate");
+    k.items_on();
+    k.tick();
+    let (mut dw, r, mut dep) = store_depositor("DepLate", "VaultLate", 5_000_000, items_settings("VaultLate", 2_000_000, 1_000_000), &items);
+    let sent = trade_with(&mut dep, &mut dw, &r, &mut k, 800, true);
+    assert!(round_over(&dep), "{:?}", dep.events);
+    assert!(!has(&dep, "did not take the gold"), "{:?}", dep.events);
+    assert_eq!(sent.iter().filter(|f| f.0 == 0x7237).count(), 1, "{:?}", dep.events);
+    assert!(has(&dep, "deposited 4,000,000 gold and 2 items to VaultLate in 1 exchange"), "{:?}", dep.events);
+    assert_eq!(dw.me.gold, 1_000_000);
+    assert_eq!((k.w.bag[&13].ref_id, k.w.bag[&14].ref_id), (ELIXIR, STONE));
+}
+
+#[test]
+fn a_full_storage_character_leaves_the_items_for_the_next_trip() {
+    // Three free slots (and no warehouse trip: keep_free 0); depositors one after another.
+    let mut k = Keep::new("VaultFill");
+    k.items_on();
+    for s in 13..45u8 {
+        if !(40..43).contains(&s) {
+            k.w.bag.entry(s).or_insert(Slot { ref_id: HP, qty: 1, ..Default::default() });
+        }
+    }
+    k.tick();
+    assert_eq!(exchange::keeper_free("VaultFill", k.t), Some(3));
+    // The first hands over both its items (one slot left).
+    let (mut dw, r, mut dep) = store_depositor("DepFillA", "VaultFill", 1_500_000, items_settings("VaultFill", 2_000_000, 1_000_000), &[(22, ELIXIR, 5), (23, STONE, 7)]);
+    trade(&mut dep, &mut dw, &r, &mut k, 800);
+    assert!(round_over(&dep), "{:?}", dep.events);
+    assert!(has(&dep, "deposited 2 items to VaultFill in 1 exchange"), "{:?}", dep.events);
+    // The second: one fits, the other stays in the bag (not the warehouse) for the next trip.
+    let (mut dw, r, mut dep) = store_depositor("DepFillB", "VaultFill", 1_500_000, items_settings("VaultFill", 2_000_000, 1_000_000), &[(22, ELIXIR, 2), (23, STONE, 3)]);
+    trade(&mut dep, &mut dw, &r, &mut k, 3000);
+    assert!(round_over(&dep), "{:?}", dep.events);
+    assert!(has(&dep, "deposited 1 item to VaultFill"), "{:?}", dep.events);
+    assert!(has(&dep, "VaultFill takes no items now (its bag is full); 1 item stays for the next town trip"), "{:?}", dep.events);
+    assert!(!has(&dep, "warehouse"), "{:?}", dep.events);
+    assert!(dw.bag.contains_key(&23) && !dw.bag.contains_key(&22));
+    assert!(has(&k.bot, "the bag is full; depositors starting a round now store their items in their warehouse"), "{:?}", k.bot.events);
+    // Its next trip with the storage character still full: no request at all; the round goes for
+    // the warehouse instead (none in view here, so the stone stays).
+    let mut dep = next_trip(&dep, items_settings("VaultFill", 2_000_000, 1_000_000));
+    let sent = trade(&mut dep, &mut dw, &r, &mut k, 3000);
+    assert!(round_over(&dep), "{:?}", dep.events);
+    assert!(!sent.iter().any(|f| f.0 == 0x7237), "{:?}", dep.events);
+    assert!(has(&dep, "left the warehouse for this visit"), "{:?}", dep.events);
+    assert!(dw.bag.contains_key(&23));
+    // A slot frees up (someone emptied it): the trip after that hands the stone over.
+    k.w.bag.remove(&13);
+    k.tick();
+    let mut dep = next_trip(&dep, items_settings("VaultFill", 2_000_000, 1_000_000));
+    trade(&mut dep, &mut dw, &r, &mut k, 3000);
+    assert!(has(&dep, "deposited 1 item to VaultFill"), "{:?}", dep.events);
+    assert!(!dw.bag.contains_key(&23));
+    assert_eq!((k.w.bag[&13].ref_id, k.w.bag[&13].qty), (STONE, 3));
+}
+
+#[test]
+fn an_untradeable_store_item_follows_the_warehouse_rule() {
+    // CanTrade 0 in the references: never offered; the round stores it as with items off.
+    let items = [(22, ELIXIR, 5), (23, BOUND, 1)];
+    let (mut w, r, mut bot) = item_depositor("DepBound", "VaultBound", 1_500_000, items_settings("VaultBound", 2_000_000, 1_000_000), &items);
+    let mut t = Instant::now();
+    let sent = run(&mut bot, &mut w, &r, &mut t, Storage::Items, 2000, round_over);
+    assert!(round_over(&bot), "{:?}", bot.events);
+    assert_eq!(item_puts(&sent), vec![22], "{:?}", bot.events);
+    assert!(has(&bot, "handing 1 item to VaultBound"), "{:?}", bot.events);
+    // No warehouse NPC in view here: the round went for it all the same.
+    assert!(has(&bot, "left the warehouse for this visit"), "the round went to store it: {:?}", bot.events);
+}
+
+#[test]
+fn an_item_refused_with_0x3a_goes_to_the_warehouse_from_the_next_trip_on() {
+    // The live references send no CanTrade, so a bound item is tried once. Refused as untradeable,
+    // it stays in the bag this trip, and the session's next rounds store it instead of holding it
+    // back for the storage character again (it would pile up in the bag).
+    let items = [(22, ELIXIR, 5), (23, STONE, 7)];
+    let (mut w, r, mut bot) = item_depositor("DepAgain", "VaultAgain", 1_500_000, items_settings("VaultAgain", 2_000_000, 1_000_000), &items);
+    with_warehouse(&mut w);
+    let mut t = Instant::now();
+    let sent = run(&mut bot, &mut w, &r, &mut t, Storage::Refuses(23), 2000, round_over);
+    assert!(round_over(&bot), "{:?}", bot.events);
+    assert_eq!(item_puts(&sent), vec![22, 23]);
+    assert!(has(&bot, "would not put Test stone on the table (cannot be traded (0x3A)); it stays in the bag, and the warehouse takes it from the next trip on"), "{:?}", bot.events);
+    assert!(!has(&bot, "stored"), "held back for the storage character this trip: {:?}", bot.events);
+    assert_eq!(w.bag[&23].ref_id, STONE);
+    // The next round of this session: the warehouse takes it, and nothing goes on a table.
+    w.bag.insert(24, Slot { ref_id: ELIXIR, qty: 2, ..Default::default() });
+    exchange::keeper_alive("VaultAgain", None, hotan(1180.0, 160.0), 30, t + Duration::from_secs(600));
+    let sent = another_round(&mut bot, &mut w, &r, &mut t);
+    assert_eq!(rounds_done(&bot), 2, "{:?}", bot.events);
+    assert!(has(&bot, "stored 7 Test stone"), "{:?}", bot.events);
+    assert!(!w.bag.contains_key(&23));
+    // The elixir, tradeable, still goes to the storage character.
+    assert_eq!(item_puts(&sent), vec![24], "{:?}", bot.events);
+    assert!(!w.bag.contains_key(&24));
+}
+
+#[test]
+fn a_storage_character_appearing_mid_round_takes_items_from_the_next_round_on() {
+    // Not running here when the round starts: the round decided once, so the warehouse takes this
+    // round's items; the next round hands them over.
+    let (mut w, r, mut bot) = store_depositor("DepFlap", "VaultFlap", 1_500_000, items_settings("VaultFlap", 2_000_000, 1_000_000), &[(22, ELIXIR, 5)]);
+    with_warehouse(&mut w);
+    let mut t = Instant::now();
+    let mut sent = run(&mut bot, &mut w, &r, &mut t, Storage::Items, 3, |_| false);
+    assert_eq!(bot.mode, Mode::Town, "{:?}", bot.events);
+    exchange::keeper_alive("VaultFlap", None, hotan(1180.0, 160.0), 30, t + Duration::from_secs(600));
+    sent.extend(run(&mut bot, &mut w, &r, &mut t, Storage::Items, 2000, round_over));
+    assert!(round_over(&bot), "{:?}", bot.events);
+    assert!(item_puts(&sent).is_empty(), "{:?}", bot.events);
+    assert!(has(&bot, "stored 5 Test elixir"), "{:?}", bot.events);
+    // The next trip's items go to it.
+    w.bag.insert(22, Slot { ref_id: ELIXIR, qty: 3, ..Default::default() });
+    let mut bot = next_trip(&bot, items_settings("VaultFlap", 2_000_000, 1_000_000));
+    let sent = run(&mut bot, &mut w, &r, &mut t, Storage::Items, 2000, round_over);
+    assert!(round_over(&bot), "{:?}", bot.events);
+    assert_eq!(item_puts(&sent), vec![22], "{:?}", bot.events);
+    assert!(!has(&bot, "stored"), "{:?}", bot.events);
+}
+
+#[test]
+fn a_storage_character_gone_mid_round_leaves_the_items_for_the_next_trip_and_then_the_warehouse() {
+    let (mut w, r, mut bot) = item_depositor("DepGone", "VaultGone", 1_500_000, items_settings("VaultGone", 2_000_000, 1_000_000), &[(22, ELIXIR, 5)]);
+    let mut t = Instant::now();
+    let mut sent = run(&mut bot, &mut w, &r, &mut t, Storage::Items, 3, |_| false);
+    // Logged out: out of view, and no longer in this process's registry.
+    w.ents.remove(&VAULT_GID);
+    exchange::keeper_alive("VaultGone", None, hotan(1180.0, 160.0), 30, t - Duration::from_secs(600));
+    sent.extend(run(&mut bot, &mut w, &r, &mut t, Storage::Items, 2000, round_over));
+    assert!(round_over(&bot), "{:?}", bot.events);
+    assert!(item_puts(&sent).is_empty(), "{:?}", bot.events);
+    assert!(has(&bot, "VaultGone is not in view (offline or in another town); trying again next town trip"), "{:?}", bot.events);
+    assert!(!has(&bot, "warehouse"), "{:?}", bot.events);
+    assert!(w.bag.contains_key(&22));
+    // Still gone as the next round starts: the warehouse takes them, instead of the bag filling up.
+    with_warehouse(&mut w);
+    let mut bot = next_trip(&bot, items_settings("VaultGone", 2_000_000, 1_000_000));
+    let sent = run(&mut bot, &mut w, &r, &mut t, Storage::Items, 2000, round_over);
+    assert!(round_over(&bot), "{:?}", bot.events);
+    assert!(!sent.iter().any(|f| f.0 == 0x7237), "{:?}", bot.events);
+    assert!(has(&bot, "stored 5 Test elixir"), "{:?}", bot.events);
+    assert!(!w.bag.contains_key(&22));
+}
+
+#[test]
+fn a_cancel_while_the_items_go_on_leaves_them_for_the_next_trip() {
+    let items = [(22, ELIXIR, 5), (23, STONE, 7)];
+    let (mut w, r, mut bot) = item_depositor("DepCancel", "VaultCancel", 1_500_000, items_settings("VaultCancel", 2_000_000, 1_000_000), &items);
+    let mut t = Instant::now();
+    let sent = run(&mut bot, &mut w, &r, &mut t, Storage::CancelsAfterPut, 2000, round_over);
+    assert!(round_over(&bot), "{:?}", bot.events);
+    assert_eq!(item_puts(&sent), vec![22], "{:?}", bot.events);
+    assert!(has(&bot, "no deposit this trip: the exchange with VaultCancel ended: cancelled by the partner (0x2C); trying again next town trip"), "{:?}", bot.events);
+    assert!(!has(&bot, "warehouse"), "{:?}", bot.events);
+    assert!(w.bag.contains_key(&22) && w.bag.contains_key(&23));
+}
+
+#[test]
+fn an_unreadable_own_list_drops_that_item_and_the_rest_goes() {
+    let items = [(22, ELIXIR, 5), (23, STONE, 7), (24, ELIXIR, 2)];
+    let (mut w, r, mut bot) = item_depositor("DepUnreadOwn", "VaultUnreadOwn", 1_500_000, items_settings("VaultUnreadOwn", 2_000_000, 1_000_000), &items);
+    let mut t = Instant::now();
+    let sent = run(&mut bot, &mut w, &r, &mut t, Storage::UnreadOwn(23), 2000, round_over);
+    assert!(round_over(&bot), "{:?}", bot.events);
+    // Cancelled after the stone, tried again without it.
+    assert_eq!(item_puts(&sent), vec![22, 23, 22, 24], "{:?}", bot.events);
+    assert!(sent.contains(&exchange::cancel()));
+    assert!(has(&bot, "the game's list of our side could not be read after Test stone went on; it stays in the bag"), "{:?}", bot.events);
+    assert!(has(&bot, "deposited 2 items to VaultUnreadOwn in 1 exchange"), "{:?}", bot.events);
+    assert!(w.bag.contains_key(&23) && !w.bag.contains_key(&22) && !w.bag.contains_key(&24));
+}
+
+// ───────────── the storage character's own warehouse (items on) ─────────────
+
+/// Hotan's warehouse (towns.json) in view of the storage character.
 #[test]
 fn a_bag_slot_unreadable_at_entry_is_not_free() {
     let r = refs();

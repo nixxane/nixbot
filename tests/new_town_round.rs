@@ -2105,3 +2105,53 @@ fn the_close_names_the_selected_npc() {
     let closes: Vec<Frame> = sim.sent.iter().filter(|(_, (op, _))| *op == 0x74B3).map(|x| x.1.clone()).collect();
     assert!(!closes.is_empty() && closes.iter().all(|f| *f == cmd::npc_close(VENDOR)), "{closes:?}");
 }
+
+// ───────────── gold storage takes items (exchange.rs, GoldSettings.items) ─────────────
+
+/// Kept back for the gold storage character: the tradeable Moon pieces stay in the bag (handed
+/// over at the end of the round), the CanTrade 0 one is stored as before, pet loot for the
+/// storage character comes into the bag only while a slot per supply (and one more) stays free,
+/// and the potions are bought as before.
+#[test]
+fn kept_back_for_the_storage_character_the_rest_as_before() {
+    let mut w = world();
+    w.bag.insert(20, Slot { ref_id: MOON, qty: 1, ..Default::default() });
+    w.bag.insert(21, Slot { ref_id: MOON_BOUND, qty: 1, ..Default::default() });
+    w.bag.get_mut(&41).unwrap().qty = 10;
+    let mut sim = Sim::new(w, settings());
+    hp_shop(&mut sim);
+    sim.fill_bag();
+    for k in 30..34 {
+        sim.w.bag.remove(&k);
+    }
+    sim.pet(5, &[(0, MOON, 1), (1, MOON, 1), (2, MOON, 1), (3, MOON, 1)]);
+    sim.round.to_keeper = true;
+    assert_eq!(sim.run(300), Some(VisitEnd::Leave { poor: false }), "{:?}", sim.log);
+    // Only the bound piece went to the warehouse.
+    let stored: Vec<u8> = sim.sent.iter().filter(|(_, (op, p))| *op == 0x7034 || (*op == 0x706D && p[0] == 2)).map(|(_, (_, p))| p[1]).collect();
+    assert_eq!(stored, vec![21], "{:?}", sim.sent);
+    // Five slots free once the bound piece is stored, one supply: two stay free, three pet pieces
+    // come over, one stays in the pet.
+    let pulls = sim.sent.iter().filter(|(_, (op, p))| *op == 0x706D && p[0] == 0x1A).count();
+    assert_eq!(pulls, 3, "{:?}", sim.sent);
+    assert_eq!(sim.w.pets[&PET].bag.len(), 1);
+    assert_eq!(nix_native::town::free_bag_slots(&sim.w), 2);
+    assert_eq!(nix_native::town::count(&sim.w, HP_XL), 300, "the potions as before: {:?}", sim.log);
+    let c = Ctx { w: &sim.w, refs: &sim.r, nav: None, s: &sim.s, rules: ItemRules { settings: &sim.s, by_item: &sim.acts }, now: sim.t };
+    let mut kept: Vec<u8> = sim.round.for_keeper(&c).iter().map(|h| h.slot).collect();
+    kept.sort();
+    assert_eq!(kept.len(), 4, "{kept:?}");
+    assert_eq!(kept[0], 20);
+    assert_eq!(sim.round.pet_loot_held(&c).len(), 3);
+}
+
+/// The same round without the storage character: the Moon pieces go to the warehouse.
+#[test]
+fn without_the_storage_character_the_warehouse_takes_them() {
+    let mut w = world();
+    w.bag.insert(20, Slot { ref_id: MOON, qty: 1, ..Default::default() });
+    w.bag.insert(21, Slot { ref_id: MOON_BOUND, qty: 1, ..Default::default() });
+    let mut sim = Sim::new(w, settings());
+    assert_eq!(sim.run(300), Some(VisitEnd::Leave { poor: false }), "{:?}", sim.log);
+    assert!(!sim.w.bag.contains_key(&20) && !sim.w.bag.contains_key(&21), "{:?}", sim.sent);
+}
