@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use nix_native::client::{
-    protocol_after_426, references_supported, references_supported_with, unchecked_failures_stop, RELEASE_PROTOCOL, RELEASE_PROTOCOL_AHEAD, RELEASE_PROTOCOL_MIN,
+    protocol_after_426, references_supported, references_supported_with, server_unavailable, unchecked_failures_stop, RELEASE_PROTOCOL, RELEASE_PROTOCOL_AHEAD, RELEASE_PROTOCOL_MIN,
     UNCHECKED_FAILS, UNCHECKED_FAIL_WINDOW,
 };
 use serde_json::json;
@@ -53,4 +53,15 @@ fn a_character_stops_after_repeated_failures_within_the_window() {
         assert!(!unchecked_failures_stop(&mut spread, at));
         at += UNCHECKED_FAIL_WINDOW / (UNCHECKED_FAILS as u32 - 1) + Duration::from_secs(1);
     }
+}
+
+/// A maintenance often comes with a new release protocol: its refusals are the server's, not this
+/// build's, so they never stop a character (only real failures count toward UNCHECKED_FAILS).
+#[test]
+fn maintenance_is_not_a_protocol_failure() {
+    let refused = r#"entering: /auth/enterworld-token refused: {"code":"MAINTENANCE","ok":false}"#;
+    assert!(server_unavailable(refused));
+    assert!(server_unavailable("login: SHARD_OFFLINE") && server_unavailable("login: SHARD_FULL"));
+    assert!(!server_unavailable("world: WebSocket protocol error: Connection reset without closing handshake"));
+    assert!(!server_unavailable("login refused: wrong password"));
 }

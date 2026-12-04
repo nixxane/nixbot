@@ -88,6 +88,14 @@ pub fn references_supported_with(version: &Value, unchecked: bool) -> bool {
 pub const UNCHECKED_FAILS: usize = 3;
 pub const UNCHECKED_FAIL_WINDOW: Duration = Duration::from_secs(30 * 60);
 
+/// The game server refused because it is down for the moment (maintenance, a restart, full), not
+/// because of this client: such a failure is retried and never counts against a new protocol
+/// (unchecked_failures_stop). A maintenance often comes with a new release protocol, and every
+/// login fails during it: counted, it stopped every character for good (2026-12-04).
+pub fn server_unavailable(msg: &str) -> bool {
+    ["MAINTENANCE", "SHARD_OFFLINE", "SHARD_FULL"].iter().any(|c| msg.contains(c))
+}
+
 /// Count a failed session at `now`; true when the character should stop.
 pub fn unchecked_failures_stop(fails: &mut Vec<Instant>, now: Instant) -> bool {
     fails.retain(|t| now.duration_since(*t) < UNCHECKED_FAIL_WINDOW);
@@ -292,12 +300,12 @@ const RECONNECT_GIVE_UP: Duration = Duration::from_secs(12 * 3600);
 
 /// Why a lost session must not be brought back: another session took the character (BYE 6), or
 /// the login itself is refused (retrying would not change it). A refusal because the game server
-/// is down or full (SHARD_OFFLINE, SHARD_FULL: a restart, a crash) passes, so it is retried.
+/// is down or full (server_unavailable: maintenance, a restart, a crash) passes, so it is retried.
 fn final_loss(bye: Option<u8>, msg: &str) -> Option<&'static str> {
     if bye == Some(6) {
         return Some("taken by another session");
     }
-    if msg.contains("SHARD_OFFLINE") || msg.contains("SHARD_FULL") {
+    if server_unavailable(msg) {
         return None;
     }
     if msg.contains("login refused") || msg.contains("426 client outdated") || msg.contains("pick a character") {
@@ -335,7 +343,7 @@ pub async fn run(login: Login, live: Shared, http: reqwest::Client) -> Result<()
         };
         let msg = format!("{phase}: {e:#}");
         been_in_world |= in_world_at.is_some();
-        if let Some(p) = protocol_unchecked().filter(|_| bye != Some(6)) {
+        if let Some(p) = protocol_unchecked().filter(|_| bye != Some(6) && !server_unavailable(&msg)) {
             if unchecked_failures_stop(&mut unchecked_fails, Instant::now()) {
                 let why = format!(
                     "stopped: {UNCHECKED_FAILS} failed sessions in {} min on release protocol {p}, newer than this build checked ({RELEASE_PROTOCOL}); update NIX. Last: {msg}",
