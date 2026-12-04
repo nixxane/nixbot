@@ -5,7 +5,7 @@
 //! Parts (the reasons of the server's goodbye) are ported from OpenSRO (AGPL-3.0-or-later), translated to Rust and changed: NOTICE.md.
 
 use std::{
-    sync::{atomic::{AtomicU32, Ordering}, Arc, Mutex},
+    sync::{atomic::{AtomicU32, Ordering}, Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -14,7 +14,7 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest::{header, Url};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
+use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Bytes, Message};
 
 use crate::{
     bot::Bot,
@@ -161,6 +161,10 @@ pub struct Live {
     /// The bag and pet as the Inventory tab shows them (stock::bag), refreshed on a change.
     pub inventory: Value,
     skills_from: usize,
+    /// Memory parts of the session, for the fleet's status: reference rows its view reads besides
+    /// the references file (counted in each part), and the largest frame received.
+    pub ref_rows: usize,
+    pub largest_frame: usize,
 }
 
 /// A character's Item Mall ledger: one server and character has one.
@@ -192,7 +196,8 @@ pub type Shared = Arc<Mutex<Live>>;
 
 /// The channels that count as unread and can alert (NIX Deck's Chat.Shown): PM, GM, party, guild, union.
 pub const CHAT_SHOWN: [u8; 5] = [2, 3, 4, 5, 11];
-const CHAT_KEEP: usize = 2000;
+/// Lines kept per character: the Chat tab and the server's detail show the last 300.
+pub const CHAT_KEEP: usize = 300;
 const CHAT_ACK_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
@@ -586,8 +591,8 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
 
     set(live, "connecting");
     let ticket = api.ticket("/auth/transport-token", json!({})).await?;
-    let config = WebSocketConfig::default().max_message_size(Some(64 << 20)).max_frame_size(Some(64 << 20));
-    let (ws, _) = tokio_tungstenite::connect_async_with_config(&ws_url, Some(config), false)
+    let config = WebSocketConfig::default().max_message_size(Some(64 << 20)).max_frame_size(Some(64 << 20)).read_buffer_size(WS_READ_BUFFER);
+    let (ws, _) = tokio_tungstenite::connect_async_tls_with_config(&ws_url, Some(config), false, ws_connector())
         .await
         .with_context(|| format!("websocket {ws_url}"))?;
     let (mut tx, mut rx) = ws.split();
@@ -598,6 +603,8 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
 
     let mut world = World::default();
     let mut view = RefView::new(refs::empty());
+    let mut big = BigFrame::default();
+    let mut parts = Parts::default();
     let mut pos: u32 = 0;
     let mut acked: u32 = 0;
     let mut welcomed = false;
@@ -625,12 +632,15 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
         tokio::select! {
             msg = rx.next() => {
                 let Some(msg) = msg else { bail!("connection closed") };
+                big.release();
                 let data = match msg? {
                     Message::Binary(b) => b,
                     Message::Close(c) => bail!("closed: {c:?}"),
                     Message::Text(_) => bail!("text frame from server"),
                     _ => continue,
                 };
+                big.seen(&data);
+                parts.largest = parts.largest.max(data.len());
                 if data.len() < 2 { bail!("short frame"); }
                 let op = u16::from_le_bytes([data[0], data[1]]);
                 let p = &data[2..];
@@ -667,9 +677,10 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
                     _ => {
                         pos = pos.wrapping_add(1);
                         if op == OP_ENTER_RESULT {
+                            parts.entry = data.len();
                             let b = enter_result(p, &base, &http).await?;
                             view = RefView::new(b.1);
-                            view.local.add(&b.0);
+                            view.add_entry(&b.0);
                             world.bootstrap(&b.0, &view);
                             entered = true;
                             if login.hunt && bot.is_none() {
@@ -696,9 +707,10 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
                             l.error = None;
                         } else if entered && op == 14 {
                             // Commerce references: more item rows for later spawns and shops.
-                            match serde_json::from_slice::<Value>(p) {
-                                Ok(v) if v["version"] == 1 => view.local.add(&v),
-                                _ => world.decode_errors += 1,
+                            parts.op14 += 1;
+                            parts.op14_bytes += data.len();
+                            if !view.add_stream(p) {
+                                world.decode_errors += 1;
                             }
                         } else if entered {
                             for o in world.apply(op, p, &view) {
@@ -743,6 +755,7 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
                 tx.send(Message::binary(frame(OP_PING, &ping_seq.to_le_bytes()))).await?;
             }
             _ = ack.tick(), if welcomed && pos != acked => {
+                big.release();
                 tx.send(Message::binary(frame(OP_STREAM_ACK, &pos.to_le_bytes()))).await?;
                 acked = pos;
             }
@@ -849,13 +862,22 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
                 }
             }
             _ = publish.tick() => {
+                big.release();
                 let mut l = live.lock().unwrap();
                 l.stream_pos = pos;
+                l.largest_frame = parts.largest;
                 if entered {
+                    let rows = view.own_rows();
+                    l.ref_rows = rows.iter().sum();
+                    // Once a session, after the entry's frames: what it received and keeps (Parts).
+                    if !parts.noted && l.in_world_at.is_some_and(|t| t.elapsed() >= PARTS_NOTE_AFTER) {
+                        parts.noted = true;
+                        crate::logfile::note(&character, &parts.line(&view, rows, &big));
+                    }
                     let mut s = world.summary(&view);
                     if let Some(b) = &bot {
                         s["bot"] = json!({
-                            "status": b.status(&world, &view), "events": b.events, "trace": b.trace, "sox": b.sox_items,
+                            "status": b.status(&world, &view), "events": published(&b.events, PUBLISHED_EVENTS), "trace": published(&b.trace, PUBLISHED_TRACE), "sox": b.sox_items,
                             "center": { "region": b.center.region, "x": b.center.x.round(), "z": b.center.z.round() }, "radius": b.profile.radius,
                         });
                         l.stats_session = b.stats.session;
@@ -886,6 +908,104 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
             }
         }
     }
+}
+
+/// tungstenite's read buffer to start with (its default is 128 KB): a bigger frame grows it.
+const WS_READ_BUFFER: usize = 16 << 10;
+/// Frames from this size on are held until the read buffer has let go of them (BigFrame).
+const BIG_FRAME: usize = 64 << 10;
+
+/// One TLS setup (the system's root certificates loaded once) for every WebSocket of the process;
+/// without it each connection builds its own. None when it cannot be built: each connection
+/// then tries its own, as before.
+fn ws_connector() -> Option<tokio_tungstenite::Connector> {
+    static TLS: OnceLock<Option<native_tls::TlsConnector>> = OnceLock::new();
+    TLS.get_or_init(|| match native_tls::TlsConnector::new() {
+        Ok(c) => Some(c),
+        Err(e) => {
+            eprintln!("TLS setup failed ({e}); each connection makes its own");
+            None
+        }
+    })
+    .clone()
+    .map(tokio_tungstenite::Connector::NativeTls)
+}
+
+/// tungstenite reads a frame into its read buffer's own memory and hands it out without a copy.
+/// Dropped at once, the buffer takes that memory back and keeps it for the connection's life: a
+/// 9 MB entry frame leaves a 9 MB buffer per character. Held instead, the buffer has to move to
+/// fresh memory of its usual size when it next fills up; the frame is let go once it is the last
+/// holder, and the big memory goes with it.
+#[derive(Default)]
+pub struct BigFrame {
+    held: Option<Bytes>,
+    /// Big frames received, and those let go after the read buffer moved off them.
+    pub seen: u32,
+    pub released: u32,
+}
+
+impl BigFrame {
+    /// A frame just received.
+    pub fn seen(&mut self, data: &Bytes) {
+        if data.len() >= BIG_FRAME {
+            self.seen += 1;
+            if self.held.replace(data.clone()).is_some_and(|old| old.is_unique()) {
+                self.released += 1;
+            }
+        }
+    }
+    /// Let the held frame go once nothing else holds its memory; true when it did.
+    pub fn release(&mut self) -> bool {
+        if self.held.as_ref().is_some_and(Bytes::is_unique) {
+            self.held = None;
+            self.released += 1;
+            return true;
+        }
+        false
+    }
+    pub fn holding(&self) -> bool {
+        self.held.is_some()
+    }
+}
+
+/// When a session notes its memory parts: after the entry's frames have come (they come within
+/// a few seconds of the entry).
+const PARTS_NOTE_AFTER: Duration = Duration::from_secs(30);
+
+/// What a session received at its entry and keeps: one line in the character's log.
+#[derive(Default)]
+struct Parts {
+    /// The EnterWorld result frame, opcode 14 frames and their bytes, the largest frame (bytes).
+    entry: usize,
+    op14: usize,
+    op14_bytes: usize,
+    largest: usize,
+    noted: bool,
+}
+
+impl Parts {
+    fn line(&self, view: &RefView, rows: [usize; 5], big: &BigFrame) -> String {
+        // Holders of a part: every view reading it, plus one when it is the cache's newest.
+        let held = refs::constants_held();
+        let holders = view.entry.iter().map(Arc::strong_count).chain(view.stream.iter().map(|l| Arc::strong_count(&l.refs))).max().unwrap_or(0);
+        format!(
+            "memory parts: entry frame {} B · opcode 14: {} frames, {} B · largest frame {} B · reference rows besides the references file: objs {} items {} skills {} magic {} icons {} · entry tables {}, streamed layers {}, most-shared part held {}x · process: {} parts, {} rows · frames over {} KB: {}, let go {}{}",
+            self.entry, self.op14, self.op14_bytes, self.largest, rows[0], rows[1], rows[2], rows[3], rows[4],
+            view.entry.len(), view.stream.len(), holders, held.0, held.1,
+            BIG_FRAME >> 10, big.seen, big.released, if big.holding() { ", one held" } else { "" }
+        )
+    }
+}
+
+/// How many of the bot's events and trace lines a session publishes every 2 s: the fleet's views
+/// show the last 60 events (fleet.rs snapshot), Telegram and the probe the last one; the trace is
+/// only in the probe's report.
+pub const PUBLISHED_EVENTS: usize = 60;
+pub const PUBLISHED_TRACE: usize = 30;
+
+/// The last `n` lines.
+pub fn published(lines: &[String], n: usize) -> &[String] {
+    &lines[lines.len().saturating_sub(n)..]
 }
 
 /// NIX Deck's Chat.ChannelName.

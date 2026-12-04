@@ -1459,7 +1459,7 @@ impl Bot {
 
     /// The skill catalogue, rebuilt when the references grow.
     pub(crate) fn catalog(&mut self, refs: &RefView) -> &crate::training::Catalog {
-        let n = refs.shared.skills.len() + refs.local.skills.len();
+        let n = refs.skill_rows();
         if self.catalog.as_ref().is_none_or(|(k, _)| *k != n) {
             self.catalog = Some((n, crate::training::Catalog::new(refs)));
         }

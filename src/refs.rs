@@ -1,14 +1,16 @@
 //! Reference data (objects, items, skills) needed to parse spawn rows and items.
 //!
 //! The big public references file is parsed once per sha256 and shared by every character
-//! (`Arc<Refs>`); each session adds its own small bootstrap rows on top (`RefView`).
+//! (`Arc<Refs>`); each session adds its entry and opcode 14 rows on top (`RefView`), shared by
+//! digest with every session that got the same ones.
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 
 #[derive(Debug, Clone)]
 pub struct ObjRef {
@@ -119,7 +121,7 @@ pub struct SkillRef {
     pub req_int: u32,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Refs {
     pub objs: HashMap<u32, ObjRef>,
     pub items: HashMap<u32, ItemRef>,
@@ -163,9 +165,21 @@ fn s(v: &Value, k: &str) -> Box<str> {
     v.get(k).and_then(Value::as_str).unwrap_or("").into()
 }
 
+/// The row tables `Refs::add` reads, in the order it reads them (a later table's row wins).
+pub const TABLES: [&str; 5] = ["refObjSnapshot", "refItemSnapshot", "items", "magicOptionSnapshot", "refSkillSnapshot"];
+
 impl Refs {
     pub fn add(&mut self, v: &Value) {
-        if let Some(rows) = v.get("refObjSnapshot").and_then(Value::as_array) {
+        for key in TABLES {
+            if let Some(rows) = v.get(key).and_then(Value::as_array) {
+                self.add_table(key, rows);
+            }
+        }
+    }
+
+    /// One table's rows (a TABLES name; others are ignored).
+    pub fn add_table(&mut self, key: &str, rows: &[Value]) {
+        if key == "refObjSnapshot" {
             for r in rows {
                 let Some(id) = r.get("refObjId").and_then(Value::as_u64) else { continue };
                 self.objs.insert(
@@ -179,7 +193,7 @@ impl Refs {
                 );
             }
         }
-        if let Some(rows) = v.get("refItemSnapshot").and_then(Value::as_array) {
+        if key == "refItemSnapshot" {
             for r in rows {
                 let Some(id) = r.get("refObjId").and_then(Value::as_u64) else { continue };
                 self.items.insert(id as u32, item_ref(r));
@@ -190,19 +204,19 @@ impl Refs {
         }
         // Opcode 14 (commerce references): `{version:1, items:[{refObjId, typeFlags, name, ...}]}`,
         // streamed before the spawns and shop rows that need them.
-        if let Some(rows) = v.get("items").and_then(Value::as_array) {
+        if key == "items" {
             for r in rows {
                 let Some(id) = r.get("refObjId").and_then(Value::as_u64) else { continue };
                 self.items.insert(id as u32, item_ref(r));
             }
         }
-        if let Some(rows) = v.get("magicOptionSnapshot").and_then(Value::as_array) {
+        if key == "magicOptionSnapshot" {
             for r in rows {
                 let Some(id) = r.get("paramId").and_then(Value::as_u64) else { continue };
                 self.magic.insert(id as u32, s(r, "optionName"));
             }
         }
-        if let Some(rows) = v.get("refSkillSnapshot").and_then(Value::as_array) {
+        if key == "refSkillSnapshot" {
             for r in rows {
                 let Some(id) = r.get("id").and_then(Value::as_u64) else { continue };
                 let ui = &r["ui"];
@@ -275,32 +289,226 @@ pub fn family(codename: &str) -> (String, Option<char>) {
     (s, tier)
 }
 
-/// The shared references plus one session's bootstrap rows.
+/// The shared references plus one session's own rows: the entry's (bootstrap) tables and the rows
+/// streamed later (opcode 14). Those are mostly the same for every character of a server (the shop
+/// items every entry streams, monsters the references file leaves out), so they are parsed once
+/// per process and shared (`constants_cache`); a table that differs (the items one character
+/// holds) gets a copy of its own. A lookup reads `local`, then the streamed rows newest first, then
+/// the entry's, then the references file: the order one map filled in arrival order gave.
 pub struct RefView {
     pub shared: Arc<Refs>,
+    /// The entry's tables, one layer each (TABLE_GROUPS).
+    pub entry: Vec<Arc<Refs>>,
+    /// Opcode 14 rows in arrival order (newest last), merged two equal layers at a time.
+    pub stream: Vec<Layer>,
+    /// Rows of this view alone (tests set them here); read first.
     pub local: Refs,
 }
 
+/// One frame's (or merged frames') parsed rows, shared by digest.
+#[derive(Clone)]
+pub struct Layer {
+    pub digest: Digest,
+    /// Frames merged into it: 2^level.
+    pub level: u8,
+    pub refs: Arc<Refs>,
+}
+
+/// The entry's tables, layered by what they fill: item rows and their icons come from
+/// refItemSnapshot (and `items`, if an entry sends it) together.
+const TABLE_GROUPS: [&[&str]; 4] = [&["refObjSnapshot"], &["refItemSnapshot", "items"], &["magicOptionSnapshot"], &["refSkillSnapshot"]];
+
 impl RefView {
     pub fn new(shared: Arc<Refs>) -> Self {
-        Self { shared, local: Refs::default() }
+        Self { shared, entry: vec![], stream: vec![], local: Refs::default() }
+    }
+    /// The layers below `local`, in the order a lookup reads them.
+    fn layers(&self) -> impl Iterator<Item = &Refs> {
+        self.stream.iter().rev().map(|l| &*l.refs).chain(self.entry.iter().map(|r| &**r))
+    }
+    fn find<T>(&self, get: impl Fn(&Refs) -> Option<&T>) -> Option<&T> {
+        get(&self.local).or_else(|| self.layers().find_map(&get)).or_else(|| get(&self.shared))
     }
     pub fn obj(&self, id: u32) -> Option<&ObjRef> {
-        self.local.objs.get(&id).or_else(|| self.shared.objs.get(&id))
+        self.find(|r| r.objs.get(&id))
     }
     pub fn item(&self, id: u32) -> Option<&ItemRef> {
-        self.local.items.get(&id).or_else(|| self.shared.items.get(&id))
+        self.find(|r| r.items.get(&id))
     }
     pub fn icon(&self, id: u32) -> Option<&str> {
-        self.local.icons.get(&id).or_else(|| self.shared.icons.get(&id)).map(|s| &**s)
+        self.find(|r| r.icons.get(&id)).map(|s| &**s)
     }
     /// A magic option's name by paramId (MATTR_STR, ...).
     pub fn magic(&self, param_id: u32) -> Option<&str> {
-        self.local.magic.get(&param_id).or_else(|| self.shared.magic.get(&param_id)).map(|s| &**s)
+        self.find(|r| r.magic.get(&param_id)).map(|s| &**s)
     }
     pub fn skill(&self, id: u32) -> Option<&SkillRef> {
-        self.local.skills.get(&id).or_else(|| self.shared.skills.get(&id))
+        self.find(|r| r.skills.get(&id))
     }
+    /// Every skill row of every part (an id may repeat: the references file's first).
+    pub fn all_skills(&self) -> impl Iterator<Item = (&u32, &SkillRef)> {
+        std::iter::once(&*self.shared).chain(self.layers()).chain(std::iter::once(&self.local)).flat_map(|r| r.skills.iter())
+    }
+    /// How many skill rows `all_skills` gives: it changes when the references grow.
+    pub fn skill_rows(&self) -> usize {
+        std::iter::once(&*self.shared).chain(self.layers()).chain(std::iter::once(&self.local)).map(|r| r.skills.len()).sum()
+    }
+
+    /// The entry's (bootstrap's) reference tables: each table shared with every view whose same
+    /// table is identical.
+    pub fn add_entry(&mut self, bootstrap: &Value) {
+        let mut cache = constants_cache().lock().unwrap();
+        for group in TABLE_GROUPS {
+            let tables: Vec<(&str, &[Value])> =
+                group.iter().filter_map(|k| bootstrap.get(*k).and_then(Value::as_array).filter(|a| !a.is_empty()).map(|a| (*k, a.as_slice()))).collect();
+            if tables.is_empty() {
+                continue;
+            }
+            let mut h = HashWriter(Sha256::new());
+            for (k, rows) in &tables {
+                h.0.update(k.as_bytes());
+                h.0.update([0]);
+                // Writing to a hasher cannot fail.
+                let _ = serde_json::to_writer(&mut h, rows);
+                h.0.update([0]);
+            }
+            let digest: Digest = h.0.finalize().into();
+            self.entry.push(cache.get_or_insert_with(digest, || {
+                let mut r = Refs::default();
+                for (k, rows) in &tables {
+                    r.add_table(k, rows);
+                }
+                r
+            }));
+        }
+    }
+
+    /// One opcode 14 frame (`{version:1, items:[...]}`): shared with every view that got the same
+    /// bytes. False when it is not one (a decode error; nothing is added).
+    pub fn add_stream(&mut self, payload: &[u8]) -> bool {
+        let digest: Digest = Sha256::digest(payload).into();
+        let mut cache = constants_cache().lock().unwrap();
+        let refs = match cache.get(&digest) {
+            Some(r) => r,
+            None => match serde_json::from_slice::<Value>(payload) {
+                Ok(v) if v["version"] == 1 => cache.get_or_insert_with(digest, || {
+                    let mut r = Refs::default();
+                    r.add(&v);
+                    r
+                }),
+                _ => return false,
+            },
+        };
+        self.stream.push(Layer { digest, level: 0, refs });
+        // Two layers of one size become one, so a lookup reads a few layers, not one per frame. The
+        // merge is named by its parts, so views that got the same frames share it too.
+        while let [.., a, b] = &self.stream[..] {
+            if a.level != b.level {
+                break;
+            }
+            let (b, a) = (self.stream.pop().unwrap(), self.stream.pop().unwrap());
+            let mut h = Sha256::new();
+            h.update(a.digest);
+            h.update(b.digest);
+            let digest: Digest = h.finalize().into();
+            let refs = cache.get_or_insert_with(digest, || {
+                let mut r = (*a.refs).clone();
+                r.extend_from(&b.refs);
+                r
+            });
+            self.stream.push(Layer { digest, level: a.level + 1, refs });
+        }
+        true
+    }
+
+    /// Rows this view reads besides the references file: (objs, items, skills, magic, icons),
+    /// counted in every part that holds them.
+    pub fn own_rows(&self) -> [usize; 5] {
+        let mut n = [0; 5];
+        for r in self.layers().chain(std::iter::once(&self.local)) {
+            for (i, c) in r.counts().into_iter().enumerate() {
+                n[i] += c;
+            }
+        }
+        n
+    }
+}
+
+/// A sha256 digest.
+pub type Digest = [u8; 32];
+
+struct HashWriter(Sha256);
+
+impl std::io::Write for HashWriter {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.update(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Refs {
+    /// Rows per map: (objs, items, skills, magic, icons).
+    pub fn counts(&self) -> [usize; 5] {
+        [self.objs.len(), self.items.len(), self.skills.len(), self.magic.len(), self.icons.len()]
+    }
+    /// `other`'s rows on top of these (its row wins on the same id).
+    pub fn extend_from(&mut self, other: &Refs) {
+        self.objs.extend(other.objs.iter().map(|(k, v)| (*k, v.clone())));
+        self.items.extend(other.items.iter().map(|(k, v)| (*k, v.clone())));
+        self.skills.extend(other.skills.iter().map(|(k, v)| (*k, v.clone())));
+        self.icons.extend(other.icons.iter().map(|(k, v)| (*k, v.clone())));
+        self.magic.extend(other.magic.iter().map(|(k, v)| (*k, v.clone())));
+    }
+}
+
+/// Values shared by digest: the cache holds them weakly, so the last holder's drop frees one,
+/// except the newest, kept so a character entering again after the others left finds it.
+pub struct ShareCache<T> {
+    map: HashMap<Digest, Weak<T>>,
+    newest: Option<Arc<T>>,
+}
+
+impl<T> Default for ShareCache<T> {
+    fn default() -> Self {
+        Self { map: HashMap::new(), newest: None }
+    }
+}
+
+impl<T> ShareCache<T> {
+    pub fn get(&self, digest: &Digest) -> Option<Arc<T>> {
+        self.map.get(digest).and_then(Weak::upgrade)
+    }
+    /// The value of `digest`, made by `make` when no one holds it.
+    pub fn get_or_insert_with(&mut self, digest: Digest, make: impl FnOnce() -> T) -> Arc<T> {
+        if let Some(v) = self.get(&digest) {
+            return v;
+        }
+        // Entries no one holds any more go when a new one comes.
+        self.map.retain(|_, w| w.strong_count() > 0);
+        let v = Arc::new(make());
+        self.map.insert(digest, Arc::downgrade(&v));
+        self.newest = Some(v.clone());
+        v
+    }
+    /// The values someone holds (the newest included).
+    pub fn alive(&self) -> Vec<Arc<T>> {
+        self.map.values().filter_map(Weak::upgrade).collect()
+    }
+}
+
+/// The entry and opcode 14 rows of every session in this process, by digest.
+pub fn constants_cache() -> &'static Mutex<ShareCache<Refs>> {
+    static CACHE: OnceLock<Mutex<ShareCache<Refs>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// (layers held, rows in them): what the shared entry and opcode 14 rows cost this process.
+pub fn constants_held() -> (usize, usize) {
+    let alive = constants_cache().lock().unwrap().alive();
+    (alive.len(), alive.iter().map(|r| r.counts().iter().sum::<usize>()).sum())
 }
 
 /// Parsed references files by sha256, shared across sessions in this process.

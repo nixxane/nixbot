@@ -14,6 +14,8 @@ default-members = ["."]
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync", "signal"] }
 tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
+# Already in the tree (tokio-tungstenite, reqwest): one TLS setup shared by every WebSocket (client.rs ws_connector).
+native-tls = "0.2"
 futures-util = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
 serde_json = "1"

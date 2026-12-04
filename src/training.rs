@@ -85,7 +85,7 @@ impl Catalog {
     pub fn new(refs: &RefView) -> Catalog {
         let mut groups: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
         let mut fam = HashMap::new();
-        for (id, s) in refs.shared.skills.iter().chain(refs.local.skills.iter()) {
+        for (id, s) in refs.all_skills() {
             if s.group == 0 {
                 continue;
             }

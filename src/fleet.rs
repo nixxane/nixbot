@@ -1292,7 +1292,7 @@ impl Fleet {
                         if let Some(b) = w.get("bot") {
                             row["bot"] = json!({
                                 "status": b["status"], "center": b["center"], "radius": b["radius"],
-                                "events": b["events"].as_array().map(|e| e.iter().rev().take(60).rev().cloned().collect::<Vec<_>>()).unwrap_or_default(),
+                                "events": b["events"].as_array().map(|e| e.iter().rev().take(client::PUBLISHED_EVENTS).rev().cloned().collect::<Vec<_>>()).unwrap_or_default(),
                             });
                             if let Some(last) = b["events"].as_array().and_then(|e| e.last()).and_then(Value::as_str) {
                                 let age = self.event_age(&a.id, last, l.in_world_at);
@@ -1305,7 +1305,17 @@ impl Fleet {
             })
             .collect();
         let in_world = rows.iter().filter(|r| r["phase"] == "world" && r["running"] == true).count();
-        json!({ "memory": { "workingSetMB": ws, "privateMB": private, "windows": windows, "windowsBuilt": built, "windowBuildS": build_ms / 1000, "heapUsedMB": heap.map(|h| h.0), "heapFreeMB": heap.map(|h| h.1) }, "inWorld": in_world, "accounts": rows, "dataError": self.data_error, "protocolNote": crate::client::protocol_note(), "secretStorage": sys::storage_text() })
+        // Reference rows the running characters read besides the references file (as if each had
+        // its own), the rows this process holds for them (shared), and the largest frame received.
+        let (mut ref_rows, mut largest) = (0, 0);
+        for r in running.values().filter(|r| !r.task.is_finished()) {
+            let l = r.live.lock().unwrap();
+            ref_rows += l.ref_rows;
+            largest = largest.max(l.largest_frame);
+        }
+        let (parts, held) = crate::refs::constants_held();
+        json!({ "memory": { "workingSetMB": ws, "privateMB": private, "windows": windows, "windowsBuilt": built, "windowBuildS": build_ms / 1000, "heapUsedMB": heap.map(|h| h.0), "heapFreeMB": heap.map(|h| h.1),
+                            "refRowsRead": ref_rows, "refRowsHeld": held, "refPartsHeld": parts, "largestFrameKB": largest >> 10 }, "inWorld": in_world, "accounts": rows, "dataError": self.data_error, "protocolNote": crate::client::protocol_note(), "secretStorage": sys::storage_text() })
     }
 }
 

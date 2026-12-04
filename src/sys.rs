@@ -298,12 +298,20 @@ pub fn trim_memory() {
 
 /// Fewer heaps for the allocator (glibc gives each busy thread its own, up to 8 per core, and each
 /// keeps what its thread freed). Call first in main, before any thread starts.
+///
+/// Also a fixed mmap threshold: glibc raises it to the largest block freed so far (up to 32 MB),
+/// after which multi-MB blocks (an entry's frames and their parse) come from the heap and stay
+/// with it. Fixed at 256 KB, each such block is its own mapping and goes back when freed.
 pub fn limit_arenas() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 2);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, MMAP_THRESHOLD as libc::c_int);
     }
 }
+
+/// Blocks from this size on are mapped on their own (glibc, limit_arenas).
+pub const MMAP_THRESHOLD: usize = 256 << 10;
 
 /// (MB of heap in use, MB freed but still held by the allocator), where the allocator tells (glibc):
 /// growth in the first is live data, in the second memory that is not given back to the system.
