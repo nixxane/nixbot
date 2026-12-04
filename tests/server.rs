@@ -313,3 +313,68 @@ fn settings_sent_again_when_they_differ() {
     let refused = server::push_hint("vps.example", "vps.example: That is not a character name. (400)");
     assert!(refused.contains("refused them") && refused.contains("not a character name"), "{refused}");
 }
+
+/// A deck and a server of different versions show different alert kinds: only the kinds both
+/// know are compared, so they do not differ forever.
+#[test]
+fn alert_kinds_compared_where_both_know_them() {
+    let a = json!({ "webhook": "", "off": [0, 6], "watchdogOn": true, "watchdogMinutes": 10, "watchdogAction": 0 });
+    let local = server::alert_view(&a);
+    assert!(!server::alerts_differ(&local, &local));
+    let kinds: Vec<u64> = local["kinds"].as_array().unwrap().iter().filter_map(Value::as_u64).collect();
+    assert!(kinds.contains(&0) && kinds.contains(&6));
+    // A newer server: a kind this deck does not have, off there.
+    let mut newer = local.clone();
+    newer["kinds"] = json!(kinds.iter().copied().chain([250]).collect::<Vec<_>>());
+    newer["off"] = json!([0, 6, 250]);
+    assert!(!server::alerts_differ(&local, &newer));
+    // An older server: it lacks kind 6, so its "off" cannot hold it.
+    let mut older = local.clone();
+    older["kinds"] = json!(kinds.iter().copied().filter(|k| *k != 6).collect::<Vec<_>>());
+    older["off"] = json!([0]);
+    assert!(!server::alerts_differ(&local, &older));
+    // A kind both know that differs, the watchdog or the webhook: different.
+    older["off"] = json!([]);
+    assert!(server::alerts_differ(&local, &older));
+    let mut w = local.clone();
+    w["watchdogOn"] = json!(false);
+    assert!(server::alerts_differ(&local, &w));
+    let mut h = local.clone();
+    h["webhookHash"] = json!("0011223344556677");
+    assert!(server::alerts_differ(&local, &h));
+    // No view (a server without the field): different.
+    assert!(server::alerts_differ(&local, &Value::Null));
+}
+
+/// Sending the settings: a nix-fleet too old for them (404) is not asked again until a status
+/// shows a newer one; the poll's problems are shown once each, a save's every time.
+#[test]
+fn settings_push_state() {
+    use std::time::{Duration, Instant};
+    let t0 = Instant::now();
+    let old_status = json!({ "goldStorage": { "on": false } });
+    let new_status = json!({ "goldStorage": { "on": false, "settings": {} } });
+    let mut p = server::PushState::new();
+    assert_eq!(p.due("vps-a", &old_status, true, true, t0), (true, true));
+    assert_eq!(p.due("vps-a", &old_status, true, true, t0 + Duration::from_secs(30)), (false, false), "at most once a minute");
+    let note = p.answered("vps-a", Err("vps-a: not found (404)".into()), false).expect("shown once");
+    assert!(note.contains("update it"), "{note}");
+    assert!(p.too_old_for("vps-a") && !p.too_old_for("vps-b"));
+    let later = t0 + Duration::from_secs(600);
+    assert_eq!(p.due("vps-a", &old_status, true, true, later), (false, false), "an old nix-fleet is not asked every minute");
+    assert!(p.answered("vps-a", Err("vps-a: not found (404)".into()), false).is_none(), "the poll shows it once");
+    assert!(p.answered("vps-a", Err("vps-a: not found (404)".into()), true).is_some(), "a save shows it");
+    // Updated: its status carries the settings, and it is asked again.
+    assert_eq!(p.due("vps-a", &new_status, true, false, later), (true, false));
+    assert!(!p.too_old_for("vps-a"));
+    // Unreachable: once, until a push goes through.
+    let down = later + Duration::from_secs(60);
+    assert!(p.answered("vps-a", Err("ssh: timed out".into()), false).is_some());
+    assert!(p.answered("vps-a", Err("ssh: connection refused".into()), false).is_none());
+    assert!(p.answered("vps-a", Ok(()), false).is_none());
+    assert!(p.answered("vps-a", Err("ssh: timed out".into()), false).is_some(), "shown again after a success");
+    // A save counts as a try: the poll waits a minute after it.
+    p.trying(true, true, down);
+    assert_eq!(p.due("vps-a", &new_status, true, true, down + Duration::from_secs(10)), (false, false));
+    assert_eq!(p.due("vps-a", &new_status, true, true, down + server::SETTINGS_PUSH_EVERY), (true, true));
+}

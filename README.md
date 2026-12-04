@@ -139,9 +139,11 @@ there (`nix-fleet call` reads it).
 
 While characters run on the server, this deck's **Gold storage** and **Alerts / Watchdog** settings (the Discord
 webhook, the kinds off, the watchdog) are the server's too: they are sent there on every save, after each move, and
-again when the server's differ (at most once a minute), so a change made on the server is overwritten. When the server
-cannot be reached the dialog says so; they are saved here and sent once it answers. Telegram is set up on the server
-and stays its own. After the last character comes back, the server keeps the settings it had.
+again when the server's differ (at most once a minute), so a change made on the server is overwritten. **Use one deck
+per server**: two decks with characters on the same server overwrite each other's settings there every minute. Saving
+never waits for the server; when the settings could not be sent, a note says so (they are saved here and sent once
+the server answers), and a nix-fleet too old for them is asked again only once it is updated. Telegram is set up on
+the server and stays its own. After the last character comes back, the server keeps the settings it had.
 
 ## Game files
 

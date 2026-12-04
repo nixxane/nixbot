@@ -1329,7 +1329,7 @@ async function moveToVps(ids) {
   vpsBusy = true; // the question waits now, so a second click must not ask again
   if (!await ask(`Move ${names.length === 1 ? names[0] : plural(names.length, "character")} to ${snap.server}?\n\n${names.length > 1 ? names.join(", ") + "\n\n" : ""}${running ? `${plural(running, "character")} running here will leave the world first. ` : ""}${names.length === 1 ? "It then runs on the server, and this deck will not start it until you bring it back." : "They then run on the server, and this deck will not start them until you bring them back."}`)) { vpsBusy = false; return; }
   document.body.style.cursor = "progress";
-  try { const r = await invoke("server_move", { ids }); vps.at = 0; pollVps(); tell(`Moved to ${r.host}: ${r.moved.join(", ")}${r.settingsNote ? `. Gold storage and alert settings: ${r.settingsNote}` : ""}`); }
+  try { const r = await invoke("server_move", { ids }); vps.at = 0; pollVps(); tell(`Moved to ${r.host}: ${r.moved.join(", ")}`); }
   catch (err) { tell(err); }
   finally { vpsBusy = false; document.body.style.cursor = ""; if (!tauri) render(); }
 }
@@ -1629,20 +1629,14 @@ $("modal").addEventListener("click", async e => {
   }
   if (t.closest("[data-alsave]")) {
     const off = [...document.querySelectorAll("[data-al]")].filter(c => !c.checked).map(c => Number(c.dataset.al));
-    try {
-      const r = await invoke("save_alert_settings", { settings: { webhook: $("al-url").value.trim(), off } });
-      if (r?.serverNote) { $("al-msg").textContent = r.serverNote; return; }
-      modal.close();
-    } catch (err) { $("al-msg").textContent = String(err); }
+    try { await invoke("save_alert_settings", { settings: { webhook: $("al-url").value.trim(), off } }); modal.close(); }
+    catch (err) { $("al-msg").textContent = String(err); }
     return;
   }
   if (t.closest("[data-wdsave]")) {
     const minutes = Math.min(180, Math.max(3, Number($("wd-min").value) || 10));
-    try {
-      const r = await invoke("save_alert_settings", { settings: { watchdogOn: $("wd-on").checked, watchdogMinutes: minutes, watchdogAction: Number($("wd-act").value) } });
-      if (r?.serverNote) { $("wd-msg").textContent = r.serverNote; return; }
-      modal.close();
-    } catch (err) { $("wd-msg").textContent = String(err); }
+    try { await invoke("save_alert_settings", { settings: { watchdogOn: $("wd-on").checked, watchdogMinutes: minutes, watchdogAction: Number($("wd-act").value) } }); modal.close(); }
+    catch (err) { $("wd-msg").textContent = String(err); }
     return;
   }
   if (t.closest("[data-gssave]")) {
@@ -1650,7 +1644,7 @@ $("modal").addEventListener("click", async e => {
     if (!Number.isSafeInteger(trigger) || !Number.isSafeInteger(keep) || keep < 0 || trigger <= keep) { $("gs-msg").textContent = "Whole numbers, with the trigger above the amount kept."; return; }
     try {
       const r = await invoke("save_gold_settings", { settings: { storage: $("gs-name").value.trim(), trigger, keep, allow: $("gs-allow").value } });
-      if (r?.warning || r?.serverNote) { $("gs-msg").textContent = [r.warning && `Saved, but: ${r.warning}`, r.serverNote].filter(Boolean).join(" "); return; }
+      if (r?.warning) { $("gs-msg").textContent = `Saved, but: ${r.warning}`; return; }
       modal.close();
       if (settings.id && tab === "settings") loadSettings(settings.id);
     } catch (err) { $("gs-msg").textContent = String(err); }
@@ -1789,6 +1783,8 @@ document.addEventListener("click", e => {
 
 if (tauri) {
   tauri.event.listen("snapshot", e => { snap = e.payload; render(); });
+  // Gold storage / alert settings that did not reach the server (saved here; sent again later).
+  tauri.event.listen("server-note", e => tell(e.payload));
   // Closing: the characters leave the world first (a second close ends it at once).
   tauri.event.listen("closing", e => {
     const n = e.payload;

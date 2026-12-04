@@ -507,10 +507,98 @@ pub fn alert_view(a: &serde_json::Value) -> serde_json::Value {
     let mut off: Vec<u64> = a["off"].as_array().into_iter().flatten().filter_map(|k| k.as_u64()).filter(|k| crate::alerts::KINDS.iter().any(|(s, _)| u64::from(*s) == *k)).collect();
     off.sort_unstable();
     off.dedup();
+    let mut kinds: Vec<u64> = crate::alerts::KINDS.iter().map(|(k, _)| u64::from(*k)).collect();
+    kinds.sort_unstable();
     serde_json::json!({
-        "webhookHash": hash, "off": off,
+        "webhookHash": hash, "off": off, "kinds": kinds,
         "watchdogOn": a["watchdogOn"], "watchdogMinutes": a["watchdogMinutes"], "watchdogAction": a["watchdogAction"],
     })
+}
+
+/// Whether the server's alert settings (its alert_view) differ from this deck's: the kinds off
+/// are compared only for the kinds both know (a deck and a server of different versions show
+/// different kinds, and each keeps the setting of a kind it does not show). No view from the
+/// server counts as different.
+pub fn alerts_differ(local: &serde_json::Value, server: &serde_json::Value) -> bool {
+    if !server.is_object() {
+        return true;
+    }
+    let ids = |v: &serde_json::Value, k: &str| -> Vec<u64> { v[k].as_array().into_iter().flatten().filter_map(|x| x.as_u64()).collect() };
+    let mine = ids(local, "kinds");
+    let theirs = if server["kinds"].is_array() { ids(server, "kinds") } else { mine.clone() };
+    let common = |off: Vec<u64>| -> Vec<u64> { off.into_iter().filter(|k| mine.contains(k) && theirs.contains(k)).collect() };
+    common(ids(local, "off")) != common(ids(server, "off"))
+        || ["webhookHash", "watchdogOn", "watchdogMinutes", "watchdogAction"].iter().any(|k| local[*k] != server[*k])
+}
+
+/// What the deck knows about sending its settings to the server: when it last tried each, a
+/// server whose nix-fleet is too old for them (it answered 404: not asked again until a status
+/// shows a newer one, or the deck restarts), and the last note shown (each shown once).
+#[derive(Debug, Default)]
+pub struct PushState {
+    tried: [Option<Instant>; 2],
+    too_old: Option<String>,
+    shown: Option<&'static str>,
+}
+
+impl PushState {
+    pub const fn new() -> PushState {
+        PushState { tried: [None, None], too_old: None, shown: None }
+    }
+
+    /// After a status poll that found the gold storage and/or alert settings different there:
+    /// the ones to send now (at most once a minute each, never to a server too old for them).
+    /// Those returned count as tried now.
+    pub fn due(&mut self, host: &str, status: &serde_json::Value, gold: bool, alerts: bool, now: Instant) -> (bool, bool) {
+        if status["goldStorage"]["settings"].is_object() {
+            self.too_old = None;
+        }
+        if self.too_old.as_deref() == Some(host) {
+            return (false, false);
+        }
+        let due = (gold && push_due(self.tried[0], now), alerts && push_due(self.tried[1], now));
+        self.trying(due.0, due.1, now);
+        due
+    }
+
+    /// A save or a move sends now: noted, so the poll waits a minute after it.
+    pub fn trying(&mut self, gold: bool, alerts: bool, now: Instant) {
+        if gold {
+            self.tried[0] = Some(now);
+        }
+        if alerts {
+            self.tried[1] = Some(now);
+        }
+    }
+
+    /// Whether this server's nix-fleet answered that it is too old for the settings.
+    pub fn too_old_for(&self, host: &str) -> bool {
+        self.too_old.as_deref() == Some(host)
+    }
+
+    /// The server's answer to a push: the note to show, if any. A save the player made
+    /// (`asked`) always gets its note; the poll's tries show each kind of problem once, until a
+    /// push goes through.
+    pub fn answered(&mut self, host: &str, result: Result<(), String>, asked: bool) -> Option<String> {
+        let why = match result {
+            Ok(()) => {
+                self.shown = None;
+                return None;
+            }
+            Err(why) => why,
+        };
+        let kind = if why.contains("(404)") {
+            self.too_old = Some(host.to_string());
+            "old"
+        } else if why.contains("(400)") {
+            "refused"
+        } else {
+            "down"
+        };
+        let first = self.shown != Some(kind);
+        self.shown = Some(kind);
+        (asked || first).then(|| push_hint(host, &why))
+    }
 }
 
 /// What the deck sends to the server's `/api/alert-settings`: the webhook, the kinds off and the
@@ -529,6 +617,6 @@ pub fn push_hint(host: &str, why: &str) -> String {
     } else if why.contains("(400)") {
         format!("Saved here, but {host} refused them: {why}")
     } else {
-        format!("Saved here. {host} could not be reached; they are sent again within a minute ({why}).")
+        format!("Saved here. {host} could not be reached; they are sent again once it answers ({why}).")
     }
 }

@@ -410,8 +410,8 @@ async fn server_move(app: AppHandle, fleet: State<'_, Arc<Fleet>>, ids: Vec<Stri
     }
     let _ = app.emit("snapshot", snapshot_of(&app, &fleet));
     // The server takes this deck's gold storage and alert settings (the deck's are the ones that count).
-    let note = push_settings(fleet.inner(), true, true).await;
-    Ok(serde_json::json!({ "host": s.host, "moved": b.characters, "settingsNote": note }))
+    push_settings(&app, fleet.inner(), true, true, true);
+    Ok(serde_json::json!({ "host": s.host, "moved": b.characters }))
 }
 
 /// Bring back: the server stops the characters (they leave the world), deletes them there and
@@ -537,27 +537,24 @@ async fn server_status(app: AppHandle, fleet: State<'_, Arc<Fleet>>, detail: Opt
     let detail = if got.is_object() { got } else { Value::Null };
     *VPS.lock().unwrap() = Some(VpsCache { host, status: status.clone(), detail, at: Instant::now(), failed: false });
     let _ = app.emit("snapshot", snapshot_of(&app, &fleet));
-    // Settings changed on the server (or never sent there): this deck's go again, at most once a minute.
+    // Settings changed on the server (or never sent there): this deck's go again, at most once a
+    // minute, and not to a nix-fleet too old for them (server::PushState).
     let gold = server::gold_differs(&nix_native::exchange::settings_json(), &status["goldStorage"]);
-    let alerts = server::alert_view(&fleet.alert_settings()) != status["alertSettings"];
-    let (gold, alerts) = settings_due(gold, alerts);
+    let alerts = server::alerts_differ(&server::alert_view(&fleet.alert_settings()), &status["alertSettings"]);
+    let host = VPS.lock().unwrap().as_ref().map(|c| c.host.clone()).unwrap_or_default();
+    let (gold, alerts) = SETTINGS_PUSH.lock().unwrap().due(&host, &status, gold, alerts, Instant::now());
     if gold || alerts {
-        let fleet = fleet.inner().clone();
-        // A failure waits for the next try (SETTINGS_SENT): no dialog is open to show it.
-        tauri::async_runtime::spawn(async move { push_settings(&fleet, gold, alerts).await });
+        push_settings(&app, fleet.inner(), gold, alerts, false);
     }
     Ok(status)
 }
 
-/// When this deck last sent (or tried to send) its gold storage and its alert settings to the server.
-static SETTINGS_SENT: Mutex<(Option<Instant>, Option<Instant>)> = Mutex::new((None, None));
+/// Sending the settings to the server: when, a server too old for them, the notes shown.
+static SETTINGS_PUSH: Mutex<server::PushState> = Mutex::new(server::PushState::new());
 
-/// Of the settings that differ on the server, the ones due to go again (server::push_due).
-fn settings_due(gold: bool, alerts: bool) -> (bool, bool) {
-    let now = Instant::now();
-    let sent = SETTINGS_SENT.lock().unwrap();
-    (gold && server::push_due(sent.0, now), alerts && server::push_due(sent.1, now))
-}
+/// One push at a time, each reading the settings when its turn comes: a later save always
+/// lands after an earlier one, with what is saved then.
+static SETTINGS_PUSH_ONE: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
 
 /// The server to send the settings to: the one characters run on (remote.json), when it is the
 /// one set up here. None when no character runs on a server.
@@ -567,37 +564,43 @@ fn settings_server() -> Option<server::Settings> {
     (!ids.is_empty() && s.configured() && s.host == host).then(|| s.checked().ok()).flatten()
 }
 
-/// Send this deck's gold storage and/or alert settings to the server where its characters run
-/// (`POST /api/gold-storage`, `/api/alert-settings`): None when sent or nothing to do, else a
-/// note for the dialog. Saved here either way; the status poll sends them again.
-async fn push_settings(fleet: &Arc<Fleet>, gold: bool, alerts: bool) -> Option<String> {
-    let s = settings_server()?;
-    let host = s.host.clone();
-    let mut calls = vec![];
-    if gold {
-        calls.push(("/api/gold-storage", nix_native::exchange::settings_json()));
-    }
-    if alerts {
-        calls.push(("/api/alert-settings", server::alert_body(&fleet.alert_settings())));
-    }
-    {
-        let now = Instant::now();
-        let mut sent = SETTINGS_SENT.lock().unwrap();
-        if gold {
-            sent.0 = Some(now);
+/// Send this deck's gold storage and/or alert settings, in the background, to the server where
+/// its characters run (`POST /api/gold-storage`, `/api/alert-settings`). Nothing when no
+/// character runs on a server. A problem reaches the page as a `server-note` event: always for a
+/// save or a move (`asked`), once per kind of problem for the poll's tries. Saved here either way.
+fn push_settings(app: &AppHandle, fleet: &Arc<Fleet>, gold: bool, alerts: bool, asked: bool) {
+    let (app, fleet) = (app.clone(), fleet.clone());
+    tauri::async_runtime::spawn(async move {
+        let Some(s) = settings_server() else { return };
+        let host = s.host.clone();
+        let _one = SETTINGS_PUSH_ONE.lock().await;
+        let result = if SETTINGS_PUSH.lock().unwrap().too_old_for(&host) {
+            // It answered 404 already: no ssh until a status shows a newer nix-fleet.
+            Err(format!("{host}: not found (404)"))
+        } else {
+            if asked {
+                SETTINGS_PUSH.lock().unwrap().trying(gold, alerts, Instant::now());
+            }
+            let mut calls = vec![];
+            if gold {
+                calls.push(("/api/gold-storage", nix_native::exchange::settings_json()));
+            }
+            if alerts {
+                calls.push(("/api/alert-settings", server::alert_body(&fleet.alert_settings())));
+            }
+            blocking(move || {
+                for (path, body) in calls {
+                    server::call(&s, "POST", path, body.to_string().as_bytes(), Duration::from_secs(30)).map_err(|e| format!("{e:#}"))?;
+                }
+                Ok::<(), String>(())
+            })
+            .await
+        };
+        let note = SETTINGS_PUSH.lock().unwrap().answered(&host, result, asked);
+        if let Some(note) = note {
+            let _ = app.emit("server-note", note);
         }
-        if alerts {
-            sent.1 = Some(now);
-        }
-    }
-    let done = blocking(move || {
-        for (path, body) in calls {
-            server::call(&s, "POST", path, body.to_string().as_bytes(), Duration::from_secs(30)).map_err(|e| format!("{e:#}"))?;
-        }
-        Ok::<(), String>(())
-    })
-    .await;
-    done.err().map(|e| server::push_hint(&host, &e))
+    });
 }
 
 /// The last lines of a character's log on the server (today's), for its Log tab.
@@ -922,14 +925,11 @@ fn alert_settings(fleet: State<Arc<Fleet>>) -> Value {
     fleet.alert_settings()
 }
 
-/// Saved here, then sent to the server when characters run there; `serverNote` says when that
-/// failed (it is sent again once the server answers).
+/// Saved here, then sent to the server in the background when characters run there (push_settings).
 #[tauri::command]
-async fn save_alert_settings(fleet: State<'_, Arc<Fleet>>, settings: Value) -> Result<Value, String> {
-    let mut v = fleet.save_alert_settings(&settings).map_err(|e| format!("{e:#}"))?;
-    if let Some(note) = push_settings(fleet.inner(), false, true).await {
-        v["serverNote"] = note.into();
-    }
+fn save_alert_settings(app: AppHandle, fleet: State<Arc<Fleet>>, settings: Value) -> Result<Value, String> {
+    let v = fleet.save_alert_settings(&settings).map_err(|e| format!("{e:#}"))?;
+    push_settings(&app, fleet.inner(), false, true, true);
     Ok(v)
 }
 
@@ -938,13 +938,11 @@ fn gold_settings(fleet: State<Arc<Fleet>>) -> Value {
     fleet.gold_settings()
 }
 
-/// Saved here, then sent to the server when characters run there (save_alert_settings).
+/// Saved here, then sent to the server in the background when characters run there (push_settings).
 #[tauri::command]
-async fn save_gold_settings(fleet: State<'_, Arc<Fleet>>, settings: Value) -> Result<Value, String> {
-    let mut v = fleet.save_gold_settings(&settings).map_err(|e| format!("{e:#}"))?;
-    if let Some(note) = push_settings(fleet.inner(), true, false).await {
-        v["serverNote"] = note.into();
-    }
+fn save_gold_settings(app: AppHandle, fleet: State<Arc<Fleet>>, settings: Value) -> Result<Value, String> {
+    let v = fleet.save_gold_settings(&settings).map_err(|e| format!("{e:#}"))?;
+    push_settings(&app, fleet.inner(), true, false, true);
     Ok(v)
 }
 
