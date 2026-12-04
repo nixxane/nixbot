@@ -979,3 +979,17 @@ fn an_empty_keep_free_from_the_deck_is_the_default_and_0_stays_0() {
     assert_eq!(GoldSettings::from_json(&serde_json::json!({ "storage": "Vault", "keepFree": 0 })).keep_free, 0);
     assert_eq!(GoldSettings::from_json(&serde_json::json!({ "storage": "Vault", "keepFree": 5 })).keep_free, 5);
 }
+
+#[test]
+fn the_dialog_saving_its_fields_over_the_loaded_settings_keeps_items() {
+    // The Gold storage dialog sends what it opened with (gold_settings), the fields it shows
+    // changed: items, which it does not show, stays on; an empty free-slot field is the default.
+    let saved = GoldSettings { storage: "Vault".into(), items: true, keep_free: 20, ..Default::default() };
+    let mut sent = saved.json();
+    sent["characters"] = serde_json::json!(["Vault", "CharA"]);
+    sent["keep"] = serde_json::json!(5_000_000);
+    sent["keepFree"] = serde_json::Value::Null;
+    let s = GoldSettings::from_json(&sent);
+    assert!(s.items);
+    assert_eq!((s.keep, s.keep_free), (5_000_000, 12));
+}
