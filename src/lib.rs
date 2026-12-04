@@ -46,6 +46,7 @@ pub mod support_pick;
 pub mod server;
 pub mod sys;
 pub mod telegram;
+pub mod texture;
 pub mod tipjar;
 pub mod town;
 pub mod town_gear;

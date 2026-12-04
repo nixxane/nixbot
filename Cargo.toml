@@ -22,6 +22,8 @@ sha2 = "0.11"
 hex = "0.4"
 base64 = "0.22"
 flate2 = "1"
+# Item icons (NTX1 textures since asset schema 6) as PNG for the fleet page and Telegram (texture.rs).
+png = "0.18"
 serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(unix)'.dependencies]

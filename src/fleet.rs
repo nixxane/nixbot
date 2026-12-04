@@ -738,10 +738,17 @@ impl Fleet {
     }
 
     /// An item icon (`item/china/weapon/sword_09`, from a refs icon path) as PNG, from the game's
-    /// asset packs (kept on disk by hash after the first read).
+    /// asset packs (kept on disk by hash after the first read). Since asset schema 6 (release
+    /// protocol 28) the packs hold it as an NTX1 texture, decoded here (texture.rs); older builds
+    /// had the PNG itself.
     pub async fn item_icon(&self, path: &str) -> Result<Vec<u8>> {
         let assets = client::shared_assets(&self.http, &self.api).await?;
-        assets.read(&format!("{}{}.png", crate::assets::ITEM_ICONS, path.trim_start_matches("item/"))).await
+        let base = format!("{}{}", crate::assets::ITEM_ICONS, path.trim_start_matches("item/"));
+        if assets.has(&format!("{base}.texture")) {
+            let raw = assets.read(&format!("{base}.texture")).await?;
+            return crate::texture::to_png(&raw);
+        }
+        assets.read(&format!("{base}.png")).await
     }
 
     /// The Storage tab: every character's storage, bag and pet from the stock files.
