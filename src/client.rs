@@ -30,7 +30,8 @@ use crate::{
 /// against (opensro releaseprotocol.go). 24 trade gold above u32, only when a side sends it;
 /// 25 the references contract 4 (gachaPool, unread here); 26 a pet shield flag on 0x3FB2 (unread);
 /// 27 a longer 0xB45A grant for the Battle Arena manager alone.
-pub const RELEASE_PROTOCOL: u32 = 27;
+/// 28 no wire change: asset schema 6, archive images as .texture (item icons included).
+pub const RELEASE_PROTOCOL: u32 = 28;
 /// The oldest one a server may still ask for.
 pub const RELEASE_PROTOCOL_MIN: u32 = 25;
 /// How far past RELEASE_PROTOCOL a server may ask: such a protocol is declared without being
