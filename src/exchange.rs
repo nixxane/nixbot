@@ -344,11 +344,14 @@ pub struct GoldSettings {
     /// `for_keeper`) goes to the storage character at the end of the round instead; what does not
     /// go across stays in the bag for the next trip, as gold does. Off by default: gold only.
     pub items: bool,
+    /// Items on: the storage character takes what it holds to its own warehouse when fewer bag slots
+    /// than this are free (12: one full exchange).
+    pub keep_free: u64,
 }
 
 impl Default for GoldSettings {
     fn default() -> Self {
-        GoldSettings { storage: String::new(), trigger: 1_000_000_000, keep: 100_000_000, allow: vec![], items: false }
+        GoldSettings { storage: String::new(), trigger: 1_000_000_000, keep: 100_000_000, allow: vec![], items: false, keep_free: SLOTS as u64 }
     }
 }
 
@@ -380,10 +383,11 @@ impl GoldSettings {
                 _ => vec![],
             },
             items: v["items"].as_bool().unwrap_or(false),
+            keep_free: n("keepFree", d.keep_free),
         }
     }
     pub fn json(&self) -> Value {
-        json!({ "storage": self.storage, "trigger": self.trigger, "keep": self.keep, "allow": self.allow.join(", "), "items": self.items })
+        json!({ "storage": self.storage, "trigger": self.trigger, "keep": self.keep, "allow": self.allow.join(", "), "items": self.items, "keepFree": self.keep_free })
     }
     /// The settings the deck may save: a name the game could have, and a trigger above the keep.
     pub fn check(&self) -> Result<()> {
@@ -393,6 +397,9 @@ impl GoldSettings {
         }
         if self.trigger <= self.keep {
             bail!("The trigger must be above the amount kept.");
+        }
+        if self.keep_free > 96 {
+            bail!("The free bag slots to keep must be 96 or fewer.");
         }
         if self.allow.iter().any(|a| a.chars().count() > 32) {
             bail!("A name on the allow list is too long.");
@@ -1170,12 +1177,23 @@ pub struct Keeper {
     session: Option<Session>,
     /// The gold check after a swap.
     check: Option<Received>,
+    /// Items on, but it takes none now (its bag and its warehouse are full): why. Gold goes on.
+    pub items_closed: Option<String>,
     pub notes: Vec<String>,
     /// Gold received and checked since the bot last took it (stats.rs Counter::handed).
     pub received: u64,
 }
 
 impl Keeper {
+    /// Away (its warehouse trip): every request is refused, so depositors try again next trip.
+    pub fn refuse_prompt(&mut self, w: &World, why: &str) -> Option<Frame> {
+        let (seq, gid) = w.exchange.prompt.filter(|(s, _)| *s > self.seen)?;
+        self.seen = seq;
+        let who = player_name(w, gid).unwrap_or_else(|| format!("gid {gid}"));
+        self.notes.push(format!("gold storage: refused an exchange with {who}: {why}"));
+        Some(answer(false))
+    }
+
     /// Exchanging with someone now (for the registry).
     pub fn busy_with(&self) -> Option<String> {
         self.session.as_ref().map(|s| s.name.clone()).or_else(|| self.accepted.as_ref().map(|a| a.1.clone()))
@@ -1290,6 +1308,9 @@ impl Keeper {
         if x.partner_items != 0 {
             if !items {
                 return self.cancel(format!("{} offered items", s.name));
+            }
+            if let Some(why) = self.items_closed.clone() {
+                return self.cancel(format!("{} offered items, but {why}", s.name));
             }
             if x.partner_unread() {
                 return self.cancel(format!("{} offered an item this character cannot read", s.name));

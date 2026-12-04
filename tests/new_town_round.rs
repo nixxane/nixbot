@@ -731,6 +731,43 @@ fn a_warehouse_that_does_not_open_is_left() {
     assert!(sim.w.bag.contains_key(&20));
 }
 
+/// The gold storage character's own warehouse trip: only the warehouse, what it received goes in
+/// (not its return scrolls or its potions; what cannot be traded too, its own warehouse needs no
+/// CanTrade), and it does not stay for potions.
+#[test]
+fn the_storage_characters_warehouse_trip_stores_what_it_received() {
+    let mut w = world();
+    w.bag.insert(20, Slot { ref_id: MOON, qty: 1, ..Default::default() });
+    w.bag.insert(21, Slot { ref_id: MOON, qty: 1, ..Default::default() });
+    w.bag.insert(22, Slot { ref_id: MOON_BOUND, qty: 1, ..Default::default() });
+    w.bag.get_mut(&41).unwrap().qty = 10;
+    let mut sim = Sim::new(w, settings());
+    hp_shop(&mut sim);
+    sim.round.only = Some("storage");
+    sim.round.store_all = true;
+    assert_eq!(sim.run(300), Some(VisitEnd::Leave { poor: false }), "{:?}", sim.log);
+    assert!(!sim.w.bag.contains_key(&20) && !sim.w.bag.contains_key(&21) && !sim.w.bag.contains_key(&22), "{:?}", sim.sent);
+    assert!(sim.w.bag.contains_key(&40) && sim.w.bag.contains_key(&41));
+    assert_eq!(sim.walked_to(), HashSet::from(["storage"]), "{:?}", sim.sent);
+    assert_eq!(nix_native::town::count(&sim.w, HP_XL), 10);
+    assert!(!sim.round.storage_full());
+}
+
+/// Its warehouse with one free slot: one piece goes in, and the round says the warehouse is full.
+#[test]
+fn the_storage_characters_full_warehouse_is_reported() {
+    let mut w = world();
+    w.bag.insert(20, Slot { ref_id: MOON, qty: 1, ..Default::default() });
+    w.bag.insert(21, Slot { ref_id: MOON, qty: 1, ..Default::default() });
+    let mut sim = Sim::new(w, settings());
+    sim.room = 1;
+    sim.round.only = Some("storage");
+    sim.round.store_all = true;
+    assert_eq!(sim.run(300), Some(VisitEnd::Leave { poor: false }), "{:?}", sim.log);
+    assert_eq!(sim.w.bag.range(13..).filter(|(_, s)| s.ref_id == MOON).count(), 1);
+    assert!(sim.round.storage_full());
+}
+
 // ───────────── 13-17: what is bought ─────────────
 
 /// 13. 250 potions in a full stack, target 300, one free slot: nothing bought, that is logged.
