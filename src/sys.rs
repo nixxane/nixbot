@@ -303,7 +303,15 @@ pub fn trim_memory() {
 /// Also a fixed mmap threshold: glibc raises it to the largest block freed so far (up to 32 MB),
 /// after which multi-MB blocks (an entry's frames and their parse) come from the heap and stay
 /// with it. Fixed at 256 KB, each such block is its own mapping and goes back when freed.
+///
+/// And no transparent huge pages for this process: where the system has them "always", the kernel
+/// backs a heap's reserved memory with whole 2 MB pages however little of each is used (160 MB of
+/// a 79-character fleet's 313 MB under mimalloc).
 pub fn limit_arenas() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+    }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 2);
