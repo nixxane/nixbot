@@ -137,13 +137,15 @@ On the server the logins are in `<folder>/data/accounts.json`, readable by your 
 encrypted** (as with `nix-export`). The control page listens on the server's `127.0.0.1` only; its token stays
 there (`nix-fleet call` reads it).
 
-While characters run on the server, this deck's **Gold storage** and **Alerts / Watchdog** settings (the Discord
-webhook, the kinds off, the watchdog) are the server's too: they are sent there on every save, after each move, and
-again when the server's differ (at most once a minute), so a change made on the server is overwritten. **Use one deck
-per server**: two decks with characters on the same server overwrite each other's settings there every minute. Saving
-never waits for the server; when the settings could not be sent, a note says so (they are saved here and sent once
-the server answers), and a nix-fleet too old for them is asked again only once it is updated. Telegram is set up on
-the server and stays its own. After the last character comes back, the server keeps the settings it had.
+While characters run on the server, this deck compares its **Gold storage** and **Alerts / Watchdog** settings (the
+Discord webhook, the kinds off, the watchdog) with the server's: after a save, after a move, and with the **Review**
+button of the note the deck shows when they differ. It never sends them without asking: the question names the server
+and each difference ("my-vps: storage CharS → Keeper, trigger 1,000,000,000 → 500,000,000"), and **Keep the
+server's** is remembered for those differences (in `server.json`). Only what differs is sent, so the server keeps
+the rest: a webhook set there stays when this deck has none, and so do the alert kinds this deck does not show. Gold
+storage is sent only when the storage character is one of the server's characters (it must run in the same
+nix-fleet as the depositors). Telegram is set up on the server and stays its own. After the last character comes
+back, the server keeps the settings it had.
 
 ## Game files
 

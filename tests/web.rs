@@ -445,7 +445,7 @@ fn settings_from_the_deck() {
     assert_eq!(s["goldStorage"]["on"], true);
     assert_eq!(s["goldStorage"]["storage"], "CharS");
     assert_eq!(s["goldStorage"]["settings"], want);
-    assert!(!nix_native::server::gold_differs(&want, &s["goldStorage"]));
+    assert!(nix_native::server::gold_changes(&want, &s["goldStorage"]["settings"]).is_empty());
 
     // Storage off: the character is no longer marked.
     let (code, body) = post_to(port, "/api/gold-storage", &json!({ "storage": "", "trigger": 5000, "keep": 1000, "items": true }).to_string(), Some(token));

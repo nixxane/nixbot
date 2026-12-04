@@ -163,6 +163,8 @@
   .box .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
   .box .actions .left { margin-right: auto; }
   .ask { z-index: 30; }
+  .svnote { font-size: 12px; color: var(--muted); padding: 6px 10px; border-bottom: 1px solid var(--border); }
+  .svnote button { font-size: 11px; padding: 1px 8px; margin-left: 4px; }
   .ask p { margin: 0; white-space: pre-wrap; font-size: 13px; }
   .box .msg { min-height: 18px; font-size: 12px; color: var(--bad); margin-top: 6px; }
   .box .list { max-height: 300px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; margin: 6px 0; }
@@ -250,7 +252,45 @@ const previewAlerts = { webhook: "", off: [6], watchdogOn: true, watchdogMinutes
   { kind: 4, text: "Automatic login gave up (refused, wrong character…)" }, { kind: 9, text: "Hunting but earning nothing (watchdog)" }] };
 const previewGold = { storage: "", trigger: 1000000000, keep: 100000000, allow: "" };
 const previewServer = { host: "", user: "", key: "", folder: "~/nixbot", port: 8787 };
+// The server's own gold storage and alert settings (server.rs review), and the answer remembered.
+const previewServerGold = { storage: "Mireva", trigger: 500000000, keep: 100000000, allow: "" };
+const previewServerAlerts = { webhook: "https://discord.com/api/webhooks/1/server", off: [], watchdogOn: true, watchdogMinutes: 10, watchdogAction: 0 };
+let previewReviewed = null;
+function previewReview() {
+  const host = previewServer.host, changes = [], n = v => Number(v).toLocaleString("en-US");
+  const word = { storage: v => v || "off", trigger: n, keep: n, allow: v => v || "any of its characters" }, label = { keep: "kept", allow: "allow list" };
+  for (const k of ["storage", "trigger", "keep", "allow"]) if (String(previewGold[k]) !== String(previewServerGold[k])) changes.push({ kind: "gold", field: k, words: `${label[k] || k} ${word[k](previewServerGold[k])} → ${word[k](previewGold[k])}` });
+  let storageNote = null;
+  const onServer = snap.accounts.filter(a => a.remote).map(a => (a.character || a.label).toLowerCase());
+  if (changes.length && previewGold.storage && !onServer.includes(previewGold.storage.toLowerCase())) {
+    const here = snap.accounts.some(a => !a.remote && (a.character || a.label).toLowerCase() === previewGold.storage.toLowerCase());
+    storageNote = `${previewGold.storage}, the storage character, ${here ? `runs on this PC, not on ${host}` : `is not one of ${host}'s characters`}: gold storage stays as ${host} has it`;
+    changes.length = 0;
+  }
+  if (previewAlerts.webhook && previewAlerts.webhook !== previewServerAlerts.webhook) changes.push({ kind: "alerts", field: "webhook", words: previewServerAlerts.webhook ? "Discord webhook: the server's → this deck's" : "Discord webhook: none → this deck's" });
+  for (const k of previewAlerts.kinds.map(k => k.kind)) {
+    const a = previewAlerts.off.includes(k), b = previewServerAlerts.off.includes(k);
+    if (a !== b) changes.push({ kind: "alerts", field: "off:" + k, words: `alert "${previewAlerts.kinds.find(x => x.kind === k).text}" ${b ? "off" : "on"} → ${a ? "off" : "on"}` });
+  }
+  if (previewAlerts.watchdogOn !== previewServerAlerts.watchdogOn) changes.push({ kind: "alerts", field: "watchdogOn", words: `watchdog ${previewServerAlerts.watchdogOn ? "on" : "off"} → ${previewAlerts.watchdogOn ? "on" : "off"}` });
+  if (previewAlerts.watchdogMinutes !== previewServerAlerts.watchdogMinutes) changes.push({ kind: "alerts", field: "watchdogMinutes", words: `watchdog after ${previewServerAlerts.watchdogMinutes} min → ${previewAlerts.watchdogMinutes} min` });
+  const fingerprint = btoa(unescape(encodeURIComponent(host + changes.map(c => c.words).join("|")))).slice(-16);
+  const ask = changes.length > 0 && !(previewReviewed?.host === host && previewReviewed.fingerprint === fingerprint && previewReviewed.choice === "keep");
+  return { host, changes, storageNote, warning: null, tooOld: false, fingerprint, ask, question: `${host}: ${changes.map(c => c.words).join(", ")}` };
+}
 async function previewInvoke(cmd, args) {
+  if (cmd === "server_settings_review") { await new Promise(r => setTimeout(r, 300)); return snap.accounts.some(a => a.remote) ? previewReview() : null; }
+  if (cmd === "server_settings_send") {
+    await new Promise(r => setTimeout(r, 500));
+    const r = previewReview();
+    if (r.fingerprint !== args.fingerprint) throw `${r.host}'s settings changed while you were deciding: nothing was sent. Review them again.`;
+    const gold = r.changes.some(c => c.kind === "gold"), alerts = r.changes.some(c => c.kind === "alerts");
+    if (gold) Object.assign(previewServerGold, { storage: previewGold.storage, trigger: previewGold.trigger, keep: previewGold.keep, allow: previewGold.allow });
+    if (alerts) Object.assign(previewServerAlerts, { off: [...previewAlerts.off], watchdogOn: previewAlerts.watchdogOn, watchdogMinutes: previewAlerts.watchdogMinutes, watchdogAction: previewAlerts.watchdogAction }, previewAlerts.webhook ? { webhook: previewAlerts.webhook } : {});
+    previewReviewed = { host: r.host, fingerprint: r.fingerprint, choice: "send" };
+    return { host: r.host, sent: [gold && "gold storage", alerts && "alert settings"].filter(Boolean).join(" and "), warning: null, storageNote: r.storageNote };
+  }
+  if (cmd === "server_settings_keep") { previewReviewed = { host: previewServer.host, fingerprint: args.fingerprint, choice: "keep" }; return; }
   if (cmd === "server_settings") return { ...previewServer, configured: !!previewServer.host, version: "0.1.0", releaseBuild: true };
   if (cmd === "save_server_settings") {
     const v = args.settings;
@@ -276,7 +316,9 @@ async function previewInvoke(cmd, args) {
       a.vps = { phase: r.phase, running: on, inWorld: on, full: true, detail: args.detail === a.id };
       if (on && r.me) Object.assign(a, { me: r.me, bot: r.bot, stats: r.stats, monsters: r.monsters, party: r.party });
     }
-    return { accounts: [...previewVps.values()] };
+    const r = previewReview();
+    const what = r.changes.some(c => c.kind === "gold") ? (r.changes.some(c => c.kind === "alerts") ? "gold storage and alert settings differ" : "gold storage settings differ") : "alert settings differ";
+    return { accounts: [...previewVps.values()], deckSettings: r.ask ? { text: `${r.host}'s ${what} from this deck's.`, review: true } : null };
   }
   if (cmd === "server_log") return { id: args.id, lines: ["16:01:02.120 E town: starting the round", "16:01:09.441 E hunting again"] };
   if (cmd === "server_action") { const r = previewVps.get(args.id); if (r) r.phase = args.action === "stop" ? "stopped" : "starting"; return { ok: true, queued: 1 }; }
@@ -479,7 +521,7 @@ function render() {
     if (!groups.has(key)) groups.set(key, [name, []]);
     groups.get(key)[1].push(a);
   }
-  if (!dragId) $("accounts").innerHTML = [...groups.values()].map(([g, list]) => {
+  if (!dragId) $("accounts").innerHTML = settingsNote() + [...groups.values()].map(([g, list]) => {
     // A group's own Start all / Stop all (one party at a time).
     const startable = list.filter(a => a.hasLogin && !a.remote && !a.running && !(snap.web || []).includes(a.id)).map(a => a.id), running = list.filter(a => a.running).map(a => a.id);
     const gbtn = (running.length ? `<button data-deposit="${esc(running.join(","))}" title="Every running character of ${esc(g)}: the next town trip now, and its gold above the keep amount to the storage character">Deposit</button>` : "") +
@@ -1190,15 +1232,18 @@ const modal = { close() { $("modal").hidden = true; $("modalbox").innerHTML = ""
 // The page's own confirm() and alert(): the macOS window (WKWebView) answers confirm() with false and shows
 // no alert(), so these ask in a box above everything else. One at a time; Escape or a click beside it cancels.
 let asking = Promise.resolve();
-function ask(text, cancel = true) {
+// `labels` ({ ok, cancel }): the buttons' words; with them, Escape or a click beside the box answers null
+// (neither), so a question with two real answers is not answered by closing it.
+function ask(text, cancel = true, labels = null) {
   const shown = asking.then(() => new Promise(done => {
-    $("askbox").innerHTML = `<p>${esc(text)}</p><div class="actions">${cancel ? "<button data-ask>Cancel</button>" : ""}<button class="primary" data-ask="ok">OK</button></div>`;
+    $("askbox").innerHTML = `<p>${esc(text)}</p><div class="actions">${cancel ? `<button data-ask>${esc(labels?.cancel || "Cancel")}</button>` : ""}<button class="primary" data-ask="ok">${esc(labels?.ok || "OK")}</button></div>`;
     $("ask").hidden = false;
     $("askbox").querySelector(".primary").focus();
     const end = ok => { $("ask").hidden = true; $("askbox").innerHTML = ""; $("ask").onclick = null; document.removeEventListener("keydown", key, true); done(ok); };
-    const key = e => { if (e.key === "Escape") { e.stopPropagation(); end(false); } };
+    const none = labels ? null : false;
+    const key = e => { if (e.key === "Escape") { e.stopPropagation(); end(none); } };
     document.addEventListener("keydown", key, true);
-    $("ask").onclick = e => { const b = e.target.closest("[data-ask]"); if (b) end(b.dataset.ask === "ok"); else if (e.target === $("ask")) end(false); };
+    $("ask").onclick = e => { const b = e.target.closest("[data-ask]"); if (b) end(b.dataset.ask === "ok"); else if (e.target === $("ask")) end(none); };
   }));
   asking = shown;
   return shown;
@@ -1315,6 +1360,7 @@ async function openServer() {
     <div class="row3"><button data-svtest>Test connection</button><button data-svsetup ${s.configured ? "" : "disabled title=\"Save the settings first\""}>Set up server</button></div>
     <div class="hint" id="sv-status" style="font-size:12px;margin-top:6px;white-space:pre-wrap"></div>
     <div class="hint" style="font-size:11px;color:var(--muted);margin-top:8px">Set up server downloads nix-fleet ${s.releaseBuild ? esc(s.version) : "(the latest release)"} from GitHub onto the server, checks it against SHA256SUMS, and runs it as the service nixbot-fleet (a user service, or a system one for root). Run it again to update. Then right-click a character, or use a group's To VPS, to move characters there; Bring back stops them there. Empty the host to turn this off.</div>
+    ${settingsNote()}
     <div class="msg" id="sv-msg"></div>
     <div class="actions"><button data-accancel>Close</button><button class="primary" data-svsave>Save</button></div>`;
   $("modal").hidden = false;
@@ -1329,9 +1375,11 @@ async function moveToVps(ids) {
   vpsBusy = true; // the question waits now, so a second click must not ask again
   if (!await ask(`Move ${names.length === 1 ? names[0] : plural(names.length, "character")} to ${snap.server}?\n\n${names.length > 1 ? names.join(", ") + "\n\n" : ""}${running ? `${plural(running, "character")} running here will leave the world first. ` : ""}${names.length === 1 ? "It then runs on the server, and this deck will not start it until you bring it back." : "They then run on the server, and this deck will not start them until you bring them back."}`)) { vpsBusy = false; return; }
   document.body.style.cursor = "progress";
-  try { const r = await invoke("server_move", { ids }); vps.at = 0; pollVps(); tell(`Moved to ${r.host}: ${r.moved.join(", ")}`); }
+  let moved = false;
+  try { const r = await invoke("server_move", { ids }); moved = true; vps.at = 0; pollVps(); tell(`Moved to ${r.host}: ${r.moved.join(", ")}`); }
   catch (err) { tell(err); }
   finally { vpsBusy = false; document.body.style.cursor = ""; if (!tauri) render(); }
+  if (moved) reviewServerSettings("move");
 }
 async function bringBack(ids) {
   if (vpsBusy || !ids.length) return;
@@ -1347,16 +1395,49 @@ async function bringBack(ids) {
 // is on the server: one call brings every character's view and the selected one's detail (events,
 // monsters, bag, and its chat while the Chat tab is open). The core puts them on the rows
 // (server::merge_status), so they show as this deck's own; a new selection asks at once.
-const vps = { at: 0, busy: false, error: "", detailFor: null, chat: false };
+const vps = { at: 0, busy: false, error: "", detailFor: null, chat: false, settings: null };
 async function pollVps(now) {
   if (vps.busy || !snap.server || !snap.accounts.some(a => a.remote) || (!now && Date.now() - vps.at < 8000)) return;
   vps.busy = true; vps.at = Date.now();
   const sel = snap.accounts.find(a => a.id === selected && a.remote && !a.running);
   vps.detailFor = sel?.id || null; vps.chat = !!sel && tab === "chat";
-  try { await invoke("server_status", { detail: vps.detailFor, chat: vps.chat }); vps.error = ""; }
+  try { const st = await invoke("server_status", { detail: vps.detailFor, chat: vps.chat }); vps.error = ""; vps.settings = st?.deckSettings || null; }
   catch (err) { vps.error = String(err); }
   vps.busy = false; render();
 }
+// Gold storage and alert settings: this deck's beside the server's. After a save, a move, or the
+// Review button, the deck asks before sending anything (naming the host and each difference);
+// "Keep the server's" is remembered for those differences. A status poll only shows a note.
+let reviewing = false;
+async function reviewServerSettings(why) {
+  if (reviewing || !snap.server || !snap.accounts.some(a => a.remote)) return;
+  reviewing = true;
+  try {
+    const r = await invoke("server_settings_review");
+    if (!r) return;
+    const notes = [r.storageNote, r.warning && `${r.host}: ${r.warning}`].filter(Boolean);
+    if (r.tooOld) { await tell(`The nix-fleet on ${r.host} is too old to compare its gold storage and alert settings with this deck's: update it (Server → Set up server). Nothing was sent.`); return; }
+    // Nothing to decide (or the player kept the server's for these very differences): only the notes.
+    if (!r.changes.length || (!r.ask && why !== "review")) { if (notes.length) await tell(notes.join("\n\n")); else if (why === "review") await tell(`${r.host} has the same gold storage and alert settings as this deck.`); return; }
+    const gold = r.changes.some(c => c.kind === "gold"), alerts = r.changes.some(c => c.kind === "alerts");
+    const what = gold && alerts ? "gold storage and alert settings" : gold ? "gold storage settings" : "alert settings";
+    const text = `${r.host}'s ${what} differ from this deck's. Send this deck's?\n\n${r.question}${notes.length ? "\n\n" + notes.join("\n\n") : ""}\n\nKeep the server's: nothing changes there, and the deck does not ask again until the settings differ in another way.`;
+    const answer = await ask(text, true, { ok: "Send mine", cancel: "Keep the server's" });
+    if (answer === null) return;
+    if (answer) {
+      const sent = await invoke("server_settings_send", { fingerprint: r.fingerprint });
+      vps.settings = null;
+      await tell(`Sent to ${sent.host}: ${sent.sent}.${sent.warning ? " " + sent.warning : ""}`);
+    } else {
+      await invoke("server_settings_keep", { fingerprint: r.fingerprint });
+      if (vps.settings?.review) vps.settings = null;
+    }
+  } catch (err) { await tell(err); }
+  finally { reviewing = false; vps.at = 0; render(); }
+}
+// The poll's note about the settings (server_status deckSettings), with its Review button.
+const settingsNote = () => !vps.settings || !snap.accounts.some(a => a.remote) ? ""
+  : `<div class="svnote">${esc(vps.settings.text)}${vps.settings.review ? ` <button data-svreview>Review</button>` : ""}</div>`;
 setInterval(pollVps, 2000);
 // Why a tab of a character on the server is empty: no answer, an older nix-fleet, or still asking.
 function serverNote(a) {
@@ -1629,13 +1710,13 @@ $("modal").addEventListener("click", async e => {
   }
   if (t.closest("[data-alsave]")) {
     const off = [...document.querySelectorAll("[data-al]")].filter(c => !c.checked).map(c => Number(c.dataset.al));
-    try { await invoke("save_alert_settings", { settings: { webhook: $("al-url").value.trim(), off } }); modal.close(); }
+    try { await invoke("save_alert_settings", { settings: { webhook: $("al-url").value.trim(), off } }); modal.close(); reviewServerSettings("save"); }
     catch (err) { $("al-msg").textContent = String(err); }
     return;
   }
   if (t.closest("[data-wdsave]")) {
     const minutes = Math.min(180, Math.max(3, Number($("wd-min").value) || 10));
-    try { await invoke("save_alert_settings", { settings: { watchdogOn: $("wd-on").checked, watchdogMinutes: minutes, watchdogAction: Number($("wd-act").value) } }); modal.close(); }
+    try { await invoke("save_alert_settings", { settings: { watchdogOn: $("wd-on").checked, watchdogMinutes: minutes, watchdogAction: Number($("wd-act").value) } }); modal.close(); reviewServerSettings("save"); }
     catch (err) { $("wd-msg").textContent = String(err); }
     return;
   }
@@ -1646,6 +1727,7 @@ $("modal").addEventListener("click", async e => {
       const r = await invoke("save_gold_settings", { settings: { storage: $("gs-name").value.trim(), trigger, keep, allow: $("gs-allow").value } });
       if (r?.warning) { $("gs-msg").textContent = `Saved, but: ${r.warning}`; return; }
       modal.close();
+      reviewServerSettings("save");
       if (settings.id && tab === "settings") loadSettings(settings.id);
     } catch (err) { $("gs-msg").textContent = String(err); }
     return;
@@ -1714,6 +1796,7 @@ document.addEventListener("click", async e => {
     if (me) save([["hunt.center", { regionId: Number(me.region), x: Number(me.x), y: Number(me.y), z: Number(me.z) }]], `hunt center (region 0x${Number(me.region).toString(16)})`);
     return;
   }
+  if (e.target.closest("[data-svreview]")) { e.stopPropagation(); if (!$("modal").hidden) modal.close(); reviewServerSettings("review"); return; }
   const tv = e.target.closest("[data-tovps],[data-fromvps]");
   if (tv) { e.stopPropagation(); return tv.dataset.tovps ? moveToVps(tv.dataset.tovps.split(",")) : bringBack(tv.dataset.fromvps.split(",")); }
   const vl = e.target.closest("[data-vpslog]");
@@ -1783,8 +1866,6 @@ document.addEventListener("click", e => {
 
 if (tauri) {
   tauri.event.listen("snapshot", e => { snap = e.payload; render(); });
-  // Gold storage / alert settings that did not reach the server (saved here; sent again later).
-  tauri.event.listen("server-note", e => tell(e.payload));
   // Closing: the characters leave the world first (a second close ends it at once).
   tauri.event.listen("closing", e => {
     const n = e.payload;

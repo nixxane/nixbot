@@ -2,7 +2,8 @@
 //! macOS and Linux): NIX Deck's Server window, "Set up server", and Move to VPS / Bring back.
 //!
 //! - Settings in `<data>/server.json` (host, SSH user, key file, remote folder, control page
-//!   port), written private. Nothing here runs until a host is set.
+//!   port, and per host the player's answer about its gold storage and alert settings:
+//!   `reviewed`), written private. Nothing here runs until a host is set.
 //! - `ssh` runs with `BatchMode=yes` (keys only, never a password prompt),
 //!   `StrictHostKeyChecking=accept-new` (the first key is remembered, a changed one refused) and
 //!   a connect timeout. It connects only to the host typed in the Server window.
@@ -122,7 +123,12 @@ pub fn save(s: &Settings) -> Result<Settings> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    crate::sys::write_private(&path, serde_json::to_string_pretty(&s)?.as_bytes()).with_context(|| format!("Cannot save {}", path.display()))?;
+    // The answers about settings differences (remember) are not the window's: they stay.
+    let mut doc = serde_json::to_value(&s)?;
+    if let Some(r) = raw_settings().remove("reviewed") {
+        doc["reviewed"] = r;
+    }
+    crate::sys::write_private(&path, serde_json::to_string_pretty(&doc)?.as_bytes()).with_context(|| format!("Cannot save {}", path.display()))?;
     Ok(s)
 }
 
@@ -477,29 +483,119 @@ pub fn merge_stock(local: &serde_json::Value, server: &serde_json::Value, names:
     json!({ "rows": pick("rows"), "characters": pick("characters") })
 }
 
-// ───────────────────── the deck's settings, sent to the server ─────────────────────
+// ───────────────────── the deck's settings and the server's ─────────────────────
+//
+// Gold storage and alert settings are set in this deck. While characters run on the server the
+// deck compares its own with the server's (the server's `/api/status?view=1`: `goldStorage.settings`
+// and `alertSettings`, the same as `GET /api/gold-storage` and `GET /api/alert-settings`) and,
+// when they differ, asks the player before sending anything, naming the host and each difference.
+// A status poll only notices a difference; it never sends. What is sent is merged field by field,
+// so the server keeps what this deck did not set: its webhook when this deck has none, the alert
+// kinds this deck does not show, the gold storage fields this deck does not know.
 
-/// Gold storage and alert settings live in this deck: when characters run on the server, they are
-/// sent there on each save, after a Move to VPS, and again when the server's differ (at most this
-/// often, so a server that keeps refusing is not asked on every poll).
-pub const SETTINGS_PUSH_EVERY: Duration = Duration::from_secs(60);
+/// The most the server's control page takes in one settings call (nix-fleet web.rs BODY_LIMIT).
+pub const SETTINGS_BODY_LIMIT: usize = 4 * 1024;
 
-/// Whether to send the settings again: never sent, or the last try is `SETTINGS_PUSH_EVERY` old.
-pub fn push_due(last_try: Option<Instant>, now: Instant) -> bool {
-    last_try.is_none_or(|t| now.saturating_duration_since(t) >= SETTINGS_PUSH_EVERY)
+/// One difference between this deck's settings and the server's, in words ("trigger 1,000,000,000 → 500,000,000").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Change {
+    /// "gold" or "alerts".
+    pub kind: &'static str,
+    /// The setting: a gold storage field, "webhook", "off:<alert kind>", or a watchdog field.
+    pub field: String,
+    pub words: String,
 }
 
-/// Whether the server's gold storage settings (its `/api/status` `goldStorage`) differ from this
-/// deck's (Fleet::gold_settings): every field the deck has, the server's unknown ones included.
-/// A server that does not send its settings (an older nix-fleet) counts as different.
-pub fn gold_differs(local: &serde_json::Value, server: &serde_json::Value) -> bool {
-    let Some(theirs) = server["settings"].as_object() else { return true };
-    local.as_object().into_iter().flatten().filter(|(k, _)| !matches!(k.as_str(), "characters" | "warning")).any(|(k, v)| theirs.get(k) != Some(v))
+/// 1000000000 → "1,000,000,000".
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn shown(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Null => "(not set)".into(),
+        serde_json::Value::String(s) if s.trim().is_empty() => "(empty)".into(),
+        serde_json::Value::String(s) => s.trim().to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// A gold storage value as the dialog names it.
+fn gold_word(field: &str, v: &serde_json::Value) -> String {
+    let text = v.as_str().map(str::trim).filter(|s| !s.is_empty());
+    match field {
+        "storage" if v.is_string() || v.is_null() => text.unwrap_or("off").to_string(),
+        "allow" if v.is_string() || v.is_null() => text.unwrap_or("any of its characters").to_string(),
+        "trigger" | "keep" if v.is_u64() => grouped(v.as_u64().unwrap_or(0)),
+        _ => shown(v),
+    }
+}
+
+/// The differences between this deck's gold storage settings (exchange::settings_json) and the
+/// server's (its gold-storage.json whole): every field this deck has; a field only the server
+/// has is the server's business. The dialog's own `characters` and `warning` are not settings.
+pub fn gold_changes(local: &serde_json::Value, server: &serde_json::Value) -> Vec<Change> {
+    let rank = |k: &str| ["storage", "trigger", "keep", "allow"].iter().position(|x| *x == k).unwrap_or(9);
+    let mut out: Vec<Change> = local
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| !matches!(k.as_str(), "characters" | "warning"))
+        .filter(|(k, v)| &server[k.as_str()] != *v)
+        .map(|(k, v)| {
+            let label = match k.as_str() {
+                "keep" => "kept",
+                "allow" => "allow list",
+                other => other,
+            };
+            Change { kind: "gold", field: k.clone(), words: format!("{label} {} → {}", gold_word(k, &server[k.as_str()]), gold_word(k, v)) }
+        })
+        .collect();
+    out.sort_by_key(|c| rank(&c.field));
+    out
+}
+
+/// What the deck sends to the server's `POST /api/gold-storage`: the server's settings with this
+/// deck's fields over them, so a field only the server has stays as it is.
+pub fn gold_body(local: &serde_json::Value, server: &serde_json::Value) -> serde_json::Value {
+    let mut doc = server.as_object().cloned().unwrap_or_default();
+    for (k, v) in local.as_object().into_iter().flatten() {
+        doc.insert(k.clone(), v.clone());
+    }
+    doc.remove("characters");
+    doc.remove("warning");
+    serde_json::Value::Object(doc)
+}
+
+/// Whether the storage character (this deck's setting) can be the server's: it must run there,
+/// in the same nix-fleet as the depositors. `rows`: the server's status rows (its characters);
+/// `here`: this deck's characters that run on this PC. Gold storage off is always fine.
+pub fn storage_check(storage: &str, host: &str, rows: &serde_json::Value, here: &[String]) -> Result<(), String> {
+    let name = storage.trim();
+    if name.is_empty() {
+        return Ok(());
+    }
+    let is = |v: &serde_json::Value| v.as_str().is_some_and(|n| n.trim().eq_ignore_ascii_case(name));
+    if rows.as_array().into_iter().flatten().any(|r| is(&r["character"]) || is(&r["label"])) {
+        return Ok(());
+    }
+    if here.iter().any(|n| n.trim().eq_ignore_ascii_case(name)) {
+        return Err(format!("{name}, the storage character, runs on this PC, not on {host}: gold storage stays as {host} has it"));
+    }
+    Err(format!("{name}, the storage character, is not one of {host}'s characters: gold storage stays as {host} has it"))
 }
 
 /// The alert settings as the deck and the server compare them (Fleet::alert_settings without the
-/// webhook): the kinds this deck shows that are off, the watchdog, and a short hash of the webhook
-/// so it is never sent back.
+/// webhook): the kinds this build shows that are off, the watchdog, and a short hash of the
+/// webhook so it is never sent back.
 pub fn alert_view(a: &serde_json::Value) -> serde_json::Value {
     use sha2::{Digest, Sha256};
     let webhook = a["webhook"].as_str().unwrap_or("").trim();
@@ -515,108 +611,211 @@ pub fn alert_view(a: &serde_json::Value) -> serde_json::Value {
     })
 }
 
-/// Whether the server's alert settings (its alert_view) differ from this deck's: the kinds off
-/// are compared only for the kinds both know (a deck and a server of different versions show
-/// different kinds, and each keeps the setting of a kind it does not show). No view from the
-/// server counts as different.
-pub fn alerts_differ(local: &serde_json::Value, server: &serde_json::Value) -> bool {
-    if !server.is_object() {
-        return true;
-    }
-    let ids = |v: &serde_json::Value, k: &str| -> Vec<u64> { v[k].as_array().into_iter().flatten().filter_map(|x| x.as_u64()).collect() };
-    let mine = ids(local, "kinds");
-    let theirs = if server["kinds"].is_array() { ids(server, "kinds") } else { mine.clone() };
-    let common = |off: Vec<u64>| -> Vec<u64> { off.into_iter().filter(|k| mine.contains(k) && theirs.contains(k)).collect() };
-    common(ids(local, "off")) != common(ids(server, "off"))
-        || ["webhookHash", "watchdogOn", "watchdogMinutes", "watchdogAction"].iter().any(|k| local[*k] != server[*k])
+fn ids(v: &serde_json::Value, k: &str) -> Vec<u64> {
+    v[k].as_array().into_iter().flatten().filter_map(|x| x.as_u64()).collect()
 }
 
-/// What the deck knows about sending its settings to the server: when it last tried each, a
-/// server whose nix-fleet is too old for them (it answered 404: not asked again until a status
-/// shows a newer one, or the deck restarts), and the last note shown (each shown once).
-#[derive(Debug, Default)]
-pub struct PushState {
-    tried: [Option<Instant>; 2],
-    too_old: Option<String>,
-    shown: Option<&'static str>,
+/// The differences between this deck's alert settings and the server's (both alert_view). An
+/// empty webhook here means "leave the server's as it is", never "remove it". The kinds off are
+/// compared only for the kinds both know (a deck and a server of different versions show
+/// different kinds, and each keeps the setting of a kind it does not show).
+pub fn alert_changes(local: &serde_json::Value, server: &serde_json::Value) -> Vec<Change> {
+    let mut out = vec![];
+    let change = |field: String, words: String| Change { kind: "alerts", field, words };
+    let (mine, theirs) = (local["webhookHash"].as_str().unwrap_or(""), server["webhookHash"].as_str().unwrap_or(""));
+    if !mine.is_empty() && mine != theirs {
+        let words = if theirs.is_empty() { "Discord webhook: none → this deck's" } else { "Discord webhook: the server's → this deck's" };
+        out.push(change("webhook".into(), words.into()));
+    }
+    let my_kinds = ids(local, "kinds");
+    let their_kinds = if server["kinds"].is_array() { ids(server, "kinds") } else { my_kinds.clone() };
+    let (my_off, their_off) = (ids(local, "off"), ids(server, "off"));
+    let on_off = |off: bool| if off { "off" } else { "on" };
+    for k in my_kinds.iter().filter(|k| their_kinds.contains(k)) {
+        let (a, b) = (my_off.contains(k), their_off.contains(k));
+        if a != b {
+            let text = crate::alerts::KINDS.iter().find(|(x, _)| u64::from(*x) == *k).map_or_else(|| format!("kind {k}"), |(_, t)| t.to_string());
+            out.push(change(format!("off:{k}"), format!("alert \"{text}\" {} → {}", on_off(b), on_off(a))));
+        }
+    }
+    let watchdog = |v: &serde_json::Value, field: &str| -> String {
+        match (field, v) {
+            ("watchdogOn", serde_json::Value::Bool(b)) => on_off(!b).to_string(),
+            ("watchdogMinutes", v) if v.is_u64() => format!("{} min", v.as_u64().unwrap_or(0)),
+            ("watchdogAction", v) if v.is_u64() => ["only tell", "turn hunting off and on", "restart the account"].get(v.as_u64().unwrap_or(9) as usize).map_or_else(|| shown(v), |s| s.to_string()),
+            _ => shown(v),
+        }
+    };
+    for (field, label) in [("watchdogOn", "watchdog"), ("watchdogMinutes", "watchdog after"), ("watchdogAction", "watchdog then")] {
+        if !local[field].is_null() && local[field] != server[field] {
+            out.push(change(field.into(), format!("{label} {} → {}", watchdog(&server[field], field), watchdog(&local[field], field))));
+        }
+    }
+    out
 }
 
-impl PushState {
-    pub const fn new() -> PushState {
-        PushState { tried: [None, None], too_old: None, shown: None }
+/// What the deck sends to the server's `POST /api/alert-settings` (Fleet::save_alert_settings
+/// changes only the fields given): only the settings that differ. The webhook only when this
+/// deck has one (in full: it travels over ssh's stdin); the kinds off as this deck has them for
+/// the kinds it shows, as the server has them for the others. Telegram stays the server's own.
+pub fn alert_patch(local: &serde_json::Value, server: &serde_json::Value) -> serde_json::Value {
+    let mine = alert_view(local);
+    let changes = alert_changes(&mine, server);
+    let mut patch = serde_json::Map::new();
+    if changes.iter().any(|c| c.field == "webhook") {
+        patch.insert("webhook".into(), serde_json::json!(local["webhook"].as_str().unwrap_or("").trim()));
     }
-
-    /// After a status poll that found the gold storage and/or alert settings different there:
-    /// the ones to send now (at most once a minute each, never to a server too old for them).
-    /// Those returned count as tried now.
-    pub fn due(&mut self, host: &str, status: &serde_json::Value, gold: bool, alerts: bool, now: Instant) -> (bool, bool) {
-        if status["goldStorage"]["settings"].is_object() {
-            self.too_old = None;
-        }
-        if self.too_old.as_deref() == Some(host) {
-            return (false, false);
-        }
-        let due = (gold && push_due(self.tried[0], now), alerts && push_due(self.tried[1], now));
-        self.trying(due.0, due.1, now);
-        due
+    if changes.iter().any(|c| c.field.starts_with("off:")) {
+        let my_kinds = ids(&mine, "kinds");
+        let mut off: Vec<u64> = ids(&mine, "off");
+        off.extend(ids(server, "off").into_iter().filter(|k| !my_kinds.contains(k)));
+        off.sort_unstable();
+        off.dedup();
+        patch.insert("off".into(), serde_json::json!(off));
     }
+    for c in changes.iter().filter(|c| c.field.starts_with("watchdog")) {
+        patch.insert(c.field.clone(), local[c.field.as_str()].clone());
+    }
+    serde_json::Value::Object(patch)
+}
 
-    /// A save or a move sends now: noted, so the poll waits a minute after it.
-    pub fn trying(&mut self, gold: bool, alerts: bool, now: Instant) {
-        if gold {
-            self.tried[0] = Some(now);
-        }
-        if alerts {
-            self.tried[1] = Some(now);
+/// This deck's settings beside the server's: what differs and can be sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Review {
+    pub host: String,
+    /// What "Send mine" would change on the server.
+    pub changes: Vec<Change>,
+    /// Why gold storage is not offered (its storage character is not on the server).
+    pub storage_note: Option<String>,
+    /// The server's own gold storage warning (its storage character does not run there).
+    pub warning: Option<String>,
+    /// The server's nix-fleet is too old to compare (no settings in its status).
+    pub too_old: bool,
+    /// The differences in short (with the webhooks' hashes): a choice is remembered for these.
+    pub fingerprint: String,
+}
+
+impl Review {
+    pub fn gold(&self) -> bool {
+        self.changes.iter().any(|c| c.kind == "gold")
+    }
+    pub fn alerts(&self) -> bool {
+        self.changes.iter().any(|c| c.kind == "alerts")
+    }
+    /// "my-vps: storage 9910 → Keeper, trigger 1,000,000,000 → 500,000,000".
+    pub fn words(&self) -> String {
+        format!("{}: {}", self.host, self.changes.iter().map(|c| c.words.as_str()).collect::<Vec<_>>().join(", "))
+    }
+}
+
+/// Compare this deck's gold storage settings (exchange::settings_json) and alert settings
+/// (Fleet::alert_settings, the webhook included) with the server's `/api/status?view=1` answer.
+/// `here`: this deck's characters that run on this PC.
+pub fn review(host: &str, local_gold: &serde_json::Value, local_alerts: &serde_json::Value, status: &serde_json::Value, here: &[String]) -> Review {
+    use sha2::{Digest, Sha256};
+    let gs = &status["goldStorage"]["settings"];
+    let av = &status["alertSettings"];
+    let warning = status["goldStorage"]["warning"].as_str().filter(|w| !w.is_empty()).map(String::from);
+    if !gs.is_object() || !av.is_object() {
+        return Review { host: host.into(), too_old: true, warning, ..Review::default() };
+    }
+    let mut changes = gold_changes(local_gold, gs);
+    let mut storage_note = None;
+    if !changes.is_empty() {
+        if let Err(why) = storage_check(local_gold["storage"].as_str().unwrap_or(""), host, &status["accounts"], here) {
+            storage_note = Some(why);
+            changes.clear();
         }
     }
+    let mine = alert_view(local_alerts);
+    changes.extend(alert_changes(&mine, av));
+    let print = serde_json::json!({ "host": host, "changes": changes, "mine": mine["webhookHash"], "theirs": av["webhookHash"] }).to_string();
+    let fingerprint = Sha256::digest(print.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect();
+    Review { host: host.into(), changes, storage_note, warning, too_old: false, fingerprint }
+}
 
-    /// Whether this server's nix-fleet answered that it is too old for the settings.
-    pub fn too_old_for(&self, host: &str) -> bool {
-        self.too_old.as_deref() == Some(host)
+/// The player's answer for one host, kept in server.json (`reviewed`): "keep" (the server's
+/// settings stay) or "send", for the differences with this fingerprint.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reviewed {
+    pub fingerprint: String,
+    pub choice: String,
+}
+
+fn raw_settings() -> serde_json::Map<String, serde_json::Value> {
+    settings_path()
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}')).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+/// The answer remembered for this host, if any.
+pub fn reviewed(host: &str) -> Option<Reviewed> {
+    raw_settings().get("reviewed").and_then(|r| r.get(host)).and_then(|v| serde_json::from_value(v.clone()).ok())
+}
+
+/// Remember the player's answer for this host's differences.
+pub fn remember(host: &str, fingerprint: &str, choice: &str) -> Result<()> {
+    let mut doc = raw_settings();
+    let reviewed = doc.entry("reviewed").or_insert_with(|| serde_json::json!({}));
+    if !reviewed.is_object() {
+        *reviewed = serde_json::json!({});
     }
+    reviewed[host] = serde_json::json!(Reviewed { fingerprint: fingerprint.into(), choice: choice.into() });
+    let path = settings_path()?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    crate::sys::write_private(&path, serde_json::to_string_pretty(&doc)?.as_bytes()).with_context(|| format!("Cannot save {}", path.display()))
+}
 
-    /// The server's answer to a push: the note to show, if any. A save the player made
-    /// (`asked`) always gets its note; the poll's tries show each kind of problem once, until a
-    /// push goes through.
-    pub fn answered(&mut self, host: &str, result: Result<(), String>, asked: bool) -> Option<String> {
-        let why = match result {
-            Ok(()) => {
-                self.shown = None;
-                return None;
-            }
-            Err(why) => why,
+/// Whether to ask the player about these differences: there are some, and they did not keep
+/// the server's for exactly these.
+pub fn should_ask(r: &Review, remembered: Option<&Reviewed>) -> bool {
+    !r.changes.is_empty() && !remembered.is_some_and(|m| m.choice == "keep" && m.fingerprint == r.fingerprint)
+}
+
+/// What a status poll shows (it never sends): a quiet note, with a Review button when there are
+/// differences to decide on. None when there is nothing to say.
+pub fn poll_note(r: &Review, remembered: Option<&Reviewed>) -> Option<serde_json::Value> {
+    let host = &r.host;
+    if r.too_old {
+        return Some(serde_json::json!({ "text": format!("Update nix-fleet on {host} (Server → Set up server) to compare its gold storage and alert settings with this deck's."), "review": false }));
+    }
+    if should_ask(r, remembered) {
+        let what = match (r.gold(), r.alerts()) {
+            (true, true) => "gold storage and alert settings differ",
+            (true, false) => "gold storage settings differ",
+            _ => "alert settings differ",
         };
-        let kind = if why.contains("(404)") {
-            self.too_old = Some(host.to_string());
-            "old"
-        } else if why.contains("(400)") {
-            "refused"
-        } else {
-            "down"
-        };
-        let first = self.shown != Some(kind);
-        self.shown = Some(kind);
-        (asked || first).then(|| push_hint(host, &why))
+        return Some(serde_json::json!({ "text": format!("{host}'s {what} from this deck's."), "review": true }));
     }
+    r.warning.as_ref().map(|w| serde_json::json!({ "text": format!("{host}: {w}"), "review": false }))
 }
 
-/// What the deck sends to the server's `/api/alert-settings`: the webhook, the kinds off and the
-/// watchdog (Fleet::save_alert_settings's fields). Telegram stays the server's own.
-pub fn alert_body(a: &serde_json::Value) -> serde_json::Value {
-    serde_json::json!({
-        "webhook": a["webhook"].as_str().unwrap_or(""), "off": alert_view(a)["off"],
-        "watchdogOn": a["watchdogOn"], "watchdogMinutes": a["watchdogMinutes"], "watchdogAction": a["watchdogAction"],
-    })
+/// A body for a settings call, refused here when the server's control page would refuse it as
+/// too large (only a long allow list makes it so).
+pub fn settings_body(host: &str, body: &serde_json::Value) -> Result<Vec<u8>, String> {
+    let bytes = body.to_string().into_bytes();
+    if bytes.len() > SETTINGS_BODY_LIMIT {
+        return Err(push_hint(host, "too large (413)"));
+    }
+    Ok(bytes)
 }
 
-/// The dialog's note when the settings could not be sent: saved here either way.
+/// Why the settings could not be sent, for the player. Nothing is sent again by itself: the
+/// note stays until the player reviews the differences again.
 pub fn push_hint(host: &str, why: &str) -> String {
     if why.contains("(404)") {
-        format!("Saved here. The nix-fleet on {host} is too old for these settings: update it (Server → Set up server).")
+        format!("Nothing was sent: the nix-fleet on {host} is too old for these settings. Update it (Server → Set up server).")
+    } else if why.contains("(413)") {
+        format!("Nothing was sent: too large for {host} (the gold storage allow list is too long). Shorten it under Gold storage.")
     } else if why.contains("(400)") {
-        format!("Saved here, but {host} refused them: {why}")
+        format!("{host} refused them: {why}")
     } else {
-        format!("Saved here. {host} could not be reached; they are sent again once it answers ({why}).")
+        format!("{host} could not be reached, nothing was sent ({why}). Review again once it answers.")
     }
 }

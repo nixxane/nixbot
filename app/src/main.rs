@@ -409,8 +409,8 @@ async fn server_move(app: AppHandle, fleet: State<'_, Arc<Fleet>>, ids: Vec<Stri
         nix_native::logfile::note(c, &format!("moved to {}", s.host));
     }
     let _ = app.emit("snapshot", snapshot_of(&app, &fleet));
-    // The server takes this deck's gold storage and alert settings (the deck's are the ones that count).
-    push_settings(&app, fleet.inner(), true, true, true);
+    // The page then compares this deck's gold storage and alert settings with the server's and
+    // asks before sending them (server_settings_review).
     Ok(serde_json::json!({ "host": s.host, "moved": b.characters }))
 }
 
@@ -535,72 +535,108 @@ async fn server_status(app: AppHandle, fleet: State<'_, Arc<Fleet>>, detail: Opt
     let got = status.as_object_mut().and_then(|o| o.remove("detail")).unwrap_or(Value::Null);
     // A server too old for the detail sends none.
     let detail = if got.is_object() { got } else { Value::Null };
-    *VPS.lock().unwrap() = Some(VpsCache { host, status: status.clone(), detail, at: Instant::now(), failed: false });
+    *VPS.lock().unwrap() = Some(VpsCache { host: host.clone(), status: status.clone(), detail, at: Instant::now(), failed: false });
     let _ = app.emit("snapshot", snapshot_of(&app, &fleet));
-    // Settings changed on the server (or never sent there): this deck's go again, at most once a
-    // minute, and not to a nix-fleet too old for them (server::PushState).
-    let gold = server::gold_differs(&nix_native::exchange::settings_json(), &status["goldStorage"]);
-    let alerts = server::alerts_differ(&server::alert_view(&fleet.alert_settings()), &status["alertSettings"]);
-    let host = VPS.lock().unwrap().as_ref().map(|c| c.host.clone()).unwrap_or_default();
-    let (gold, alerts) = SETTINGS_PUSH.lock().unwrap().due(&host, &status, gold, alerts, Instant::now());
-    if gold || alerts {
-        push_settings(&app, fleet.inner(), gold, alerts, false);
+    // The server's gold storage and alert settings beside this deck's: only a note (with a
+    // Review button) when they differ. A poll never sends them (server_settings_send does, when
+    // the player says so).
+    let review = server::review(&host, &nix_native::exchange::settings_json(), &fleet.alert_settings(), &status, &here_names());
+    let note = server::poll_note(&review, server::reviewed(&review.host).as_ref());
+    if let Some(o) = status.as_object_mut() {
+        o.insert("deckSettings".into(), note.unwrap_or(Value::Null));
     }
     Ok(status)
 }
 
-/// Sending the settings to the server: when, a server too old for them, the notes shown.
-static SETTINGS_PUSH: Mutex<server::PushState> = Mutex::new(server::PushState::new());
+/// This deck's characters that run on this PC (not on the server).
+fn here_names() -> Vec<String> {
+    let (_, away) = fleet::remote();
+    fleet::saved_accounts().unwrap_or_default().into_iter().filter(|a| !away.contains(&a.id)).map(|a| if a.character.is_empty() { a.label } else { a.character }).collect()
+}
 
-/// One push at a time, each reading the settings when its turn comes: a later save always
-/// lands after an earlier one, with what is saved then.
-static SETTINGS_PUSH_ONE: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+/// One send at a time.
+static SETTINGS_SEND_ONE: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
 
-/// The server to send the settings to: the one characters run on (remote.json), when it is the
-/// one set up here. None when no character runs on a server.
+/// The server to compare the settings with: the one characters run on (remote.json), when it is
+/// the one set up here. None when no character runs on a server.
 fn settings_server() -> Option<server::Settings> {
     let (host, ids) = fleet::remote();
     let s = server::load();
     (!ids.is_empty() && s.configured() && s.host == host).then(|| s.checked().ok()).flatten()
 }
 
-/// Send this deck's gold storage and/or alert settings, in the background, to the server where
-/// its characters run (`POST /api/gold-storage`, `/api/alert-settings`). Nothing when no
-/// character runs on a server. A problem reaches the page as a `server-note` event: always for a
-/// save or a move (`asked`), once per kind of problem for the poll's tries. Saved here either way.
-fn push_settings(app: &AppHandle, fleet: &Arc<Fleet>, gold: bool, alerts: bool, asked: bool) {
-    let (app, fleet) = (app.clone(), fleet.clone());
-    tauri::async_runtime::spawn(async move {
-        let Some(s) = settings_server() else { return };
-        let host = s.host.clone();
-        let _one = SETTINGS_PUSH_ONE.lock().await;
-        let result = if SETTINGS_PUSH.lock().unwrap().too_old_for(&host) {
-            // It answered 404 already: no ssh until a status shows a newer nix-fleet.
-            Err(format!("{host}: not found (404)"))
-        } else {
-            if asked {
-                SETTINGS_PUSH.lock().unwrap().trying(gold, alerts, Instant::now());
-            }
-            let mut calls = vec![];
-            if gold {
-                calls.push(("/api/gold-storage", nix_native::exchange::settings_json()));
-            }
-            if alerts {
-                calls.push(("/api/alert-settings", server::alert_body(&fleet.alert_settings())));
-            }
-            blocking(move || {
-                for (path, body) in calls {
-                    server::call(&s, "POST", path, body.to_string().as_bytes(), Duration::from_secs(30)).map_err(|e| format!("{e:#}"))?;
+/// The server's settings now (its status) and this deck's, compared.
+async fn fresh_review(fleet: &Arc<Fleet>) -> Result<Option<(server::Settings, server::Review, Value)>, String> {
+    let Some(s) = settings_server() else { return Ok(None) };
+    let s2 = s.clone();
+    let status = blocking(move || server::call(&s2, "GET", "/api/status?view=1", b"", Duration::from_secs(30))).await?;
+    let review = server::review(&s.host, &nix_native::exchange::settings_json(), &fleet.alert_settings(), &status, &here_names());
+    Ok(Some((s, review, status)))
+}
+
+/// After a save, a move, or the Review button: this deck's gold storage and alert settings beside
+/// the server's, for the page to ask "Send mine" / "Keep the server's". Null when no character
+/// runs on a server. `ask`: false when the player kept the server's for these very differences.
+#[tauri::command]
+async fn server_settings_review(fleet: State<'_, Arc<Fleet>>) -> Result<Value, String> {
+    let Some((_, review, _)) = fresh_review(fleet.inner()).await? else { return Ok(Value::Null) };
+    let remembered = server::reviewed(&review.host);
+    let mut v = serde_json::to_value(&review).map_err(|e| e.to_string())?;
+    v["ask"] = Value::Bool(server::should_ask(&review, remembered.as_ref()));
+    v["question"] = Value::String(review.words());
+    Ok(v)
+}
+
+/// "Send mine": the differences the player saw (`fingerprint`) go to the server, merged field by
+/// field (server::gold_body, server::alert_patch). When the server's changed in the meantime,
+/// nothing is sent and the page asks again.
+#[tauri::command]
+async fn server_settings_send(fleet: State<'_, Arc<Fleet>>, fingerprint: String) -> Result<Value, String> {
+    let _one = SETTINGS_SEND_ONE.lock().await;
+    let Some((s, review, status)) = fresh_review(fleet.inner()).await? else { return Err("No character runs on a server".into()) };
+    let host = s.host.clone();
+    if review.fingerprint != fingerprint {
+        return Err(format!("{host}'s settings changed while you were deciding: nothing was sent. Review them again."));
+    }
+    let mut calls = vec![];
+    if review.gold() {
+        let body = server::gold_body(&nix_native::exchange::settings_json(), &status["goldStorage"]["settings"]);
+        calls.push(("/api/gold-storage", "gold storage", server::settings_body(&host, &body)?));
+    }
+    if review.alerts() {
+        let body = server::alert_patch(&fleet.alert_settings(), &status["alertSettings"]);
+        calls.push(("/api/alert-settings", "alert settings", server::settings_body(&host, &body)?));
+    }
+    let h = host.clone();
+    let sent = blocking(move || {
+        let mut done: Vec<&str> = vec![];
+        let mut warning = None;
+        for (path, what, body) in calls {
+            match server::call(&s, "POST", path, &body, Duration::from_secs(30)) {
+                Ok(answer) => {
+                    warning = warning.or_else(|| answer["warning"].as_str().map(String::from));
+                    done.push(what);
                 }
-                Ok::<(), String>(())
-            })
-            .await
-        };
-        let note = SETTINGS_PUSH.lock().unwrap().answered(&host, result, asked);
-        if let Some(note) = note {
-            let _ = app.emit("server-note", note);
+                Err(e) => {
+                    let why = server::push_hint(&h, &format!("{e:#}"));
+                    let part = if done.is_empty() { String::new() } else { format!(" ({} went through)", done.join(" and ")) };
+                    return Err(format!("{why}{part}"));
+                }
+            }
         }
-    });
+        Ok::<_, String>((done.join(" and "), warning))
+    })
+    .await?;
+    let _ = server::remember(&host, &fingerprint, "send");
+    Ok(serde_json::json!({ "host": host, "sent": sent.0, "warning": sent.1, "storageNote": review.storage_note }))
+}
+
+/// "Keep the server's": remembered for these differences, so the deck does not ask again until
+/// they change.
+#[tauri::command]
+fn server_settings_keep(fingerprint: String) -> Result<(), String> {
+    let host = settings_server().map(|s| s.host).ok_or("No character runs on a server")?;
+    server::remember(&host, &fingerprint, "keep").map_err(|e| format!("{e:#}"))
 }
 
 /// The last lines of a character's log on the server (today's), for its Log tab.
@@ -925,12 +961,9 @@ fn alert_settings(fleet: State<Arc<Fleet>>) -> Value {
     fleet.alert_settings()
 }
 
-/// Saved here, then sent to the server in the background when characters run there (push_settings).
 #[tauri::command]
-fn save_alert_settings(app: AppHandle, fleet: State<Arc<Fleet>>, settings: Value) -> Result<Value, String> {
-    let v = fleet.save_alert_settings(&settings).map_err(|e| format!("{e:#}"))?;
-    push_settings(&app, fleet.inner(), false, true, true);
-    Ok(v)
+fn save_alert_settings(fleet: State<Arc<Fleet>>, settings: Value) -> Result<Value, String> {
+    fleet.save_alert_settings(&settings).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -938,12 +971,9 @@ fn gold_settings(fleet: State<Arc<Fleet>>) -> Value {
     fleet.gold_settings()
 }
 
-/// Saved here, then sent to the server in the background when characters run there (push_settings).
 #[tauri::command]
-fn save_gold_settings(app: AppHandle, fleet: State<Arc<Fleet>>, settings: Value) -> Result<Value, String> {
-    let v = fleet.save_gold_settings(&settings).map_err(|e| format!("{e:#}"))?;
-    push_settings(&app, fleet.inner(), true, false, true);
-    Ok(v)
+fn save_gold_settings(fleet: State<Arc<Fleet>>, settings: Value) -> Result<Value, String> {
+    fleet.save_gold_settings(&settings).map_err(|e| format!("{e:#}"))
 }
 
 /// "Deposit gold now" for these accounts (exchange.rs): the names asked.
@@ -1057,7 +1087,7 @@ fn main() {
             let cache = ctx.app_handle().state::<GameFiles>().cache.clone();
             std::thread::spawn(move || responder.respond(pack_mirror::respond(&cache, &request)));
         })
-        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, add_login_characters, reorder, update_info, save_update_settings, install_update_now, tipjar_shown, open_kofi, server_settings, save_server_settings, server_test, server_setup, server_move, server_bring_back, server_status, server_action, server_log, game_files, game_files_download, game_files_pause, game_files_remove])
+        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, add_login_characters, reorder, update_info, save_update_settings, install_update_now, tipjar_shown, open_kofi, server_settings, save_server_settings, server_test, server_setup, server_move, server_bring_back, server_status, server_settings_review, server_settings_send, server_settings_keep, server_action, server_log, game_files, game_files_download, game_files_pause, game_files_remove])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(format!("NIX Deck {}", update::current()))
