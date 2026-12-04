@@ -484,15 +484,18 @@ pub(crate) fn status_from(snap: &Value, ids: &[String], started: Instant, with_v
 
 /// Gold storage (exchange.rs): the settings, and whether the storage character runs in this
 /// process. A depositor announces its amount in this process only, so a storage character run
-/// anywhere else (the PC's deck, another runner) refuses every deposit.
+/// anywhere else (the PC's deck, another runner) refuses every deposit. `settings`: the file
+/// whole, fields this build does not know included, so NIX Deck can tell whether its own differ.
 fn gold_storage_status(gold: &nix_native::exchange::GoldSettings, rows: &[Value]) -> Value {
+    let settings = nix_native::exchange::settings_json();
     if !gold.on() {
-        return json!({ "on": false });
+        return json!({ "on": false, "settings": settings });
     }
     let here = rows.iter().any(|r| r["goldStorage"] == true);
     json!({
         "on": true, "storage": gold.storage, "trigger": gold.trigger, "keep": gold.keep, "inThisProcess": here,
         "warning": if here { Value::Null } else { json!(storage_warning(&gold.storage)) },
+        "settings": settings,
     })
 }
 

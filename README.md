@@ -135,7 +135,17 @@ computer's `ssh` (built into Windows 10/11, macOS and Linux) with a key: no pass
 A character never runs in both places: a moved one is listed in `remote.json` and this deck refuses to start it.
 On the server the logins are in `<folder>/data/accounts.json`, readable by your server user only but **not
 encrypted** (as with `nix-export`). The control page listens on the server's `127.0.0.1` only; its token stays
-there (`nix-fleet call` reads it). Gold storage, alert and Telegram settings are not moved: set them up there.
+there (`nix-fleet call` reads it).
+
+While characters run on the server, this deck compares its **Gold storage** and **Alerts / Watchdog** settings (the
+Discord webhook, the kinds off, the watchdog) with the server's: after a save, after a move, and with the **Review**
+button of the note the deck shows when they differ. It never sends them without asking: the question names the server
+and each difference ("my-vps: storage CharS → Keeper, trigger 1,000,000,000 → 500,000,000"), and **Keep the
+server's** is remembered for those differences (in `server.json`). Only what differs is sent, so the server keeps
+the rest: a webhook set there stays when this deck has none, and so do the alert kinds this deck does not show. Gold
+storage is sent only when the storage character is one of the server's characters (it must run in the same
+nix-fleet as the depositors). Telegram is set up on the server and stays its own. After the last character comes
+back, the server keeps the settings it had.
 
 ## Game files
 

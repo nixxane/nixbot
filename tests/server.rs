@@ -125,6 +125,15 @@ fn settings_file() {
     assert!(dir.join("server.json").exists());
     assert!(server::save(&settings("bad host", "~/nixbot")).is_err());
     assert_eq!(server::load().host, "vps-a", "a refused save changes nothing");
+    // The answers about a server's settings differences: remembered per host, kept by a save of the window.
+    assert_eq!(server::reviewed("vps-a"), None);
+    server::remember("vps-a", "00aa", "keep").unwrap();
+    server::remember("vps-b", "11bb", "send").unwrap();
+    assert_eq!(server::load(), saved, "the window's settings are untouched");
+    server::save(&Settings { user: "deploy".into(), ..saved.clone() }).unwrap();
+    assert_eq!(server::load().user, "deploy");
+    assert_eq!(server::reviewed("vps-a"), Some(server::Reviewed { fingerprint: "00aa".into(), choice: "keep".into() }));
+    assert_eq!(server::reviewed("vps-b").unwrap().choice, "send");
     let off = server::save(&settings("", "~/nixbot")).unwrap();
     assert!(!off.configured() && !server::load().configured());
     let _ = std::fs::remove_dir_all(&dir);
@@ -252,4 +261,188 @@ fn call_failures_in_words() {
     let refused = server::call_failure(&s, &output(Some(1), "nix-fleet: nix-fleet does not answer on 127.0.0.1:7430 (is the service running?)"));
     assert!(refused.starts_with("vps-a: nix-fleet does not answer"), "{refused}");
     assert!(server::call_failure(&s, &output(Some(255), "Permission denied (publickey).")).contains("refused the key"));
+}
+
+/// The server's status (`/api/status?view=1`) as the deck compares it: its gold storage
+/// settings, its alert settings (without the webhook) and its characters.
+fn server_status(gold: Value, alerts: &Value, rows: Value) -> Value {
+    json!({ "goldStorage": { "on": gold["storage"] != "", "settings": gold }, "alertSettings": server::alert_view(alerts), "accounts": rows })
+}
+
+const HOOK_A: &str = "https://discord.com/api/webhooks/1/abc";
+const HOOK_B: &str = "https://discord.com/api/webhooks/2/def";
+
+fn alerts(webhook: &str, off: Value) -> Value {
+    json!({ "webhook": webhook, "off": off, "watchdogOn": true, "watchdogMinutes": 10, "watchdogAction": 0 })
+}
+
+/// Gold storage: what differs, in the words the question uses; the dialog's character list and
+/// a field only the server has are not differences.
+#[test]
+fn gold_storage_differences_in_words() {
+    let local = json!({ "storage": "Keeper", "trigger": 500_000_000u64, "keep": 1000, "allow": "CharA, CharB", "characters": ["Here"] });
+    let same = json!({ "storage": "Keeper", "trigger": 500_000_000u64, "keep": 1000, "allow": "CharA, CharB", "future": 1 });
+    assert!(server::gold_changes(&local, &same).is_empty());
+    let theirs = json!({ "storage": "CharS", "trigger": 1_000_000_000u64, "keep": 1000, "allow": "" });
+    let words: Vec<String> = server::gold_changes(&local, &theirs).into_iter().map(|c| c.words).collect();
+    assert_eq!(words, ["storage CharS → Keeper", "trigger 1,000,000,000 → 500,000,000", "allow list any of its characters → CharA, CharB"]);
+    let off = json!({ "storage": "", "trigger": 500_000_000u64, "keep": 1000, "allow": "CharA, CharB" });
+    assert_eq!(server::gold_changes(&off, &same)[0].words, "storage Keeper → off");
+    let mut dropped = same.clone();
+    dropped.as_object_mut().unwrap().remove("keep");
+    assert_eq!(server::gold_changes(&local, &dropped)[0].words, "kept (not set) → 1,000", "a field the server dropped");
+}
+
+/// What "Send mine" sends for gold storage: the server's settings with this deck's over them.
+#[test]
+fn gold_storage_merged_not_replaced() {
+    let local = json!({ "storage": "Keeper", "trigger": 5000, "keep": 1000, "allow": "", "characters": ["Here"], "warning": "x" });
+    let theirs = json!({ "storage": "CharS", "trigger": 9000, "keep": 1000, "allow": "CharA", "future": true });
+    assert_eq!(server::gold_body(&local, &theirs), json!({ "storage": "Keeper", "trigger": 5000, "keep": 1000, "allow": "", "future": true }));
+    assert_eq!(server::gold_body(&local, &Value::Null)["storage"], "Keeper");
+}
+
+/// The storage character must be one of the server's characters, else gold storage is not sent.
+#[test]
+fn storage_character_on_the_server() {
+    let rows = json!([{ "id": "a", "label": "bank", "character": "CharS" }, { "id": "b", "label": "LabelOnly", "character": null }]);
+    assert!(server::storage_check("chars", "vps-a", &rows, &[]).is_ok(), "the name in any case");
+    assert!(server::storage_check("LabelOnly", "vps-a", &rows, &[]).is_ok());
+    assert!(server::storage_check("", "vps-a", &rows, &[]).is_ok(), "gold storage off");
+    let here = server::storage_check("Keeper", "vps-a", &rows, &["Keeper".into()]).unwrap_err();
+    assert!(here.contains("runs on this PC") && here.contains("stays as vps-a has it"), "{here}");
+    let nowhere = server::storage_check("Keeper", "vps-a", &rows, &[]).unwrap_err();
+    assert!(nowhere.contains("is not one of vps-a's characters"), "{nowhere}");
+    assert!(server::storage_check("Keeper", "vps-a", &Value::Null, &[]).is_err());
+}
+
+/// Alerts: the webhook is compared by a hash that never carries it; an empty webhook here leaves
+/// the server's; kinds only one side knows are left out.
+#[test]
+fn alert_differences_and_webhook() {
+    let a = alerts(HOOK_A, json!([6, 0, 6, 200]));
+    let v = server::alert_view(&a);
+    assert_eq!(v["off"], json!([0, 6]));
+    assert_eq!(v["webhookHash"].as_str().unwrap().len(), 16);
+    assert!(!v.to_string().contains("abc"), "{v}");
+    assert!(server::alert_changes(&v, &v).is_empty());
+
+    // This deck has no webhook, the server has one: not a difference, never "removed".
+    let none = server::alert_view(&alerts("", json!([0, 6])));
+    assert!(server::alert_changes(&none, &v).is_empty());
+    assert_eq!(server::alert_changes(&v, &none)[0].words, "Discord webhook: none → this deck's");
+    let other = server::alert_view(&alerts(HOOK_B, json!([0, 6])));
+    assert_eq!(server::alert_changes(&v, &other)[0].words, "Discord webhook: the server's → this deck's");
+
+    // Kinds off, both directions, and the watchdog in words.
+    let mut theirs = server::alert_view(&alerts(HOOK_A, json!([6])));
+    theirs["watchdogMinutes"] = json!(20);
+    theirs["watchdogAction"] = json!(2);
+    let words: Vec<String> = server::alert_changes(&v, &theirs).into_iter().map(|c| c.words).collect();
+    assert_eq!(words, ["alert \"A character died\" on → off", "watchdog after 20 min → 10 min", "watchdog then restart the account → only tell"]);
+
+    // A newer server: a kind this deck does not have, off there. An older one lacking kind 6.
+    let kinds: Vec<u64> = v["kinds"].as_array().unwrap().iter().filter_map(Value::as_u64).collect();
+    let mut newer = v.clone();
+    newer["kinds"] = json!(kinds.iter().copied().chain([250]).collect::<Vec<_>>());
+    newer["off"] = json!([0, 6, 250]);
+    assert!(server::alert_changes(&v, &newer).is_empty());
+    let mut older = v.clone();
+    older["kinds"] = json!(kinds.iter().copied().filter(|k| *k != 6).collect::<Vec<_>>());
+    older["off"] = json!([0]);
+    assert!(server::alert_changes(&v, &older).is_empty());
+}
+
+/// What "Send mine" sends for alerts: only what differs, so the server keeps the rest.
+#[test]
+fn alert_settings_merged_field_by_field() {
+    let mine = alerts(HOOK_A, json!([0, 6]));
+    assert_eq!(server::alert_patch(&mine, &server::alert_view(&mine)), json!({}), "nothing differs, nothing sent");
+    // The server has another webhook and the watchdog off: those two go, nothing else.
+    let mut theirs = server::alert_view(&alerts(HOOK_B, json!([0, 6])));
+    theirs["watchdogOn"] = json!(false);
+    assert_eq!(server::alert_patch(&mine, &theirs), json!({ "webhook": HOOK_A, "watchdogOn": true }));
+    // No webhook here: the server's stays (no "webhook" field at all, so it is not cleared).
+    let bare = alerts("", json!([0]));
+    let patch = server::alert_patch(&bare, &theirs);
+    assert!(patch.get("webhook").is_none(), "{patch}");
+    // The kinds off: this deck's for the kinds it shows, the server's for a kind only it has.
+    let mut newer = server::alert_view(&alerts(HOOK_A, json!([0, 6])));
+    newer["kinds"] = json!(newer["kinds"].as_array().unwrap().iter().cloned().chain([json!(250)]).collect::<Vec<_>>());
+    newer["off"] = json!([0, 6, 250]);
+    assert_eq!(server::alert_patch(&alerts(HOOK_A, json!([0])), &newer), json!({ "off": [0, 250] }));
+}
+
+/// The whole comparison: storage character checked, the server's warning passed on, an older
+/// nix-fleet told apart, the question naming the host and each difference.
+#[test]
+fn review_of_the_servers_settings() {
+    let rows = json!([{ "character": "CharS" }, { "character": "Keeper" }]);
+    let theirs = json!({ "storage": "CharS", "trigger": 1_000_000_000u64, "keep": 100_000_000u64, "allow": "" });
+    let mine = json!({ "storage": "Keeper", "trigger": 500_000_000u64, "keep": 100_000_000u64, "allow": "" });
+    let status = server_status(theirs.clone(), &alerts(HOOK_A, json!([])), rows.clone());
+    let r = server::review("my-vps", &mine, &alerts("", json!([])), &status, &[]);
+    assert!(r.gold() && !r.alerts() && !r.too_old && r.storage_note.is_none());
+    assert_eq!(r.words(), "my-vps: storage CharS → Keeper, trigger 1,000,000,000 → 500,000,000");
+    assert_eq!(r.fingerprint.len(), 16);
+    assert_eq!(server::review("my-vps", &mine, &alerts("", json!([])), &status, &[]).fingerprint, r.fingerprint, "the same differences");
+    let other = server::review("my-vps", &json!({ "storage": "Keeper", "trigger": 400_000_000u64, "keep": 100_000_000u64, "allow": "" }), &alerts("", json!([])), &status, &[]);
+    assert_ne!(other.fingerprint, r.fingerprint);
+
+    // The storage character runs on this PC: gold storage is not offered, and the note says why.
+    let away = server_status(theirs.clone(), &alerts(HOOK_A, json!([])), json!([{ "character": "CharS" }]));
+    let r2 = server::review("my-vps", &mine, &alerts(HOOK_B, json!([])), &away, &["Keeper".into()]);
+    assert!(!r2.gold() && r2.alerts(), "{r2:?}");
+    assert!(r2.storage_note.as_deref().unwrap().contains("runs on this PC"));
+
+    // The server's own warning (its storage character is not run there) is passed on.
+    let mut warned = status.clone();
+    warned["goldStorage"]["warning"] = json!("gold storage character CharS is not run by this nix-fleet: deposits are refused");
+    let r3 = server::review("my-vps", &theirs, &alerts("", json!([])), &warned, &[]);
+    assert!(r3.changes.is_empty());
+    assert!(server::poll_note(&r3, None).unwrap()["text"].as_str().unwrap().contains("deposits are refused"));
+
+    // An older nix-fleet sends no settings.
+    let old = server::review("my-vps", &mine, &alerts("", json!([])), &json!({ "goldStorage": { "on": false } }), &[]);
+    assert!(old.too_old && old.changes.is_empty());
+    assert!(server::poll_note(&old, None).unwrap()["text"].as_str().unwrap().contains("Update nix-fleet on my-vps"));
+}
+
+/// A status poll only notices: a note and a Review button. "Keep the server's" is remembered for
+/// those very differences; "Send mine" is not a reason to send again on a poll.
+#[test]
+fn a_poll_never_sends() {
+    let status = server_status(json!({ "storage": "", "trigger": 9000, "keep": 1000, "allow": "" }), &alerts(HOOK_A, json!([])), json!([]));
+    let mine = json!({ "storage": "", "trigger": 5000, "keep": 1000, "allow": "" });
+    let r = server::review("my-vps", &mine, &alerts("", json!([])), &status, &[]);
+    let note = server::poll_note(&r, None).unwrap();
+    assert_eq!(note, json!({ "text": "my-vps's gold storage settings differ from this deck's.", "review": true }), "a note, nothing else");
+    let keep = server::Reviewed { fingerprint: r.fingerprint.clone(), choice: "keep".into() };
+    assert!(!server::should_ask(&r, Some(&keep)));
+    assert_eq!(server::poll_note(&r, Some(&keep)), None);
+    let sent = server::Reviewed { fingerprint: r.fingerprint.clone(), choice: "send".into() };
+    assert!(server::should_ask(&r, Some(&sent)), "the same difference back after a send: asked, not sent");
+    assert_eq!(server::poll_note(&r, Some(&sent)).unwrap()["review"], true);
+    let stale = server::Reviewed { fingerprint: "0000000000000000".into(), choice: "keep".into() };
+    assert!(server::should_ask(&r, Some(&stale)), "new differences are asked about");
+    let same = server::review("my-vps", &json!({ "storage": "", "trigger": 9000, "keep": 1000, "allow": "" }), &alerts("", json!([])), &status, &[]);
+    assert!(same.changes.is_empty() && server::poll_note(&same, None).is_none());
+}
+
+/// Too large for the control page (4 KiB): refused here and by the server (413) with words
+/// that say why; nothing is tried again by itself.
+#[test]
+fn settings_too_large() {
+    let long = json!({ "storage": "Keeper", "trigger": 5000, "keep": 1000, "allow": "CharName, ".repeat(500) });
+    let e = server::settings_body("vps.example", &long).unwrap_err();
+    assert!(e.contains("too large") && e.contains("allow list is too long"), "{e}");
+    assert!(server::settings_body("vps.example", &json!({ "storage": "Keeper" })).is_ok());
+    let from_server = server::push_hint("vps.example", "vps.example: payload too large (413)");
+    assert!(from_server.contains("allow list is too long") && !from_server.contains("could not be reached"), "{from_server}");
+    let old = server::push_hint("vps.example", "vps.example: not found (404)");
+    assert!(old.contains("too old") && old.contains("Update it"), "{old}");
+    let down = server::push_hint("vps.example", "ssh: connect timed out");
+    assert!(down.contains("could not be reached") && down.contains("nothing was sent"), "{down}");
+    let refused = server::push_hint("vps.example", "vps.example: That is not a character name. (400)");
+    assert!(refused.contains("refused them") && refused.contains("not a character name"), "{refused}");
 }

@@ -370,3 +370,127 @@ fn accounts_api_add_and_remove() {
     drop(_child);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// NIX Deck's gold storage and alert settings sent to the server (`/api/gold-storage`,
+/// `/api/alert-settings`): with the token only, checked as the deck's dialogs check them, the
+/// storage character's bot settings marked, fields this build does not know kept, and the webhook
+/// never sent back.
+#[test]
+fn settings_from_the_deck() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("web-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("headless").join("profiles")).unwrap();
+    let rows = json!([{ "Id": "ssssssssssss", "Label": "keeper", "Group": "", "Character": "CharS", "Server": "",
+                        "LoginProtected": sys::plain("login-s@example.test"), "PasswordProtected": sys::plain("pw-s") }]);
+    std::fs::write(dir.join("accounts.json"), rows.to_string()).unwrap();
+    private(&dir.join("accounts.json"));
+    let profile = dir.join("headless").join("profiles").join(format!("{}.json", hex("CharS")));
+    std::fs::write(&profile, r#"{"character":"CharS","profile":{"x":1}}"#).unwrap();
+    let token = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    std::fs::write(dir.join("web-token"), token).unwrap();
+    private(&dir.join("web-token"));
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let child = Command::new(env!("CARGO_BIN_EXE_nix-fleet"))
+        .args(["run", "--paused", "--data", dir.to_str().unwrap(), "--api", "http://127.0.0.1:9/api", "--web", &format!("127.0.0.1:{port}")])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut child = Kill(child);
+    let until = Instant::now() + Duration::from_secs(20);
+    while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(Instant::now() < until, "the page never came up");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let host = format!("127.0.0.1:{port}");
+    let file = dir.join("gold-storage.json");
+
+    // Nothing set yet: gold storage off, its (default) settings in the status.
+    let (_, _, body) = get(port, "/api/status", &host, Some(token));
+    let s: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(s["goldStorage"]["on"], false);
+    assert_eq!(s["goldStorage"]["settings"]["storage"], "");
+
+    // The token is required; what the deck's dialog would refuse is refused here, and nothing is saved.
+    let good = json!({ "storage": " CharS ", "trigger": 5000, "keep": 1000, "allow": "CharA, CharB", "items": true, "keepFree": 20, "characters": ["Local"] });
+    assert_eq!(post_to(port, "/api/gold-storage", &good.to_string(), None).0, 401);
+    for bad in [json!({ "storage": "CharS", "trigger": 100, "keep": 100 }), json!({ "storage": "a,b" }), json!(["CharS"])] {
+        let (code, body) = post_to(port, "/api/gold-storage", &bad.to_string(), Some(token));
+        assert_eq!(code, 400, "{bad} → {body}");
+    }
+    assert_eq!(post_to(port, "/api/gold-storage", "not json", Some(token)).0, 400);
+    assert!(!file.exists());
+    assert_eq!(get(port, "/api/gold-storage", &host, Some(token)).0, 200);
+    assert_eq!(http(port, &format!("DELETE /api/gold-storage HTTP/1.1\r\nHost: {host}\r\nX-Nixdeck-Token: {token}\r\n\r\n")).0, 405);
+
+    // Saved as the deck's dialog saves it, through `nix-fleet call` as the deck sends it: the
+    // storage character marked in its bot settings, unknown fields (a newer deck's) kept.
+    let (ok, out, err) = call(&dir, "POST", "/api/gold-storage", &good.to_string());
+    assert!(ok, "{err}");
+    let answer: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(answer["storage"], "CharS");
+    assert!(answer.get("characters").is_none(), "{answer}");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let want = json!({ "storage": "CharS", "trigger": 5000, "keep": 1000, "allow": "CharA, CharB", "items": true, "keepFree": 20 });
+    assert_eq!(saved, want);
+    let p: Value = serde_json::from_str(&std::fs::read_to_string(&profile).unwrap()).unwrap();
+    assert_eq!(p["profile"]["goldStorage"]["on"], true, "{p}");
+    assert_eq!(p["profile"]["x"], 1);
+    let (_, _, body) = get(port, "/api/gold-storage", &host, Some(token));
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), want);
+    let (_, _, body) = get(port, "/api/status?view=1", &host, Some(token));
+    let s: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(s["goldStorage"]["on"], true);
+    assert_eq!(s["goldStorage"]["storage"], "CharS");
+    assert_eq!(s["goldStorage"]["settings"], want);
+    assert!(nix_native::server::gold_changes(&want, &s["goldStorage"]["settings"]).is_empty());
+
+    // Storage off: the character is no longer marked.
+    let (code, body) = post_to(port, "/api/gold-storage", &json!({ "storage": "", "trigger": 5000, "keep": 1000, "items": true }).to_string(), Some(token));
+    assert_eq!(code, 200, "{body}");
+    let p: Value = serde_json::from_str(&std::fs::read_to_string(&profile).unwrap()).unwrap();
+    assert_eq!(p["profile"]["goldStorage"]["on"], false, "{p}");
+
+    // Alert settings: the webhook goes in, never out.
+    let webhook = "https://discord.com/api/webhooks/123/secret-part";
+    let alerts = json!({ "webhook": webhook, "off": [0, 6], "watchdogOn": false, "watchdogMinutes": 20, "watchdogAction": 1, "telegram": "ignored" });
+    assert_eq!(post_to(port, "/api/alert-settings", &alerts.to_string(), None).0, 401);
+    let (code, body) = post_to(port, "/api/alert-settings", &json!({ "webhook": "https://example.test/hook" }).to_string(), Some(token));
+    assert_eq!(code, 400, "{body}");
+    let (code, body) = post_to(port, "/api/alert-settings", &alerts.to_string(), Some(token));
+    assert_eq!(code, 200, "{body}");
+    assert!(!body.contains("secret-part"), "{body}");
+    let local = json!({ "webhook": webhook, "off": [6, 0], "watchdogOn": false, "watchdogMinutes": 20, "watchdogAction": 1 });
+    let view: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(view, nix_native::server::alert_view(&local));
+    for path in ["/api/alert-settings", "/api/status?view=1"] {
+        let (code, _, body) = get(port, path, &host, Some(token));
+        assert_eq!(code, 200);
+        assert!(!body.contains("secret-part"), "{path}: {body}");
+    }
+    let (_, _, body) = get(port, "/api/status?view=1", &host, Some(token));
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["alertSettings"], view);
+    let settings = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+    assert!(settings.contains("\"WatchdogMinutes\": 20"), "{settings}");
+
+    // The journal: what was saved, never the webhook.
+    #[cfg(unix)]
+    {
+        let pid = child.0.id().to_string();
+        assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+        let until = Instant::now() + Duration::from_secs(60);
+        while child.0.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < until, "SIGTERM did not stop it");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let mut out = String::new();
+        child.0.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+        assert!(out.contains("gold storage settings saved (storage CharS)") && out.contains("gold storage settings saved (storage off)"), "{out}");
+        assert!(out.contains("alert settings saved (webhook set, 2 kind(s) off, watchdog off)"), "{out}");
+        assert!(!out.contains("secret-part") && !out.contains(token), "{out}");
+    }
+    drop(child);
+    let _ = std::fs::remove_dir_all(&dir);
+}
