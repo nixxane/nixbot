@@ -985,13 +985,13 @@ struct Parts {
 
 impl Parts {
     fn line(&self, view: &RefView, rows: [usize; 5], big: &BigFrame) -> String {
-        // Holders of a part: every view reading it, plus one when it is the cache's newest.
+        // Each row is one copy in the process; a view holds a pointer to it.
         let held = refs::constants_held();
-        let holders = view.entry.iter().map(Arc::strong_count).chain(view.stream.iter().map(|l| Arc::strong_count(&l.refs))).max().unwrap_or(0);
+        let (shared, all, most) = view.sharing();
         format!(
-            "memory parts: entry frame {} B · opcode 14: {} frames, {} B · largest frame {} B · reference rows besides the references file: objs {} items {} skills {} magic {} icons {} · entry tables {}, streamed layers {}, most-shared part held {}x · process: {} parts, {} rows · frames over {} KB: {}, let go {}{}",
+            "memory parts: entry frame {} B · opcode 14: {} frames, {} B · largest frame {} B · reference rows besides the references file: objs {} items {} skills {} magic {} icons {} · {} of {} rows shared with another character, most-shared row held {}x · process: {} pool entries, {} rows · frames over {} KB: {}, let go {}{}",
             self.entry, self.op14, self.op14_bytes, self.largest, rows[0], rows[1], rows[2], rows[3], rows[4],
-            view.entry.len(), view.stream.len(), holders, held.0, held.1,
+            shared, all, most, held.0, held.1,
             BIG_FRAME >> 10, big.seen, big.released, if big.holding() { ", one held" } else { "" }
         )
     }

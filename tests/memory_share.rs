@@ -1,4 +1,4 @@
-//! Memory per character in the fleet: entry and opcode 14 reference rows shared by digest, the
+//! Memory per character in the fleet: entry and opcode 14 reference rows shared row by row, the
 //! WebSocket read buffer let go after a big frame, the chat kept short, the status publishing only
 //! the lines its readers show.
 
@@ -7,40 +7,34 @@ use std::sync::{Arc, Weak};
 use futures_util::{SinkExt, StreamExt};
 use nix_native::{
     client::{self, BigFrame, Chat},
-    refs::{self, Digest, RefView, Refs, ShareCache},
+    refs::{self, ItemRef, Pool, RefView},
     world::ChatLine,
 };
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
-fn d(n: u8) -> Digest {
-    [n; 32]
-}
-
 #[test]
-fn same_digest_shares_one_value_and_the_last_drop_frees_it() {
-    let mut cache: ShareCache<String> = ShareCache::default();
-    let a = cache.get_or_insert_with(d(1), || "a".to_string());
-    let a2 = cache.get_or_insert_with(d(1), || panic!("made again"));
-    assert!(Arc::ptr_eq(&a, &a2), "same digest, same value");
-    let b = cache.get_or_insert_with(d(2), || "b".to_string());
-    assert!(!Arc::ptr_eq(&a, &b), "another digest, another value");
-    assert_eq!((a.as_str(), b.as_str()), ("a", "b"));
-
-    // `a` is no longer the newest: its last holders' drop frees it.
-    let weak_a: Weak<String> = Arc::downgrade(&a);
+fn a_pool_shares_one_row_by_name_and_sweeps_dead_entries() {
+    let mut pool: Pool<str> = Pool::default();
+    let a = pool.intern(1, || Arc::from("a"));
+    let a2 = pool.intern(1, || panic!("made again"));
+    assert!(Arc::ptr_eq(&a, &a2), "same name, same row");
+    let b = pool.intern(2, || Arc::from("b"));
+    assert!(!Arc::ptr_eq(&a, &b));
+    let weak_a: Weak<str> = Arc::downgrade(&a);
     drop((a, a2));
     assert!(weak_a.upgrade().is_none(), "freed with its last holder");
-    assert!(cache.get(&d(1)).is_none());
-    let a3 = cache.get_or_insert_with(d(1), || "a again".to_string());
-    assert_eq!(a3.as_str(), "a again", "made anew when asked again");
+    assert_eq!(&*pool.intern(1, || Arc::from("a again")), "a again", "made anew when asked again");
 
-    // The newest stays for a character that enters after the others left.
+    // Rows no one holds any more do not pile up: the pool sweeps them as it grows.
+    let kept: Vec<Arc<str>> = (0..3000u128).map(|i| pool.intern(1000 + i, || Arc::from(format!("kept {i}")))).collect();
+    for i in 0..20_000u128 {
+        drop(pool.intern(100_000 + i, || Arc::from("passing")));
+    }
+    let (entries, live) = pool.held();
+    assert_eq!(live, kept.len() + 1, "the kept rows and b");
+    assert!(entries < 2 * (kept.len() + 1) + 4096, "{entries} entries for {live} live rows");
     drop(b);
-    let c = cache.get_or_insert_with(d(3), || "c".to_string());
-    drop(c);
-    assert_eq!(cache.get(&d(3)).as_deref().map(String::as_str), Some("c"), "the newest is kept");
-    assert!(cache.get(&d(2)).is_none(), "b was dropped and is not the newest");
 }
 
 fn bootstrap(tag: u32, held_item: u32) -> Value {
@@ -48,44 +42,39 @@ fn bootstrap(tag: u32, held_item: u32) -> Value {
         "protocolVersion": 2, "nativeResult": 1,
         "character": { "name": format!("Char{tag}") },
         "refObjSnapshot": [{ "refObjId": tag, "kind": "monster", "tidWord": 1, "name": format!("Mob{tag}"), "level": 3 }],
-        "refItemSnapshot": [{ "refObjId": held_item, "typeFlags": 2284, "name": format!("Held{held_item}"), "codename": "ITEM_X", "icon": "x.ddj" }],
-        "magicOptionSnapshot": [{ "paramId": tag, "optionName": "MATTR_STR" }],
+        "refItemSnapshot": [{ "refObjId": held_item, "typeFlags": 2284, "name": format!("Held{held_item}"), "codename": "ITEM_X", "icon": format!("x{tag}.ddj") }],
+        "magicOptionSnapshot": [{ "paramId": tag, "optionName": format!("MATTR_STR_{tag}") }],
     })
 }
 
-/// A view sees the rows of a later cache insert only through its own layers: one more, unrelated
-/// entry makes sure the parts a test looks at are not the cache's newest.
-fn not_newest() {
-    let filler = json!({ "refObjSnapshot": [{ "refObjId": 1, "name": format!("filler {:?}", std::thread::current().id()) }] });
-    RefView::new(refs::empty()).add_entry(&filler);
-}
-
 #[test]
-fn identical_entry_tables_are_shared_and_a_different_one_is_not() {
-    // Ids of this test only (the cache is the process's).
-    let (a, b, c) = (RefView::new(refs::empty()), RefView::new(refs::empty()), RefView::new(refs::empty()));
-    let (mut a, mut b, mut c) = (a, b, c);
+fn identical_entry_rows_are_shared_and_a_different_one_is_not() {
+    // Ids and names of this test only (the pools are the process's).
+    let (mut a, mut b, mut c) = (RefView::new(refs::empty()), RefView::new(refs::empty()), RefView::new(refs::empty()));
     a.add_entry(&bootstrap(910_001, 920_001));
     b.add_entry(&bootstrap(910_001, 920_001));
     c.add_entry(&bootstrap(910_001, 920_002));
-    assert_eq!(a.entry.len(), 3, "objects, items, magic options");
-    for i in 0..3 {
-        assert!(Arc::ptr_eq(&a.entry[i], &b.entry[i]), "table {i} shared by identical entries");
-    }
-    assert!(Arc::ptr_eq(&a.entry[0], &c.entry[0]) && Arc::ptr_eq(&a.entry[2], &c.entry[2]), "the same monsters and options are shared");
-    assert!(!Arc::ptr_eq(&a.entry[1], &c.entry[1]), "the items one character holds stay its own");
+    // Every row of identical entries is one copy.
+    assert!(Arc::ptr_eq(&a.objs[&910_001], &b.objs[&910_001]));
+    assert!(Arc::ptr_eq(&a.items[&920_001], &b.items[&920_001]));
+    assert!(Arc::ptr_eq(&a.icons[&920_001], &b.icons[&920_001]));
+    assert!(Arc::ptr_eq(&a.magic[&910_001], &b.magic[&910_001]));
+    // The entry that holds another item still shares the rows that are the same, its icon included.
+    assert!(Arc::ptr_eq(&a.objs[&910_001], &c.objs[&910_001]) && Arc::ptr_eq(&a.magic[&910_001], &c.magic[&910_001]));
+    assert!(Arc::ptr_eq(&a.icons[&920_001], &c.icons[&920_002]), "one icon path, one string");
+    assert!(!Arc::ptr_eq(&a.items[&920_001], &c.items[&920_002]), "a different row stays its own");
     assert_eq!(a.item(920_001).map(|i| &*i.name), Some("Held920001"));
     assert!(c.item(920_001).is_none());
     assert_eq!(c.item(920_002).map(|i| &*i.name), Some("Held920002"));
-    assert_eq!((a.obj(910_001).map(|o| o.level), a.magic(910_001), a.icon(920_001)), (Some(3), Some("MATTR_STR"), Some("x.ddj")));
+    assert_eq!((a.obj(910_001).map(|o| o.level), a.magic(910_001), a.icon(920_001)), (Some(3), Some("MATTR_STR_910001"), Some("x910001.ddj")));
+    assert_eq!(a.sharing(), (4, 4, 3), "each row is held by another view too, the object by all three");
 
-    not_newest();
-    let shared_items: Weak<Refs> = Arc::downgrade(&a.entry[1]);
-    let own_items: Weak<Refs> = Arc::downgrade(&c.entry[1]);
+    let shared_item: Weak<ItemRef> = Arc::downgrade(&a.items[&920_001]);
+    let own_item: Weak<ItemRef> = Arc::downgrade(&c.items[&920_002]);
     drop(a);
-    assert!(shared_items.upgrade().is_some(), "b still reads it");
+    assert!(shared_item.upgrade().is_some(), "b still reads it");
     drop((b, c));
-    assert!(shared_items.upgrade().is_none() && own_items.upgrade().is_none(), "freed when the last view leaves");
+    assert!(shared_item.upgrade().is_none() && own_item.upgrade().is_none(), "freed when the last view leaves");
 }
 
 fn op14(ids: &[(u32, &str)]) -> Vec<u8> {
@@ -96,30 +85,35 @@ fn op14(ids: &[(u32, &str)]) -> Vec<u8> {
 #[test]
 fn streamed_rows_are_shared_and_read_in_arrival_order() {
     let frames: Vec<Vec<u8>> = (0..7u32).map(|i| op14(&[(930_000 + i, &format!("shop {i}")), (930_100, &format!("repeated {i}"))])).collect();
+    let entry = json!({ "refItemSnapshot": [{ "refObjId": 930_100, "name": "from the entry" }, { "refObjId": 930_200, "name": "entry only" }] });
     let mut a = RefView::new(refs::empty());
     let mut b = RefView::new(refs::empty());
-    a.add_entry(&json!({ "refItemSnapshot": [{ "refObjId": 930_100, "name": "from the entry" }, { "refObjId": 930_200, "name": "entry only" }] }));
-    b.add_entry(&json!({ "refItemSnapshot": [{ "refObjId": 930_100, "name": "from the entry" }, { "refObjId": 930_200, "name": "entry only" }] }));
+    a.add_entry(&entry);
+    b.add_entry(&entry);
     for f in &frames {
-        assert!(a.add_stream(f) && b.add_stream(f));
+        assert!(a.add_stream(f));
     }
-    // Seven frames: layers of 4, 2 and 1 frames.
-    assert_eq!(a.stream.iter().map(|l| l.level).collect::<Vec<_>>(), vec![2, 1, 0]);
-    for (x, y) in a.stream.iter().zip(&b.stream) {
-        assert!(Arc::ptr_eq(&x.refs, &y.refs), "the same frames, the same parsed rows");
+    // Another character gets the same rows in other frames, in another order: still one copy each.
+    for f in frames.iter().rev() {
+        assert!(b.add_stream(f));
     }
+    b.add_stream(&frames[6]);
     for i in 0..7 {
         assert_eq!(a.item(930_000 + i).map(|r| r.name.to_string()), Some(format!("shop {i}")));
+        assert!(Arc::ptr_eq(&a.items[&(930_000 + i)], &b.items[&(930_000 + i)]));
     }
     // A later frame's row wins over an earlier one and over the entry's; the entry's own rows stay.
     assert_eq!(a.item(930_100).map(|r| &*r.name), Some("repeated 6"));
+    assert!(Arc::ptr_eq(&a.items[&930_100], &b.items[&930_100]));
     assert_eq!(a.item(930_200).map(|r| &*r.name), Some("entry only"));
+    // A row of this view alone is read before the shared ones.
+    a.local.items.insert(930_100, ItemRef { name: "local".into(), ..(*a.items[&930_100]).clone() });
+    assert_eq!(a.item(930_100).map(|r| &*r.name), Some("local"));
     // Something that is not a frame of rows adds nothing.
     assert!(!a.add_stream(b"not json") && !a.add_stream(br#"{"version":2,"items":[]}"#));
-    assert_eq!(a.stream.len(), 3);
-    // Item rows read besides the references file, counted in each part: 2 from the entry, then
-    // 5, 3 and 2 in the stream's layers (the repeated row is in each).
-    assert_eq!(a.own_rows()[1], 2 + 5 + 3 + 2);
+    // Item rows read besides the references file: 7 shop rows, the repeated one, the entry's own,
+    // and the local one.
+    assert_eq!(a.own_rows()[1], 7 + 1 + 1 + 1);
 }
 
 #[test]

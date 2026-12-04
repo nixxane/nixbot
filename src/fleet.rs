@@ -1306,7 +1306,9 @@ impl Fleet {
             .collect();
         let in_world = rows.iter().filter(|r| r["phase"] == "world" && r["running"] == true).count();
         // Reference rows the running characters read besides the references file (as if each had
-        // its own), the rows this process holds for them (shared), and the largest frame received.
+        // its own), the rows this process holds for them (one copy of each distinct row), the row
+        // pool's entries (refPartsHeld: live rows plus dead ones not yet swept), and the largest
+        // frame received.
         let (mut ref_rows, mut largest) = (0, 0);
         for r in running.values().filter(|r| !r.task.is_finished()) {
             let l = r.live.lock().unwrap();
