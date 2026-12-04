@@ -29,7 +29,7 @@ fn a_snapshot_row_for_the_deck() {
 }
 
 /// The memory report of status.json: the process, the collision windows (in memory, built since the
-/// start, seconds spent building) and, where the allocator tells (glibc), its heap.
+/// start, seconds spent building, the heap they hold) and, where the allocator tells (glibc), its heap.
 #[tokio::test]
 async fn the_snapshot_reports_windows_and_heap() {
     let dir = std::env::current_dir().unwrap().join("out").join("test-data").join("status-memory");
@@ -38,7 +38,7 @@ async fn the_snapshot_reports_windows_and_heap() {
     std::env::set_var("NIXDECK_DATA_DIR", &dir);
     let fleet = nix_native::fleet::Fleet::new("https://example.invalid").unwrap();
     let m = &fleet.snapshot()["memory"];
-    for key in ["workingSetMB", "privateMB", "windows", "windowsBuilt", "windowBuildS"] {
+    for key in ["workingSetMB", "privateMB", "windows", "windowsBuilt", "windowBuildS", "windowsMB"] {
         assert!(m[key].is_number(), "{key}: {m}");
     }
     let glibc = cfg!(all(target_os = "linux", target_env = "gnu"));

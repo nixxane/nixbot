@@ -118,6 +118,11 @@ impl BoxIndex {
         BoxIndex { x0, z0, size, nx, nz, buckets, boxes }
     }
 
+    /// The heap its buckets and boxes hold.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.buckets.capacity() * std::mem::size_of::<Vec<u32>>() + self.buckets.iter().map(|b| b.capacity() * 4).sum::<usize>() + self.boxes.capacity() * 32
+    }
+
     fn slot(v: f64, o: f64, size: f64, n: usize) -> usize {
         (((v - o) / size).floor().max(0.0) as usize).min(n - 1)
     }
@@ -568,11 +573,23 @@ impl Clipper {
                 });
             }
         }
+        links.shrink_to_fit();
         Ok(Clipper { index: BoxIndex::new(boxes), objects, links, memory: Memory::default() })
     }
 
     pub fn object_count(&self) -> usize {
         self.objects.len()
+    }
+
+    /// The heap of (its placements, its broad phase and links); the meshes are shared and not counted.
+    pub(crate) fn heap_bytes(&self) -> (usize, usize) {
+        let placements = self.objects.capacity() * std::mem::size_of::<Placement>()
+            + self
+                .objects
+                .iter()
+                .map(|p| p.terrain_cells.as_ref().map_or(0, |v| v.capacity() * 32) + p.terrain_index.heap_bytes() + p.links.capacity() * std::mem::size_of::<Link>())
+                .sum::<usize>();
+        (placements, self.index.heap_bytes() + self.links.capacity() * std::mem::size_of::<RegionLink>())
     }
 
     /// (links, largest mesh cells, largest mesh edges) for diagnostics.
@@ -615,7 +632,7 @@ impl<'a> View<'a> {
         if !(0..=255).contains(&rx) || !(0..=127).contains(&rz) {
             return None;
         }
-        self.p.grids.get(&(rx - sector_x(self.origin()), rz - sector_y(self.origin())))
+        self.p.grids.get(&(rx - sector_x(self.origin()), rz - sector_y(self.origin()))).map(|g| &**g)
     }
 
     /// clipper.ts cell.

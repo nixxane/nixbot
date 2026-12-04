@@ -30,10 +30,15 @@ use crate::{
 /// A window nobody holds stays this long after its last use: a character crossing a border and
 /// back, hunters moving between neighbouring regions, a corridor check that comes back. A fleet of
 /// 80 used some 60 regions in 100 s with half of them occupied: kept only by count (12), it built
-/// about 30 windows a minute.
-const KEEP_FOR: Duration = Duration::from_secs(5 * 60);
-/// At most this many windows kept unheld (the longest unused go first). A window that somebody
-/// holds is never lost: `live` finds it while it is held.
+/// about 30 windows a minute. Kept 5 minutes it built some 4.5 a minute (810 in 3 hours, 46 s of
+/// building), but half of the 60 windows in memory were held by nobody, each 1 to 2 MB of
+/// collision and up to some 10 MB more with its graph and what its searches remember. Two minutes
+/// still covers the border crossed and crossed back and the hunter next door; the windows let go
+/// sooner are built again in some 60 ms each.
+const KEEP_FOR: Duration = Duration::from_secs(2 * 60);
+/// At most this many windows kept (the longest unused go first). The held ones count too (they are
+/// the most recently used), so this is not lowered with KEEP_FOR: a fleet holds some 30 at once.
+/// A window that somebody holds is never lost: `live` finds it while it is held.
 const KEPT_WINDOWS: usize = 64;
 /// Builds at the same moment (downloads, large parses): the peak memory of building does not grow
 /// with the fleet.
@@ -99,6 +104,20 @@ pub fn window_counts() -> (usize, u64, u64) {
         w.live.len()
     };
     (live, BUILT.load(std::sync::atomic::Ordering::Relaxed), BUILD_MS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// An estimate of the heap the collision windows in memory hold (status.json's memory), a grid
+/// two windows share counted once.
+pub fn windows_bytes() -> usize {
+    let held: Vec<Arc<Product>> = windows().lock().unwrap().live.values().filter_map(Weak::upgrade).collect();
+    let mut grids = HashSet::new();
+    held.iter()
+        .map(|p| {
+            let b = p.heap_bytes();
+            let own: usize = p.grids.values().filter(|g| grids.insert(Arc::as_ptr(g))).map(|g| g.heap_bytes()).sum();
+            b.total() - b.grids + crate::nav::table_bytes(&p.grids) + own
+        })
+        .sum()
 }
 
 /// The collision window around `region`, built once and shared while it is in use
@@ -1221,7 +1240,21 @@ impl Coarse {
             g.cell_nodes.extend(c);
         }
         g.cell_start.push(g.cell_nodes.len() as u32);
+        // The node columns grew by pushing (up to twice what they hold); the graph is kept as long
+        // as its window.
+        g.y.shrink_to_fit();
+        g.at.shrink_to_fit();
+        g.off.shrink_to_fit();
+        g.next.shrink_to_fit();
         g
+    }
+
+    fn heap_bytes(&self) -> usize {
+        self.cells.capacity() * std::mem::size_of::<Vec<u32>>()
+            + self.cells.iter().map(|c| c.capacity() * 4).sum::<usize>()
+            + (self.cell_start.capacity() + self.cell_nodes.capacity() + self.y.capacity() + self.area.capacity()) * 4
+            + (self.at.capacity() + self.off.capacity()) * 8
+            + self.next.capacity() * 32
     }
 
     fn nodes_at(&self, c: usize) -> &[u32] {
@@ -1637,6 +1670,27 @@ impl Memory {
     pub(crate) fn size(&self) -> (usize, usize, usize) {
         let f = self.failures.lock().unwrap();
         (f.len(), f.iter().map(Failure::places).sum(), self.moves.len())
+    }
+
+    /// An estimate of the heap of (moves, failures, the graph and its bad moves).
+    pub(crate) fn heap_bytes(&self) -> (usize, usize, usize) {
+        use crate::nav::table_bytes;
+        let moves = self.moves.shards.iter().map(|s| table_bytes(&s.lock().unwrap())).sum();
+        let failures = {
+            let f = self.failures.lock().unwrap();
+            f.capacity() * std::mem::size_of::<Failure>()
+                + f.iter()
+                    .map(|e| {
+                        e.avoid.capacity() * std::mem::size_of::<Avoid>()
+                            + match &e.told {
+                                Told::Start(_) => 0,
+                                Told::Places(x) => x.keys.capacity() * (std::mem::size_of::<Key>() + 1),
+                            }
+                    })
+                    .sum::<usize>()
+        };
+        let graph = self.graph.get().map_or(0, Coarse::heap_bytes) + self.bad_moves.lock().unwrap().capacity() * 9;
+        (moves, failures, graph)
     }
 }
 

@@ -14,7 +14,7 @@
 
 use std::{
     collections::{BinaryHeap, HashMap, HashSet},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -295,6 +295,63 @@ pub(crate) struct Grid {
     pub(crate) plane_heights: Option<Vec<f32>>,
 }
 
+impl Grid {
+    /// The same columns, bit for bit (heights compared by their bits: a window's answers do not
+    /// change for sharing another's grid).
+    fn same(&self, o: &Grid) -> bool {
+        let bits = |a: &Option<Vec<f32>>, b: &Option<Vec<f32>>| match (a, b) {
+            (Some(a), Some(b)) => a.iter().map(|f| f.to_bits()).eq(b.iter().map(|f| f.to_bits())),
+            (None, None) => true,
+            _ => false,
+        };
+        self.count == o.count
+            && self.blocked == o.blocked
+            && self.cells == o.cells
+            && self.plane_types == o.plane_types
+            && bits(&self.heights, &o.heights)
+            && bits(&self.plane_heights, &o.plane_heights)
+    }
+
+    /// The heap its columns hold.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.blocked.capacity()
+            + self.cells.capacity() * 4
+            + self.heights.as_ref().map_or(0, |v| v.capacity() * 4)
+            + self.plane_types.as_ref().map_or(0, |v| v.capacity())
+            + self.plane_heights.as_ref().map_or(0, |v| v.capacity() * 4)
+    }
+}
+
+/// An estimate of the heap one window holds, by part (from the lengths and capacities of what it
+/// keeps; hash tables counted at their capacity plus a control byte a slot). The object meshes are
+/// shared by every window (nav's mesh cache) and not counted.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct WindowBytes {
+    /// The 3x3 regions' tile and height grids.
+    pub grids: usize,
+    pub walls: usize,
+    pub buckets: usize,
+    /// The clipper's placed objects (with their terrain registrations and broad phases).
+    pub placements: usize,
+    /// The clipper's placement broad phase and its region links.
+    pub clip_index: usize,
+    /// What the searches remember: moves, failures, the graph, graph moves that did not walk.
+    pub moves: usize,
+    pub failures: usize,
+    pub graph: usize,
+}
+
+impl WindowBytes {
+    pub fn total(&self) -> usize {
+        self.grids + self.walls + self.buckets + self.placements + self.clip_index + self.moves + self.failures + self.graph
+    }
+}
+
+/// A hash table's heap at its capacity (entries plus a control byte each).
+pub(crate) fn table_bytes<K, V>(m: &HashMap<K, V>) -> usize {
+    m.capacity() * (std::mem::size_of::<(K, V)>() + 1)
+}
+
 fn f32s(b: &[u8]) -> Vec<f32> {
     b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
 }
@@ -392,7 +449,8 @@ struct Wall {
 pub struct Product {
     pub region: u16,
     pub serial: u64,
-    pub(crate) grids: HashMap<(i32, i32), Grid>,
+    /// By offset from `region`; shared with the other windows that cover the same region.
+    pub(crate) grids: HashMap<(i32, i32), Arc<Grid>>,
     walls: Vec<Wall>,
     buckets: HashMap<(i32, i32), Vec<u32>>,
     /// The client's movement clipper over the same load (None when its data was refused).
@@ -447,6 +505,9 @@ struct Caches {
     catalog: tokio::sync::OnceCell<Arc<HashMap<String, Vec<CatalogRow>>>>,
     resources: Mutex<HashMap<String, Arc<ResourceIndex>>>,
     meshes: Mutex<HashMap<String, Option<Arc<Mesh>>>>,
+    /// A region's grid by region while some window holds it: the windows of neighbouring regions
+    /// cover mostly the same regions (a window spans 3x3), and each would hold its own copy.
+    grids: Mutex<HashMap<u16, Weak<Grid>>>,
     serial: Mutex<u64>,
 }
 
@@ -463,6 +524,7 @@ fn caches() -> &'static Caches {
         catalog: tokio::sync::OnceCell::new(),
         resources: Mutex::new(HashMap::new()),
         meshes: Mutex::new(HashMap::new()),
+        grids: Mutex::new(HashMap::new()),
         serial: Mutex::new(0),
     })
 }
@@ -604,17 +666,15 @@ pub(crate) async fn build_window(assets: &Assets, region: u16) -> Result<Product
                 (None, None, None)
             }
         };
-        grids.insert(
-            (row.dx, row.dz),
-            Grid {
-                blocked: grid_bytes(&row.blocked_tiles, TILES * TILES)?,
-                cells: grid_bytes(&row.tile_cell_ids, TILES * TILES * 4)?.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect(),
-                count: row.cells.count,
-                heights,
-                plane_types,
-                plane_heights,
-            },
-        );
+        let grid = Grid {
+            blocked: grid_bytes(&row.blocked_tiles, TILES * TILES)?,
+            cells: grid_bytes(&row.tile_cell_ids, TILES * TILES * 4)?.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect(),
+            count: row.cells.count,
+            heights,
+            plane_types,
+            plane_heights,
+        };
+        grids.insert((row.dx, row.dz), shared_grid((((sz + row.dz) << 8) | (sx + row.dx)) as u16, grid));
         let tcells = terrain_cells(row)?;
         let rects = terrain_rects(row).unwrap_or_else(|e| {
             clip_error.get_or_insert(e.to_string());
@@ -677,6 +737,9 @@ pub(crate) async fn build_window(assets: &Assets, region: u16) -> Result<Product
             }
         }
     }
+    // Kept as long as the window: without the room they grew into by pushing.
+    walls.shrink_to_fit();
+    objects.shrink_to_fit();
     let clip = match clip_error {
         None => match crate::clip::Clipper::new(region, objects) {
             Ok(c) => Some(c),
@@ -706,6 +769,27 @@ pub(crate) async fn build_window(assets: &Assets, region: u16) -> Result<Product
         *s
     };
     Ok(Product { region, serial, grids, walls, buckets, clip, clip_error })
+}
+
+/// The grid of `region` another window holds if it is the same, else this one (kept for the next).
+fn shared_grid(region: u16, grid: Grid) -> Arc<Grid> {
+    let mut g = caches().grids.lock().unwrap();
+    if let Some(held) = g.get(&region).and_then(Weak::upgrade) {
+        if held.same(&grid) {
+            return held;
+        }
+    }
+    g.retain(|_, w| w.strong_count() > 0);
+    let grid = Arc::new(grid);
+    g.insert(region, Arc::downgrade(&grid));
+    grid
+}
+
+/// The regions whose grids some window holds (tests).
+pub fn grids_held() -> usize {
+    let mut g = caches().grids.lock().unwrap();
+    g.retain(|_, w| w.strong_count() > 0);
+    g.len()
 }
 
 async fn mesh_for(assets: &Assets, indices: &[Arc<ResourceIndex>], path: &str) -> Result<Option<Arc<Mesh>>> {
@@ -1068,5 +1152,72 @@ impl Product {
 
     pub fn wall_count(&self) -> usize {
         self.walls.len()
+    }
+
+    /// The regions this window covers (its own and the neighbours published).
+    pub fn regions(&self) -> Vec<u16> {
+        let (x, z) = ((self.region & 255) as i32, (self.region >> 8) as i32);
+        self.grids.keys().map(|(dx, dz)| (((z + dz) << 8) | (x + dx)) as u16).collect()
+    }
+
+    /// This window and `other` hold one copy of `region`'s grid (tests).
+    pub fn same_grid(&self, other: &Product, region: u16) -> bool {
+        let at = |p: &Product| p.grids.get(&((region & 255) as i32 - (p.region & 255) as i32, (region >> 8) as i32 - (p.region >> 8) as i32)).cloned();
+        matches!((at(self), at(other)), (Some(a), Some(b)) if Arc::ptr_eq(&a, &b))
+    }
+
+    /// An estimate of the heap this window holds, by part (see `WindowBytes`); its grids are
+    /// counted whole, also those it shares with other windows.
+    pub fn heap_bytes(&self) -> WindowBytes {
+        let mut b = WindowBytes {
+            grids: table_bytes(&self.grids) + self.grids.values().map(|g| g.heap_bytes()).sum::<usize>(),
+            walls: self.walls.capacity() * std::mem::size_of::<Wall>(),
+            buckets: table_bytes(&self.buckets) + self.buckets.values().map(|v| v.capacity() * 4).sum::<usize>(),
+            ..Default::default()
+        };
+        if let Some(c) = &self.clip {
+            (b.placements, b.clip_index) = c.heap_bytes();
+            (b.moves, b.failures, b.graph) = c.memory.heap_bytes();
+        }
+        b
+    }
+}
+
+#[cfg(test)]
+mod grid_sharing {
+    use super::*;
+
+    fn grid(blocked: u8, height: f32) -> Grid {
+        Grid { blocked: vec![blocked; TILES * TILES], cells: vec![0; TILES * TILES], count: 1, heights: Some(vec![height; 97 * 97]), plane_types: None, plane_heights: None }
+    }
+
+    // Regions no other test builds a window for (the cache is the process's).
+    const A: u16 = 0x7f01;
+    const B: u16 = 0x7f03;
+
+    #[test]
+    fn the_same_grid_is_held_once_while_held() {
+        let first = shared_grid(A, grid(0, 1.0));
+        let second = shared_grid(A, grid(0, 1.0));
+        assert!(Arc::ptr_eq(&first, &second), "one copy for two windows");
+        // Different contents (another version of the data): its own copy.
+        let other = shared_grid(A, grid(1, 1.0));
+        assert!(!Arc::ptr_eq(&first, &other));
+        // Heights the same by value but not by bits are not the same grid.
+        let zero = shared_grid(B, grid(0, 0.0));
+        let negative = shared_grid(B, grid(0, -0.0));
+        assert!(!Arc::ptr_eq(&zero, &negative));
+    }
+
+    #[test]
+    fn a_grid_nobody_holds_goes() {
+        const C: u16 = 0x7f05;
+        let first = shared_grid(C, grid(0, 2.0));
+        let weak = Arc::downgrade(&first);
+        drop(first);
+        assert!(weak.upgrade().is_none(), "the cache does not keep it");
+        let again = shared_grid(C, grid(0, 2.0));
+        assert_eq!(Arc::strong_count(&again), 1, "built anew, held by its window alone");
+        assert!(caches().grids.lock().unwrap().get(&C).is_some_and(|w| w.strong_count() == 1));
     }
 }

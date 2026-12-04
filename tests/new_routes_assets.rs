@@ -81,8 +81,9 @@ pub fn navdata_cached(area: &str) -> bool {
     here
 }
 
+/// out/asset-cache, or the folder `NIX_ASSET_CACHE` names (a cache kept elsewhere).
 pub fn cache_dir() -> PathBuf {
-    root().join("out").join("asset-cache")
+    std::env::var_os("NIX_ASSET_CACHE").map(PathBuf::from).unwrap_or_else(|| root().join("out").join("asset-cache"))
 }
 
 fn gunzip(b: &[u8]) -> Option<Vec<u8>> {
