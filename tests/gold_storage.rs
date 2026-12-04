@@ -967,3 +967,15 @@ fn nothing_it_may_store_keeps_items_closed_and_a_settings_change_tries_again() {
     k.serve(150);
     assert_eq!(exchange::keeper_free("VaultNone", k.t), Some(5));
 }
+
+#[test]
+fn an_empty_keep_free_from_the_deck_is_the_default_and_0_stays_0() {
+    let d = GoldSettings::default().keep_free;
+    assert_eq!(d, 12);
+    for v in [serde_json::Value::Null, serde_json::json!(""), serde_json::json!("x")] {
+        assert_eq!(GoldSettings::from_json(&serde_json::json!({ "storage": "Vault", "keepFree": v })).keep_free, d, "{v:?}");
+    }
+    assert_eq!(GoldSettings::from_json(&serde_json::json!({ "storage": "Vault" })).keep_free, d);
+    assert_eq!(GoldSettings::from_json(&serde_json::json!({ "storage": "Vault", "keepFree": 0 })).keep_free, 0);
+    assert_eq!(GoldSettings::from_json(&serde_json::json!({ "storage": "Vault", "keepFree": 5 })).keep_free, 5);
+}

@@ -1642,9 +1642,11 @@ $("modal").addEventListener("click", async e => {
   }
   if (t.closest("[data-gssave]")) {
     const trigger = Number($("gs-trigger").value), keep = Number($("gs-keep").value);
+    // An empty or invalid field saves no value: the default (12), not 0 (0 turns the warehouse trip off).
+    const keepFree = v => { const t = v.trim(), n = Number(t); return t !== "" && Number.isInteger(n) && n >= 0 ? n : null; };
     if (!Number.isSafeInteger(trigger) || !Number.isSafeInteger(keep) || keep < 0 || trigger <= keep) { $("gs-msg").textContent = "Whole numbers, with the trigger above the amount kept."; return; }
     try {
-      const r = await invoke("save_gold_settings", { settings: { storage: $("gs-name").value.trim(), trigger, keep, allow: $("gs-allow").value, keepFree: Number($("gs-keepfree").value) } });
+      const r = await invoke("save_gold_settings", { settings: { storage: $("gs-name").value.trim(), trigger, keep, allow: $("gs-allow").value, keepFree: keepFree($("gs-keepfree").value) } });
       if (r?.warning) { $("gs-msg").textContent = `Saved, but: ${r.warning}`; return; }
       modal.close();
       if (settings.id && tab === "settings") loadSettings(settings.id);
