@@ -240,8 +240,12 @@ pub struct Bot {
     pub(crate) storage_point: Option<Pos>,
     pub(crate) storage_move: Option<Instant>,
     pub(crate) storage_noted: bool,
-    /// Gold storage with items, the storage character: it said its bag is full.
+    /// Gold storage with items, the storage character: it said its bag is full; its warehouse
+    /// trip and what it carried then; the settings last seen (a change retries a closed warehouse).
     pub(crate) keeper_full_noted: bool,
+    pub(crate) keeper_round: Option<Round>,
+    pub(crate) keeper_carried: Vec<(u8, u32, u32)>,
+    pub(crate) keeper_seen: Option<(bool, u64)>,
     pub storage_mode: bool,
 }
 
@@ -471,6 +475,9 @@ impl Bot {
             storage_move: None,
             storage_noted: false,
             keeper_full_noted: false,
+            keeper_round: None,
+            keeper_carried: vec![],
+            keeper_seen: None,
             storage_mode: false,
             last_home: None,
             warned_no_potions: false,
@@ -631,7 +638,7 @@ impl Bot {
         let gold = self.gold_settings(now);
         self.storage_mode = self.profile.storage_on || gold.is_storage(&w.me.name);
         if self.storage_mode {
-            return self.storage_tick(w, refs, &gold, now);
+            return self.storage_tick(w, refs, nav, &gold, now);
         }
         if crate::exchange::take_ask(&w.me.name) {
             self.ask_deposit(&gold);
@@ -2601,6 +2608,46 @@ impl Bot {
 
     // ───────────── gold storage (exchange.rs) ─────────────
 
+    /// The storage character's warehouse trip, one tick (a town round at the warehouse only). With
+    /// the bag still short of room afterwards it takes no more items; gold goes on.
+    fn keeper_trip(&mut self, w: &World, refs: &RefView, nav: Option<&Product>, gold: &crate::exchange::GoldSettings, now: Instant) -> Vec<Frame> {
+        let mut out = vec![];
+        let mut log = vec![];
+        let frame = {
+            let rules = ItemRules { settings: &self.profile.town, by_item: &self.profile.pickup.rules };
+            let c = Ctx { w, refs, nav, s: &self.profile.town, rules, now };
+            self.keeper_round.as_mut().and_then(|r| r.tick(&c, &mut log))
+        };
+        for l in log {
+            self.event(l);
+        }
+        out.extend(self.round_frame(frame));
+        if self.keeper_round.as_ref().and_then(|r| r.ended()).is_none() {
+            return out;
+        }
+        let full = self.keeper_round.take().is_some_and(|r| r.storage_full());
+        let gone: Vec<(String, u32)> = std::mem::take(&mut self.keeper_carried)
+            .into_iter()
+            .filter(|(k, r, q)| w.bag.get(k).is_none_or(|s| s.ref_id != *r || s.qty.max(1) != *q))
+            .map(|(_, r, q)| (refs.item(r).map(|i| i.name.to_string()).unwrap_or_else(|| format!("item {r}")), q))
+            .collect();
+        if !gone.is_empty() {
+            let n = gone.len();
+            self.event(format!("gold storage: stored {n} item{} at its warehouse ({})", if n == 1 { "" } else { "s" }, crate::exchange::item_list(gone.iter().map(|(n, q)| (n.as_str(), *q)))));
+        }
+        let free = town::open_slots(w).count();
+        if (free as u64) < keep_free(w, gold) {
+            let why = if full { "its bag and its warehouse are full".to_string() } else { format!("its bag has {free} free slots and nothing more of it goes to the warehouse") };
+            self.event(format!(
+                "gold storage: back from the warehouse; {why}: it takes no items now (gold still). Empty its warehouse or its bag by hand; it tries again when the gold storage settings change or at its next login"
+            ));
+            self.keeper.items_closed = Some(why);
+        } else {
+            self.event(format!("gold storage: back from the warehouse with {free} free bag slots; it takes items again"));
+        }
+        out
+    }
+
     /// Pins the gold storage settings (tests): the deck's file is not read.
     pub fn pin_gold_settings(&mut self, s: crate::exchange::GoldSettings) {
         self.gold_pinned = Some(s);
@@ -2724,14 +2771,38 @@ impl Bot {
     }
 
     /// The storage character (exchange.rs Keeper): it stands at its point in town and answers
-    /// exchanges; it never hunts, buys, sells or stores. It revives as every bot does (a town
+    /// exchanges; it never hunts, buys or sells, and stores only with items on (its warehouse trip,
+    /// keeper_trip). It revives as every bot does (a town
     /// revive) and reconnects with the session.
-    pub(crate) fn storage_tick(&mut self, w: &World, refs: &RefView, gold: &crate::exchange::GoldSettings, now: Instant) -> Vec<Frame> {
+    pub(crate) fn storage_tick(&mut self, w: &World, refs: &RefView, nav: Option<&Product>, gold: &crate::exchange::GoldSettings, now: Instant) -> Vec<Frame> {
         let allow = &gold.allow[..];
         let mut out = vec![];
         let free = town::open_slots(w).count();
-        crate::exchange::keeper_alive(&w.me.name, self.keeper.busy_with(), w.me.pos, if gold.items { free } else { 0 }, now);
-        if gold.items && w.me.gid != 0 && !w.need_ready {
+        // Items switched off during its warehouse trip: the trip ends, its window closed.
+        if !gold.items {
+            if self.keeper_round.take().is_some() {
+                self.event("gold storage: items switched off; the warehouse trip ends here".into());
+                if let Some(g) = w.target.filter(|g| w.ents.get(g).is_some_and(|e| e.kind == Kind::Npc)) {
+                    out.push(cmd::npc_close(g));
+                }
+            }
+            self.keeper.items_closed = None;
+        }
+        // Not taking items: tried again when the settings change (and with each new session's bot).
+        let seen = (gold.items, gold.keep_free);
+        if self.keeper_seen.replace(seen).is_some_and(|s| s != seen) && self.keeper.items_closed.take().is_some() {
+            self.event("gold storage: trying its warehouse again (the settings changed)".into());
+        }
+        let away = self.keeper_round.is_some();
+        let busy = if away { Some("its warehouse".to_string()) } else { self.keeper.busy_with() };
+        let open = gold.items && !away && self.keeper.items_closed.is_none();
+        crate::exchange::keeper_alive(&w.me.name, busy, w.me.pos, if open { free } else { 0 }, now);
+        if gold.items && !away && w.me.gid != 0 && !w.need_ready {
+            // It takes items again once the bag has room (someone emptied it).
+            if self.keeper.items_closed.is_some() && free as u64 >= keep_free(w, gold).max(1) {
+                self.keeper.items_closed = None;
+                self.event(format!("gold storage: the bag has room again ({free} free slots); it takes items again"));
+            }
             if free == 0 && !std::mem::replace(&mut self.keeper_full_noted, true) {
                 self.event("gold storage: the bag is full; depositors keep their items for their next trip".into());
             } else if free > 0 {
@@ -2758,6 +2829,9 @@ impl Bot {
             if since == now {
                 self.event("dead: died".into());
             }
+            if self.keeper_round.take().is_some() {
+                self.event("gold storage: the warehouse trip ends with the death".into());
+            }
             if now.duration_since(since) > Duration::from_secs(5) && trips::may_revive(self.revive_sent, now) {
                 self.revive_sent = Some(now);
                 self.storage_point = None;
@@ -2774,7 +2848,14 @@ impl Bot {
         // A new trade waits while the server's protocol is newer than this build checked; one under
         // way finishes.
         let hold = crate::client::protocol_unchecked().is_some() && self.keeper.busy_with().is_none() && w.exchange.partner.is_none();
-        let f = if hold { None } else { self.keeper.tick(w, refs, allow, gold.items, now) };
+        let f = if away {
+            // Away: depositors try again next trip.
+            self.keeper.refuse_prompt(w, "away at its warehouse")
+        } else if hold {
+            None
+        } else {
+            self.keeper.tick(w, refs, allow, gold.items, now)
+        };
         let notes: Vec<String> = self.keeper.notes.drain(..).collect();
         for n in notes {
             self.event(n);
@@ -2791,10 +2872,29 @@ impl Bot {
         if self.keeper.busy_with().is_some() || w.exchange.partner.is_some() {
             return out;
         }
+        // Items on, the bag below keep_free and no exchange under way: its warehouse trip. One under
+        // way goes on under a protocol hold (the round stores nothing then); none starts.
+        if gold.items {
+            let k = keep_free(w, gold);
+            if !hold && !away && self.keeper.items_closed.is_none() && (free as u64) < k {
+                self.event(format!("gold storage: {free} free bag slots (fewer than {k}); taking what it received to its warehouse"));
+                self.keeper_carried = w.bag.range(w.equipment_slots..).map(|(k, s)| (*k, s.ref_id, s.qty.max(1))).collect();
+                let mut r = Round::default();
+                r.only = Some("storage");
+                r.store_all = true;
+                self.keeper_round = Some(r);
+            }
+            if self.keeper_round.is_some() {
+                out.extend(self.keeper_trip(w, refs, nav, gold, now));
+                return out;
+            }
+        }
         // Where it stands: its hunt center when that is near (the deck's "Set to where it
         // stands"), else where it entered the world.
         let point = *self.storage_point.get_or_insert_with(|| self.profile.center.filter(|c| w.me.pos.dist(c).is_some_and(|d| d < 1500.0)).unwrap_or(w.me.pos));
         let d = w.me.pos.dist(&point).unwrap_or(f32::INFINITY);
+        // After a warehouse trip (keeper_trip) this is the walk back: only from 40 to 1500 away;
+        // farther, it stays where it is, and depositors find it by its registry position.
         if d > 40.0 && d < 1500.0 && self.storage_move.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(3)) {
             self.storage_move = Some(now);
             self.move_id += 1;
@@ -3299,4 +3399,11 @@ impl support_pick::Healer for SupportSkills<'_> {
     fn may_target(&self, id: u32, gid: u32) -> bool {
         !combat::held_back(self.bot, id, Some(gid), self.now)
     }
+}
+
+/// The storage character's warehouse threshold: GoldSettings.keep_free, at most its bag less 4
+/// slots for its own scrolls and supplies.
+fn keep_free(w: &World, gold: &crate::exchange::GoldSettings) -> u64 {
+    let bag = w.inventory_slots.saturating_sub(w.equipment_slots) as u64;
+    if bag == 0 { gold.keep_free } else { gold.keep_free.min(bag.saturating_sub(4)) }
 }

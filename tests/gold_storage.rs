@@ -155,7 +155,7 @@ impl Keep {
         let mut p = Profile::default();
         p.storage_on = true;
         let mut bot = Bot::new(p, w.me.pos);
-        bot.pin_gold_settings(GoldSettings { storage: name.into(), trigger: 2_000_000, keep: 1_000_000, allow: vec![], items: false });
+        bot.pin_gold_settings(GoldSettings { storage: name.into(), trigger: 2_000_000, keep: 1_000_000, allow: vec![], items: false, keep_free: 12 });
         let mut k = Keep { w, r, bot, t: Instant::now(), sent: vec![] };
         k.tick();
         assert!(k.bot.storage_mode);
@@ -180,7 +180,7 @@ impl Keep {
     }
     fn items_on(&mut self) {
         let name = self.w.me.name.clone();
-        self.bot.pin_gold_settings(GoldSettings { storage: name, trigger: 2_000_000, keep: 1_000_000, allow: vec![], items: true });
+        self.bot.pin_gold_settings(GoldSettings { storage: name, trigger: 2_000_000, keep: 1_000_000, allow: vec![], items: true, keep_free: 0 });
     }
     fn open_with(&mut self, gid: u32, gold: u32) {
         self.feed(0x3219, &u32le(gid));
@@ -234,7 +234,7 @@ fn the_storage_character_refuses_a_stranger() {
     assert_eq!(k.ask("Stranger", 603), vec![exchange::answer(false)]);
     assert!(k.bot.events.iter().any(|e| e.contains("refused an exchange with Stranger")), "{:?}", k.bot.events);
     // A deck character, but not on the allow list.
-    k.bot.pin_gold_settings(GoldSettings { storage: "VaultStr".into(), trigger: 2_000_000, keep: 1_000_000, allow: vec!["Someone".into()], items: false });
+    k.bot.pin_gold_settings(GoldSettings { storage: "VaultStr".into(), trigger: 2_000_000, keep: 1_000_000, allow: vec!["Someone".into()], items: false, keep_free: 12 });
     exchange::announce("DepNotListed", "VaultStr", 5_000_000, k.t);
     assert_eq!(k.ask("DepNotListed", 604), vec![exchange::answer(false)]);
     assert!(k.bot.events.iter().any(|e| e.contains("DepNotListed is not on the allow list")), "{:?}", k.bot.events);
@@ -313,7 +313,7 @@ fn depositor(name: &str, vault: &str, gold: u64, settings: GoldSettings) -> (Wor
 }
 
 fn settings(vault: &str, trigger: u64, keep: u64) -> GoldSettings {
-    GoldSettings { storage: vault.into(), trigger, keep, allow: vec![], items: false }
+    GoldSettings { storage: vault.into(), trigger, keep, allow: vec![], items: false, keep_free: 12 }
 }
 
 /// Ticks (300 ms apart) with a fake server: moves land, and the storage character answers as
@@ -555,7 +555,7 @@ fn the_exchange_frames_parse() {
 #[test]
 fn settings_round_trip_and_checks() {
     let s = GoldSettings::from_json(&serde_json::json!({ "storage": " Vault ", "trigger": 2000000, "keep": "1000000", "allow": "a, b" }));
-    assert_eq!(s, GoldSettings { storage: "Vault".into(), trigger: 2_000_000, keep: 1_000_000, allow: vec!["a".into(), "b".into()], items: false });
+    assert_eq!(s, GoldSettings { storage: "Vault".into(), trigger: 2_000_000, keep: 1_000_000, allow: vec!["a".into(), "b".into()], items: false, keep_free: 12 });
     // The items setting: off unless set, and saved with the rest.
     let on = GoldSettings::from_json(&serde_json::json!({ "storage": "Vault", "items": true }));
     assert!(on.items);
@@ -1178,4 +1178,277 @@ fn a_bag_slot_unreadable_at_entry_is_not_free() {
     assert_eq!(nix_native::town::open_slots(&w).next(), Some(15));
     // The town round's own count is as it always was.
     assert_eq!(nix_native::town::free_bag_slots(&w), 3);
+}
+
+const WAREHOUSE_GID: u32 = 900_001;
+
+impl Keep {
+    /// Items on, its warehouse trip below `keep_free` free slots, the warehouse NPC in view.
+    fn items_keep_free(&mut self, keep_free: u64) {
+        let name = self.w.me.name.clone();
+        self.bot.pin_gold_settings(GoldSettings { storage: name, trigger: 2_000_000, keep: 1_000_000, allow: vec![], items: true, keep_free });
+        let pos = Pos { region: 23687, x: 1134.28, y: 243.75, z: 610.79 };
+        self.w.ents.insert(WAREHOUSE_GID, Entity { ref_id: 2083, kind: Kind::Npc, pos, name: None, hp: None, dead: false, rarity: 0, aux: 0, attack_flags: 0, gold: 0, owner: None, owner_gid: None });
+    }
+    /// Every bag slot taken (ELIXIR) but `free`: a potion it does not restock at 13, a bound token
+    /// at 14, two stacks of return scrolls at 15 and 16.
+    fn fill(&mut self, free: u8) {
+        for s in 13..45u8 {
+            let ref_id = match s {
+                13 => HP,
+                14 => BOUND,
+                15 | 16 => RETURN,
+                _ => ELIXIR,
+            };
+            if s < 45 - free {
+                self.w.bag.insert(s, Slot { ref_id, qty: 1, ..Default::default() });
+            }
+        }
+    }
+    /// One tick, the server answering its walk and the warehouse (`room` free warehouse slots).
+    fn serve(&mut self, room: u8) -> Vec<Frame> {
+        let out = self.tick();
+        for (op, p) in out.clone() {
+            match op {
+                0x0009 => self.w.me.pos = Pos { region: u16::from_le_bytes([p[6], p[7]]), x: i16::from_le_bytes([p[8], p[9]]) as f32, y: self.w.me.pos.y, z: i16::from_le_bytes([p[12], p[13]]) as f32 },
+                0x745A => {
+                    let mut g = vec![1];
+                    g.extend_from_slice(&p[0..4]);
+                    g.push(0);
+                    g.extend(u32le(4));
+                    g.push(0);
+                    self.feed(0xB45A, &g);
+                }
+                0x7338 => {
+                    let mut a = vec![1];
+                    a.extend(u32le(4));
+                    self.feed(0xB338, &a);
+                }
+                0x72C3 => self.feed(0x321A, &[room, 0]),
+                0x706D if p[0] == 2 => self.feed(0xB06D, &[1, 2, p[1], p[2], 0]),
+                0x74B3 => self.feed(0xB4B3, &[1]),
+                _ => {}
+            }
+        }
+        out
+    }
+    /// Serves until `text` shows in its events.
+    fn serve_until(&mut self, room: u8, text: &str) -> Vec<Frame> {
+        let mut sent = vec![];
+        for _ in 0..2000 {
+            sent.extend(self.serve(room));
+            if has(&self.bot, text) {
+                return sent;
+            }
+        }
+        panic!("no {text:?} in {:?}", self.bot.events);
+    }
+}
+
+#[test]
+fn the_storage_character_takes_what_it_received_to_its_warehouse_and_comes_back() {
+    let mut k = Keep::new("VaultTrip");
+    k.items_keep_free(12);
+    let home = k.w.me.pos;
+    k.fill(5);
+    k.serve(150);
+    assert!(has(&k.bot, "5 free bag slots (fewer than 12); taking what it received to its warehouse"), "{:?}", k.bot.events);
+    // Away: depositors are told it is busy, and a request is refused.
+    exchange::announce_offer("DepAway", "VaultTrip", Manifest { gold: 0, items: vec![(ELIXIR, 1)] }, k.t);
+    k.w.ents.insert(640, player("DepAway", k.w.me.pos));
+    let mut p = vec![1];
+    p.extend(u32le(640));
+    k.feed(0x3393, &p);
+    assert!(k.serve(150).contains(&exchange::answer(false)));
+    assert!(has(&k.bot, "refused an exchange with DepAway: away at its warehouse"), "{:?}", k.bot.events);
+    assert_eq!(exchange::keeper_free("VaultTrip", k.t), Some(0));
+    let sent = k.serve_until(150, "back from the warehouse");
+    assert!(sent.iter().any(|f| f.0 == 0x706D && f.1[0] == 2), "{sent:?}");
+    // Everything it received went in, the potion it does not restock, the second scroll stack and
+    // the bound token too (its own warehouse needs no CanTrade); its own return scrolls stayed.
+    assert_eq!(k.w.bag.range(13..).map(|(s, x)| (*s, x.ref_id)).collect::<Vec<_>>(), vec![(15, RETURN)]);
+    assert!(has(&k.bot, "back from the warehouse with 31 free bag slots; it takes items again"), "{:?}", k.bot.events);
+    assert!(has(&k.bot, "stored 26 items at its warehouse (1 HP potion (X-Large), 1 Test bound token, 1 Return Scroll, 23 Test elixir)"), "{:?}", k.bot.events);
+    // Back to its point, and open for items again.
+    for _ in 0..30 {
+        k.serve(150);
+    }
+    assert!(k.w.me.pos.dist(&home).unwrap() < 41.0, "{:?}", k.w.me.pos);
+    assert_eq!(exchange::keeper_free("VaultTrip", k.t), Some(31));
+    exchange::announce_offer("DepBack", "VaultTrip", Manifest { gold: 0, items: vec![(ELIXIR, 5)] }, k.t);
+    assert_eq!(k.ask("DepBack", 641), vec![exchange::answer(true)], "{:?}", k.bot.events);
+}
+
+#[test]
+fn the_storage_character_does_not_leave_during_an_exchange() {
+    let mut k = Keep::new("VaultStay");
+    k.items_keep_free(12);
+    exchange::announce_offer("DepStay", "VaultStay", Manifest { gold: 0, items: vec![(ELIXIR, 5)] }, k.t);
+    k.ask("DepStay", 642);
+    k.feed(0x3219, &u32le(642));
+    k.serve(150);
+    // Its bag runs low while the exchange is open: it stays.
+    k.fill(5);
+    for _ in 0..20 {
+        let out = k.serve(150);
+        assert!(!out.iter().any(|f| f.0 == 0x0009 || f.0 == 0x745A), "{out:?}");
+    }
+    assert!(!has(&k.bot, "taking what it received"), "{:?}", k.bot.events);
+    // The partner cancels: then it goes.
+    k.feed(0x3457, &[0x2C]);
+    k.serve_until(150, "taking what it received to its warehouse");
+}
+
+#[test]
+fn a_full_warehouse_stops_the_items_and_the_gold_goes_on() {
+    let mut k = Keep::new("VaultWFull");
+    k.items_keep_free(12);
+    k.fill(5);
+    // One warehouse slot: one item goes in, then nothing more.
+    k.serve_until(1, "back from the warehouse");
+    assert!(has(&k.bot, "back from the warehouse; its bag and its warehouse are full: it takes no items now (gold still)"), "{:?}", k.bot.events);
+    for _ in 0..30 {
+        k.serve(1);
+    }
+    // No second trip, and it says it takes no items.
+    assert_eq!(k.bot.events.iter().filter(|e| e.contains("taking what it received")).count(), 1);
+    assert_eq!(exchange::keeper_free("VaultWFull", k.t), Some(0));
+    // An item offer is cancelled.
+    exchange::announce_offer("DepWFull", "VaultWFull", Manifest { gold: 0, items: vec![(ELIXIR, 5)] }, k.t);
+    k.ask("DepWFull", 643);
+    k.feed(0x3219, &u32le(643));
+    k.serve(1);
+    k.feed(0x3569, &offer_list(643, &[(None, 0, ELIXIR, 5)]));
+    k.feed(0x37CF, &[]);
+    assert_eq!(k.serve(1), vec![exchange::cancel()]);
+    assert!(has(&k.bot, "DepWFull offered items, but its bag and its warehouse are full"), "{:?}", k.bot.events);
+    k.feed(0x3457, &[0x2C]);
+    k.serve(1);
+    // Gold still works.
+    exchange::announce("DepWGold", "VaultWFull", 5_000_000, k.t);
+    assert_eq!(k.ask("DepWGold", 644), vec![exchange::answer(true)], "{:?}", k.bot.events);
+    k.open_with(644, 5_000_000);
+    k.feed(0x37CF, &[]);
+    assert_eq!(k.serve(1), vec![exchange::confirm()]);
+    k.feed(0xB095, &[1]);
+    assert_eq!(k.serve(1), vec![exchange::approve()]);
+    k.feed(0xB34A, &[1]);
+    k.feed(0x3272, &[]);
+    k.feed(0x30B3, &gold_frame(55_000_000));
+    k.serve(1);
+    assert!(has(&k.bot, "received 5,000,000 from DepWGold"), "{:?}", k.bot.events);
+}
+
+#[test]
+fn with_items_off_the_storage_character_never_goes_to_its_warehouse() {
+    let mut k = Keep::new("VaultOff");
+    k.items_keep_free(12);
+    let name = k.w.me.name.clone();
+    k.bot.pin_gold_settings(GoldSettings { storage: name, trigger: 2_000_000, keep: 1_000_000, allow: vec![], items: false, keep_free: 12 });
+    k.fill(0);
+    for _ in 0..50 {
+        let out = k.serve(150);
+        assert!(out.is_empty(), "{out:?}");
+    }
+    assert!(!has(&k.bot, "warehouse") && !has(&k.bot, "bag is full"), "{:?}", k.bot.events);
+}
+
+#[test]
+fn items_switched_off_during_the_warehouse_trip_end_it_and_gold_goes_on() {
+    let mut k = Keep::new("VaultSwitch");
+    k.items_keep_free(12);
+    k.fill(5);
+    // Until the warehouse window is open.
+    for _ in 0..200 {
+        k.serve(150);
+        if k.w.target == Some(WAREHOUSE_GID) {
+            break;
+        }
+    }
+    assert_eq!(k.w.target, Some(WAREHOUSE_GID), "{:?}", k.bot.events);
+    let name = k.w.me.name.clone();
+    k.bot.pin_gold_settings(GoldSettings { storage: name, trigger: 2_000_000, keep: 1_000_000, allow: vec![], items: false, keep_free: 12 });
+    let out = k.serve(150);
+    assert!(out.contains(&cmd::npc_close(WAREHOUSE_GID)), "{out:?}");
+    assert!(has(&k.bot, "items switched off; the warehouse trip ends here"), "{:?}", k.bot.events);
+    assert_eq!(exchange::keeper_busy("VaultSwitch", "DepSwitch", k.t), None);
+    exchange::announce("DepSwitch", "VaultSwitch", 5_000_000, k.t);
+    assert_eq!(k.ask("DepSwitch", 645), vec![exchange::answer(true)], "{:?}", k.bot.events);
+}
+
+#[test]
+fn a_full_warehouse_is_tried_again_and_items_open_once_it_has_room() {
+    let mut k = Keep::new("VaultRetry");
+    k.items_keep_free(12);
+    k.fill(5);
+    k.serve_until(1, "back from the warehouse; its bag and its warehouse are full");
+    assert!(has(&k.bot, "Empty its warehouse or its bag by hand; it tries again when the gold storage settings change or at its next login"), "{:?}", k.bot.events);
+    // No timer: it stays closed (and gold goes on), with no second trip.
+    k.t += Duration::from_secs(3600);
+    for _ in 0..100 {
+        k.serve(150);
+    }
+    assert_eq!(k.bot.events.iter().filter(|e| e.contains("taking what it received")).count(), 1, "{:?}", k.bot.events);
+    assert_eq!(exchange::keeper_free("VaultRetry", k.t), Some(0));
+    // The user empties the warehouse and logs it in again: the new session's bot goes and takes items.
+    let p = k.bot.profile.clone();
+    k.bot = Bot::new(p, k.w.me.pos);
+    k.items_keep_free(12);
+    k.serve_until(150, "back from the warehouse with");
+    assert!(has(&k.bot, "it takes items again"), "{:?}", k.bot.events);
+    for _ in 0..30 {
+        k.serve(150);
+    }
+    assert!(exchange::keeper_free("VaultRetry", k.t).is_some_and(|f| f >= 12));
+}
+
+#[test]
+fn nothing_it_may_store_keeps_items_closed_and_a_settings_change_tries_again() {
+    let mut k = Keep::new("VaultNone");
+    k.items_keep_free(12);
+    // Only things a keep rule holds back, and five free slots.
+    k.bot.profile.pickup.rules.insert(BOUND, ("".into(), "keep".into()));
+    for s in 13..40u8 {
+        k.w.bag.insert(s, Slot { ref_id: BOUND, qty: 1, ..Default::default() });
+    }
+    k.serve_until(150, "nothing more of it goes to the warehouse: it takes no items now");
+    // No loop.
+    k.t += Duration::from_secs(3600);
+    for _ in 0..400 {
+        k.serve(150);
+    }
+    assert_eq!(k.bot.events.iter().filter(|e| e.contains("taking what it received")).count(), 1, "{:?}", k.bot.events);
+    // A lower threshold in the deck: tried again at once, and five free slots are enough now.
+    let name = k.w.me.name.clone();
+    k.bot.pin_gold_settings(GoldSettings { storage: name, trigger: 2_000_000, keep: 1_000_000, allow: vec![], items: true, keep_free: 3 });
+    k.serve(150);
+    assert!(has(&k.bot, "trying its warehouse again (the settings changed)"), "{:?}", k.bot.events);
+    k.serve(150);
+    assert_eq!(exchange::keeper_free("VaultNone", k.t), Some(5));
+}
+
+#[test]
+fn an_empty_keep_free_from_the_deck_is_the_default_and_0_stays_0() {
+    let d = GoldSettings::default().keep_free;
+    assert_eq!(d, 12);
+    for v in [serde_json::Value::Null, serde_json::json!(""), serde_json::json!("x")] {
+        assert_eq!(GoldSettings::from_json(&serde_json::json!({ "storage": "Vault", "keepFree": v })).keep_free, d, "{v:?}");
+    }
+    assert_eq!(GoldSettings::from_json(&serde_json::json!({ "storage": "Vault" })).keep_free, d);
+    assert_eq!(GoldSettings::from_json(&serde_json::json!({ "storage": "Vault", "keepFree": 0 })).keep_free, 0);
+    assert_eq!(GoldSettings::from_json(&serde_json::json!({ "storage": "Vault", "keepFree": 5 })).keep_free, 5);
+}
+
+#[test]
+fn the_dialog_saving_its_fields_over_the_loaded_settings_keeps_items() {
+    // The Gold storage dialog sends what it opened with (gold_settings), the fields it shows
+    // changed: items, which it does not show, stays on; an empty free-slot field is the default.
+    let saved = GoldSettings { storage: "Vault".into(), items: true, keep_free: 20, ..Default::default() };
+    let mut sent = saved.json();
+    sent["characters"] = serde_json::json!(["Vault", "CharA"]);
+    sent["keep"] = serde_json::json!(5_000_000);
+    sent["keepFree"] = serde_json::Value::Null;
+    let s = GoldSettings::from_json(&sent);
+    assert!(s.items);
+    assert_eq!((s.keep, s.keep_free), (5_000_000, 12));
 }

@@ -248,7 +248,7 @@ const previewAlerts = { webhook: "", off: [6], watchdogOn: true, watchdogMinutes
   { kind: 8, text: "A GM says something near a character" }, { kind: 7, text: "A character gets a PM (one alert per sender every 5 min)" }, { kind: 0, text: "A character died" }, { kind: 1, text: "Out of the game for 3+ minutes (and back again)" }, { kind: 2, text: "Inventory full, hunting stopped" },
   { kind: 5, text: "Hunting stopped without the deck asking (the reason with it)" }, { kind: 6, text: "SoX item found" },
   { kind: 4, text: "Automatic login gave up (refused, wrong character…)" }, { kind: 9, text: "Hunting but earning nothing (watchdog)" }] };
-const previewGold = { storage: "", trigger: 1000000000, keep: 100000000, allow: "", items: false };
+const previewGold = { storage: "", trigger: 1000000000, keep: 100000000, allow: "", items: false, keepFree: 12 };
 const previewServer = { host: "", user: "", key: "", folder: "~/nixbot", port: 8787 };
 async function previewInvoke(cmd, args) {
   if (cmd === "server_settings") return { ...previewServer, configured: !!previewServer.host, version: "0.1.0", releaseBuild: true };
@@ -1287,8 +1287,11 @@ async function openWatchdog() {
   $("modal").hidden = false;
 }
 // Gold storage (exchange.rs): the storage character, the trigger and the amount kept, the allow list.
+// The settings the dialog opened with: a save keeps the fields it does not show.
+let goldShown = {};
 async function openGold() {
   const s = await invoke("gold_settings");
+  goldShown = s;
   $("modalbox").innerHTML = `<h3>Gold storage</h3>
     <div class="hint" style="font-size:12px;margin-bottom:8px">One character keeps the gold. It stands where it is in its town (Hotan, say) and never hunts. Every other character of this deck, at the end of a town round with at least the trigger amount, walks up to it and hands over its gold down to the amount kept, by exchange. Nothing ever comes back.</div>
     <div class="f"><label for="gs-name">Storage character (empty: off)</label><input type="text" id="gs-name" list="gs-names" maxlength="32" value="${esc(s.storage)}" autocomplete="off"><datalist id="gs-names">${(s.characters || []).map(n => `<option value="${esc(n)}">`).join("")}</datalist></div>
@@ -1296,6 +1299,7 @@ async function openGold() {
     <div class="f"><label for="gs-keep">… down to (kept)</label><input type="number" id="gs-keep" min="0" step="1" value="${esc(s.keep)}" style="width:150px"></div>
     <div class="f"><label for="gs-allow">Accept only (names, comma separated; empty: this deck's characters)</label><input type="text" id="gs-allow" maxlength="2000" value="${esc(s.allow)}"></div>
     <div class="f"><label><input type="checkbox" id="gs-items"${s.items ? " checked" : ""}> Items too: what the town round would put in the warehouse (except what can never be traded) stays in the bag and goes to the storage character with the gold at the end of the round (up to 12 per exchange, no more than its free bag slots); what does not go across stays in the bag for the next trip, as the gold does</label></div>
+    <div class="f"><label for="gs-keepfree">Items: below this many free bag slots, the storage character takes everything in its bag to its own warehouse, its own items too (not only what it received), except what a keep rule protects and the first stack of its return scrolls and of what its town round restocks</label><input type="number" id="gs-keepfree" min="0" max="96" step="1" value="${esc(s.keepFree ?? 12)}" style="width:80px"></div>
     <div class="hint" style="font-size:11px;color:var(--muted);margin-top:8px">Both characters must run in this deck, in the same town and in view of each other (the exchange reaches 320 units). The deposit happens on the next town trip, after selling; when the storage character is offline, busy or does not answer within 3 minutes, the character skips it and tries again next trip. "Deposit gold now" (per character or per group) makes the next town trip happen now and deposits down to the amount kept, below the trigger too. Above 4,294,967,295 gold it takes several exchanges.</div>
     <div class="row3"><button data-gsall title="Every running character: the next town trip now, and a deposit">Deposit now: all running</button><span class="hint" id="gs-status" style="font-size:12px;align-self:center"></span></div>
     <div class="msg" id="gs-msg"></div>
@@ -1642,9 +1646,13 @@ $("modal").addEventListener("click", async e => {
   }
   if (t.closest("[data-gssave]")) {
     const trigger = Number($("gs-trigger").value), keep = Number($("gs-keep").value);
+    // An empty or invalid field saves no value: the default (12), not 0 (0 turns the warehouse trip off).
+    const keepFree = v => { const t = v.trim(), n = Number(t); return t !== "" && Number.isInteger(n) && n >= 0 ? n : null; };
+    // Every field the dialog shows, and the saved value of any it does not.
+    const { characters, warning, ...shown } = goldShown;
     if (!Number.isSafeInteger(trigger) || !Number.isSafeInteger(keep) || keep < 0 || trigger <= keep) { $("gs-msg").textContent = "Whole numbers, with the trigger above the amount kept."; return; }
     try {
-      const r = await invoke("save_gold_settings", { settings: { storage: $("gs-name").value.trim(), trigger, keep, allow: $("gs-allow").value, items: $("gs-items").checked } });
+      const r = await invoke("save_gold_settings", { settings: { ...shown, storage: $("gs-name").value.trim(), trigger, keep, allow: $("gs-allow").value, items: $("gs-items").checked, keepFree: keepFree($("gs-keepfree").value) } });
       if (r?.warning) { $("gs-msg").textContent = `Saved, but: ${r.warning}`; return; }
       modal.close();
       if (settings.id && tab === "settings") loadSettings(settings.id);
