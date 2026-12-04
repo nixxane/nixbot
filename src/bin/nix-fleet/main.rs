@@ -82,6 +82,16 @@ struct Opts {
     web_public: bool,
 }
 
+/// mimalloc on Linux: glibc kept freed memory a long-running fleet never got back (malloc_trim
+/// once a minute could not return pages that still held a few small blocks). Counted, so
+/// status.json reports the heap in use on every system.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[global_allocator]
+static ALLOC: nix_native::sys::Counting<mimalloc::MiMalloc> = nix_native::sys::Counting(mimalloc::MiMalloc);
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+#[global_allocator]
+static ALLOC: nix_native::sys::Counting<std::alloc::System> = nix_native::sys::Counting(std::alloc::System);
+
 fn main() {
     nix_native::sys::limit_arenas();
     let args: Vec<String> = std::env::args().skip(1).collect();

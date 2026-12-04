@@ -1253,7 +1253,7 @@ impl Fleet {
     pub fn snapshot(&self) -> Value {
         let (ws, private) = sys::memory();
         // Collision windows in memory, built since the start, and the seconds spent building them;
-        // the allocator's heap where it tells (glibc): what a memory report over SSH needs.
+        // the heap in use and kept beyond it (sys::heap): what a memory report over SSH needs.
         let (windows, built, build_ms) = crate::route_search::window_counts();
         // And an estimate of the heap they hold (a region's grid shared by windows counted once).
         let windows_mb = crate::route_search::windows_bytes() >> 20;
@@ -1318,7 +1318,7 @@ impl Fleet {
             largest = largest.max(l.largest_frame);
         }
         let (parts, held) = crate::refs::constants_held();
-        json!({ "memory": { "workingSetMB": ws, "privateMB": private, "windows": windows, "windowsBuilt": built, "windowBuildS": build_ms / 1000, "windowsMB": windows_mb, "heapUsedMB": heap.map(|h| h.0), "heapFreeMB": heap.map(|h| h.1),
+        json!({ "memory": { "workingSetMB": ws, "privateMB": private, "windows": windows, "windowsBuilt": built, "windowBuildS": build_ms / 1000, "windowsMB": windows_mb, "heapUsedMB": heap.map(|h| h.0), "heapFreeMB": heap.and_then(|h| h.1), "rssAnonMB": sys::rss_anon().map(|b| b >> 20),
                             "refRowsRead": ref_rows, "refRowsHeld": held, "refPartsHeld": parts, "largestFrameKB": largest >> 10 }, "inWorld": in_world, "accounts": rows, "dataError": self.data_error, "protocolNote": crate::client::protocol_note(), "secretStorage": sys::storage_text() })
     }
 }

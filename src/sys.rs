@@ -288,7 +288,8 @@ mod keystore {
 
 /// Freed heap memory the allocator still holds goes back to the system. glibc keeps what a big
 /// parse freed (the references JSON: ~300 MB at its peak, 14 MB kept) unless asked; elsewhere
-/// there is nothing to do. A few milliseconds: called after big loads and once a minute.
+/// there is nothing to do. Under mimalloc (nix-fleet on Linux) this reaches only what C code
+/// allocated (TLS); mimalloc gives freed pages back by itself. A few milliseconds: called after big loads and once a minute.
 pub fn trim_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
@@ -313,16 +314,78 @@ pub fn limit_arenas() {
 /// Blocks from this size on are mapped on their own (glibc, limit_arenas).
 pub const MMAP_THRESHOLD: usize = 256 << 10;
 
-/// (MB of heap in use, MB freed but still held by the allocator), where the allocator tells (glibc):
-/// growth in the first is live data, in the second memory that is not given back to the system.
-pub fn heap() -> Option<(f64, f64)> {
+/// Bytes the program holds now, counted by `Counting` when the binary runs on it (nix-fleet does).
+static IN_USE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// An allocator that counts the bytes in use around another one. mimalloc and the system allocators
+/// outside glibc say nothing about their heap; this tells the same number on every system.
+pub struct Counting<A>(pub A);
+
+// SAFETY: every call is passed to the inner allocator unchanged; only a counter is kept beside it.
+unsafe impl<A: std::alloc::GlobalAlloc> std::alloc::GlobalAlloc for Counting<A> {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let p = unsafe { self.0.alloc(layout) };
+        if !p.is_null() {
+            IN_USE.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed);
+        }
+        p
+    }
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let p = unsafe { self.0.alloc_zeroed(layout) };
+        if !p.is_null() {
+            IN_USE.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed);
+        }
+        p
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        unsafe { self.0.dealloc(ptr, layout) };
+        IN_USE.fetch_sub(layout.size(), std::sync::atomic::Ordering::Relaxed);
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        let p = unsafe { self.0.realloc(ptr, layout, new_size) };
+        if !p.is_null() {
+            IN_USE.fetch_add(new_size, std::sync::atomic::Ordering::Relaxed);
+            IN_USE.fetch_sub(layout.size(), std::sync::atomic::Ordering::Relaxed);
+        }
+        p
+    }
+}
+
+/// Bytes in use as `Counting` counts them; None when the binary does not run on it.
+pub fn in_use() -> Option<u64> {
+    match IN_USE.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        n => Some(n as u64),
+    }
+}
+
+/// (MB of heap in use, MB freed but still held by the allocator) where that is known. With
+/// `Counting` the first is its count; then the second is the process's anonymous memory (Linux)
+/// beyond it: freed memory kept, the allocator's own books, and thread stacks. Without it, glibc's
+/// own counters. Growth in the first is live data, in the second memory not given back.
+pub fn heap() -> Option<(f64, Option<f64>)> {
+    if let Some(used) = in_use() {
+        return Some((mb(used), rss_anon().map(|a| mb(a.saturating_sub(used)))));
+    }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         // SAFETY: mallinfo2 only reads the allocator's counters.
         let m = unsafe { libc::mallinfo2() };
-        Some((mb(m.uordblks as u64), mb(m.fordblks as u64)))
+        Some((mb(m.uordblks as u64), Some(mb(m.fordblks as u64))))
     }
     #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    None
+}
+
+/// The process's anonymous resident memory (RssAnon: heap and stacks, not mapped files), Linux only.
+pub fn rss_anon() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let s = std::fs::read_to_string("/proc/self/status").ok()?;
+        let kb: u64 = s.lines().find_map(|l| l.strip_prefix("RssAnon:"))?.trim().trim_end_matches("kB").trim().parse().ok()?;
+        Some(kb << 10)
+    }
+    #[cfg(not(target_os = "linux"))]
     None
 }
 
