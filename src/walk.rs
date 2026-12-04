@@ -1007,3 +1007,52 @@ impl Walk {
         format!("walking to {} · {left} left · leg {}/{}{}", self.label, self.legs.max(1), self.total_legs, if self.message.is_empty() { String::new() } else { format!(" · {}", self.message) })
     }
 }
+
+/// Places the character stood on, about STEP_EVERY apart, the newest last: the way back when no
+/// planned way leads out (a corner of a town the collision map walls in, entered along sBot's path).
+#[derive(Debug, Default, Clone)]
+pub struct Steps {
+    pub kept: std::collections::VecDeque<Pos>,
+}
+
+/// A step is kept once the character is this far from the last one.
+pub const STEP_EVERY: f32 = 30.0;
+/// A move farther than this between two looks is no walk (a teleport, a scroll, a revival): the
+/// steps start again from there.
+pub const STEP_JUMP: f32 = 300.0;
+/// Steps kept: about 6000 units of walking.
+pub const STEPS_KEPT: usize = 200;
+
+impl Steps {
+    /// Where the character stands now.
+    pub fn note(&mut self, p: &Pos) {
+        match self.kept.back().map(|b| b.dist(p)) {
+            Some(Some(d)) if d < STEP_EVERY => return,
+            Some(Some(d)) if d <= STEP_JUMP => {}
+            Some(_) => self.kept.clear(),
+            None => {}
+        }
+        self.kept.push_back(*p);
+        if self.kept.len() > STEPS_KEPT {
+            self.kept.pop_front();
+        }
+    }
+
+    /// A walk back the way the character came, to the step nearest `toward`, step by step where
+    /// the collision map has no way (as on sBot's path). None without steps that lead away from
+    /// where it stands.
+    pub fn back_toward(&self, toward: &Pos, pose: &Pos, label: &str, now: Instant) -> Option<Walk> {
+        let k = self.kept.iter().enumerate().filter_map(|(i, s)| s.dist(toward).map(|d| (i, d))).min_by(|a, b| a.1.total_cmp(&b.1))?.0;
+        let dest = self.kept[k];
+        if pose.dist(&dest)? < 2.0 * STEP_EVERY {
+            return None;
+        }
+        let points: Vec<Pos> = self.kept.iter().skip(k + 1).rev().copied().collect();
+        if points.is_empty() {
+            return None;
+        }
+        let length = points.windows(2).map(|w| w[0].dist(&w[1]).unwrap_or(0.0)).sum();
+        let plan = crate::route::Plan { area: "its own steps", nodes: points.len(), marks: (0..points.len()).collect(), path: points.clone(), points, length, snap: 0.0 };
+        Walk::on_plan(dest, pose, label, now, plan).ok()
+    }
+}

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use nix_native::{
     nav::{region_delta, Avoid},
     route::{self, Graph},
-    walk::{Ground, Step, Walk},
+    walk::{Ground, Step, Steps, Walk, STEPS_KEPT, STEP_EVERY},
     wire::Pos,
 };
 
@@ -356,4 +356,63 @@ fn a_frozen_character_steps_aside() {
         }
         at.x -= 3.0;
     }
+}
+
+/// The steps a character walked along `pts` (one look every 5 units, as at 50 units/s).
+fn walked(pts: &[(f32, f32)]) -> Steps {
+    let mut steps = Steps::default();
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let n = ((b.0 - a.0).hypot(b.1 - a.1) / 5.0).ceil().max(1.0) as usize;
+        for i in 0..=n {
+            let t = i as f32 / n as f32;
+            steps.note(&at(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+        }
+    }
+    steps
+}
+
+#[test]
+fn steps_are_kept_apart_start_again_after_a_jump_and_stay_bounded() {
+    let mut steps = Steps::default();
+    for i in 0..100 {
+        steps.note(&at(i as f32, 0.0));
+    }
+    assert_eq!(steps.kept.len(), 4, "0, 30, 60, 90: {:?}", steps.kept);
+    assert!(steps.kept.iter().zip(steps.kept.iter().skip(1)).all(|(a, b)| a.dist(b).unwrap() >= STEP_EVERY));
+    // A scroll home: the steps start again where it landed.
+    steps.note(&at(5000.0, 5000.0));
+    assert_eq!(steps.kept.len(), 1);
+    for i in 0..20_000 {
+        steps.note(&at(5000.0 + i as f32, 5000.0));
+    }
+    assert_eq!(steps.kept.len(), STEPS_KEPT);
+}
+
+/// Hotan south (leonor's report): the character walked from the square along sBot's path into a
+/// corner the collision map walls in. No planned way leads out; its own steps do.
+#[test]
+fn a_walled_in_corner_is_left_the_way_the_character_came() {
+    // From the square east, then south into the corner; the ground is the band it walked.
+    let pts = [(200.0, 900.0), (700.0, 900.0), (700.0, 300.0)];
+    let steps = walked(&pts);
+    let (square, corner) = (at(200.0, 900.0), at(700.0, 300.0));
+    let mut walk = steps.back_toward(&square, &corner, "the Hotan square", Instant::now()).expect("a way back");
+    let r = run(&mut walk, &Refuses, corner, &pts, 14.0, false, Duration::from_secs(120));
+    assert!(r.done, "back at the square: stop {:?} after {}s; notes {:?}", r.stop, r.seconds, r.notes);
+    assert_eq!(count(&r.notes, "following sBot's path"), 1, "{:?}", r.notes);
+    // 1100 units at 50/s is 22 s.
+    assert!(r.seconds < 40.0, "took {}s", r.seconds);
+}
+
+#[test]
+fn no_way_back_without_steps_away_from_here() {
+    let corner = at(700.0, 300.0);
+    // Logged in at the corner (a restart): no steps yet.
+    assert!(Steps::default().back_toward(&at(200.0, 900.0), &corner, "the square", Instant::now()).is_none());
+    // Steps only around where it stands.
+    let mut steps = Steps::default();
+    steps.note(&corner);
+    steps.note(&at(735.0, 300.0));
+    assert!(steps.back_toward(&at(200.0, 900.0), &corner, "the square", Instant::now()).is_none());
 }

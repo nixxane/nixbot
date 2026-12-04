@@ -193,6 +193,11 @@ pub struct Bot {
     pub(crate) round_after_walk: bool,
     /// The walk under way is to the town square after a spot walk failed (tried once a failure).
     pub(crate) square_walk: bool,
+    /// Where the character walked lately: the way back out of a town corner no planned way leaves.
+    pub(crate) steps: crate::walk::Steps,
+    /// Leveling's walks that failed from inside a town away from its square, the square's too
+    /// (TOWN_STUCK_PARK); a walk that arrives at the spot starts the count again.
+    pub(crate) town_stuck: u32,
     /// The confirmations counted (World.combat.return_points) when the appoint was sent.
     pub(crate) appoint_base: u32,
     /// The Item Mall buyer: a fresh silk budget per run.
@@ -303,6 +308,9 @@ pub struct TownMove {
 pub(crate) const ROUND_FROM: f32 = 900.0;
 /// Within this of the return point's town, a trip to town walks instead of reading a scroll.
 pub(crate) const WALK_INTO_TOWN: f32 = 6000.0;
+/// Rounds of failed walks (the spot's, then the square's) inside a town away from its square
+/// before the character parks there (Bot::town_stuck).
+pub const TOWN_STUCK_PARK: u32 = 3;
 
 /// rebirth.go: the statue must be within 800 (a teleport gate); a refusal sends no reply.
 pub(crate) const APPOINT_RANGE: f32 = 750.0;
@@ -450,6 +458,8 @@ impl Bot {
             pet_note: String::new(),
             round_after_walk: false,
             square_walk: false,
+            steps: Default::default(),
+            town_stuck: 0,
             appoint_base: 0,
             mall: Buyer::default(),
             silk_logged: false,
@@ -558,6 +568,9 @@ impl Bot {
         // Counted while hunting in the world (town trips too), not while parked.
         let active = !matches!(self.mode, Mode::Parked(_)) && self.leave.is_none() && w.me.gid != 0 && !w.need_ready;
         self.stats.sample(w, active, self.looter.items, self.looter.sox, now);
+        if w.me.gid != 0 && !w.me.dead {
+            self.steps.note(&w.me.pos);
+        }
         // Each Star/Moon/Sun piece picked up, by name.
         for (id, tier, plus) in std::mem::take(&mut self.looter.found) {
             let item = refs.item(id);
@@ -1177,6 +1190,7 @@ impl Bot {
                     // Arrived (or attacked near it): at the spot for the group (note_spot).
                     if label == "the hunting spot" && !square {
                         self.spot_here = true;
+                        self.town_stuck = 0;
                     }
                     if early == Some(true) {
                         self.event("attacked near the hunting spot; fighting".into());
@@ -1225,9 +1239,11 @@ impl Bot {
                     }
                     if self.profile.leveling.spots_on() && self.travel.is_none() {
                         self.spots.walk_fails += 1;
+                        // Inside a town away from its square: the trouble is where it stands, not the spot.
+                        let town_corner = town::detect_town(&w.me.pos).filter(|t| w.me.pos.dist(&t.arrival).is_some_and(|d| d > 150.0));
                         // The fleet's memory (leveling.rs walk_failed): a second character that
                         // cannot walk to this spot within the hour skips it for everyone for a day.
-                        if spot_walk {
+                        if spot_walk && town_corner.is_none() {
                             self.fleet_walk_failed(w, now);
                         }
                         // Zero-setup leveling has nobody to unpark it. Inside a town away from its
@@ -1245,11 +1261,31 @@ impl Bot {
                             }
                         }
                         let tried = std::mem::take(&mut self.square_walk);
-                        if let Some(t) = town::detect_town(&w.me.pos).filter(|t| !tried && w.me.pos.dist(&t.arrival).is_some_and(|d| d > 150.0)) {
-                            if let Ok(walk) = Walk::start(t.arrival, &w.me.pos, &format!("the {} square", t.name), now) {
-                                self.square_walk = true;
-                                self.event(format!("leveling: could not walk to a spot ({why}); walking to the {} square first", t.name));
-                                self.walk = Some(walk);
+                        if let Some(t) = town_corner {
+                            if !tried {
+                                if let Ok(walk) = Walk::start(t.arrival, &w.me.pos, &format!("the {} square", t.name), now) {
+                                    self.square_walk = true;
+                                    self.event(format!("leveling: could not walk to a spot ({why}); walking to the {} square first", t.name));
+                                    self.walk = Some(walk);
+                                    return out;
+                                }
+                            }
+                            // The square's walk failed too. A return scroll is refused this near the
+                            // return point's town: back the way it came, once, then a park the deck
+                            // and the parked alert show instead of trying every minute for good.
+                            self.town_stuck += 1;
+                            if self.town_stuck == 1 {
+                                if let Some(walk) = self.steps.back_toward(&t.arrival, &w.me.pos, &format!("the {} square", t.name), now) {
+                                    self.square_walk = true;
+                                    self.event(format!("leveling: no way from here to the {} square ({why}); walking back the way it came", t.name));
+                                    self.walk = Some(walk);
+                                    return out;
+                                }
+                            }
+                            if self.town_stuck >= TOWN_STUCK_PARK {
+                                self.town_stuck = 0;
+                                let p = &w.me.pos;
+                                self.park(&format!("stuck in {} at region {:#06x} ({}, {}): no walkable way out ({why})", t.name, p.region, p.x.round(), p.z.round()));
                                 return out;
                             }
                         }
