@@ -4,6 +4,9 @@
 //!   kept in the Keychain or the desktop's keyring (Secret Service). One item for every login: macOS
 //!   asks once per program (and per update of it) to let it read that key, not once per login.
 //!   Logins saved before were each a store item, `keystore:` + its name: still read.
+//! - A server with NIXBOT_KEY_FILE set: `sealed:` too, with the key kept in that file instead (made
+//!   on first use, readable by its owner only). The key can live apart from the accounts file, so a
+//!   copy or backup of accounts.json alone gives no login away.
 //! - Elsewhere (a server with no keyring) and in a VPS export: `plain:` + base64, NOT encrypted: such
 //!   a file must be readable by its owner only (`write_private`).
 
@@ -58,6 +61,8 @@ pub fn forget(stored: &str) {
 pub fn storage_text() -> &'static str {
     if cfg!(windows) {
         "encrypted for your Windows user"
+    } else if key_file().is_some() {
+        "in the accounts file, encrypted with the key in the file NIXBOT_KEY_FILE names"
     } else if store_on() {
         if cfg!(target_os = "macos") {
             "in the accounts file, encrypted with a key kept in the macOS Keychain"
@@ -112,6 +117,45 @@ fn store_on() -> bool {
     std::env::var("NIXBOT_KEYSTORE").map_or(true, |v| v != "off") && keystore::available()
 }
 
+/// The file that holds the sealing key on a server with no keyring: NIXBOT_KEY_FILE, when set.
+/// Windows keeps DPAPI.
+fn key_file() -> Option<std::path::PathBuf> {
+    if cfg!(windows) {
+        return None;
+    }
+    std::env::var_os("NIXBOT_KEY_FILE").filter(|v| !v.is_empty()).map(std::path::PathBuf::from)
+}
+
+/// Whether logins saved now are sealed rather than `plain:` (a key file, or the password store).
+pub fn seals() -> bool {
+    !cfg!(windows) && (key_file().is_some() || store_on())
+}
+
+/// The key in NIXBOT_KEY_FILE (base64 of 32 bytes), made the first time. A key file that exists
+/// but is damaged is an error, never replaced: that would lose every login sealed with it.
+#[cfg(unix)]
+fn key_from_file(path: &std::path::Path) -> Result<[u8; 32]> {
+    use anyhow::Context;
+    use base64::Engine;
+    match std::fs::read_to_string(path) {
+        Ok(text) => b64_decode(text.trim())
+            .ok()
+            .and_then(|b| <[u8; 32]>::try_from(b).ok())
+            .ok_or_else(|| anyhow!("the key file {} is damaged (it must hold the base64 of 32 bytes)", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            use chacha20poly1305::{aead::OsRng, ChaCha20Poly1305, KeyInit};
+            let new: [u8; 32] = ChaCha20Poly1305::generate_key(&mut OsRng).into();
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(dir).with_context(|| format!("Cannot create {}", dir.display()))?;
+            }
+            write_private(path, format!("{}\n", base64::engine::general_purpose::STANDARD.encode(new)).as_bytes())
+                .with_context(|| format!("Cannot write the key file {}", path.display()))?;
+            Ok(new)
+        }
+        Err(e) => Err(e).with_context(|| format!("Cannot read the key file {}", path.display())),
+    }
+}
+
 /// The item that holds the sealing key.
 #[cfg(unix)]
 const KEY_ITEM: &str = "key";
@@ -128,6 +172,11 @@ fn key() -> Result<[u8; 32]> {
     // One process at a time decides whether the key exists: two first saves must not make two keys.
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(std::env::temp_dir().join("nixbot-key.lock"))?;
     lock.lock()?;
+    if let Some(path) = key_file() {
+        let found = key_from_file(&path)?;
+        *k = Some(found);
+        return Ok(found);
+    }
     let found: [u8; 32] = match keystore::find(KEY_ITEM)? {
         Some(text) => b64_decode(text.trim())?.try_into().map_err(|_| anyhow!("the stored nixbot key is damaged"))?,
         None => {
@@ -413,8 +462,13 @@ mod os {
         bail!("this login is DPAPI-protected and can only be read on the Windows PC that saved it: export it with nix-export there")
     }
 
-    /// The password store when there is one, else `plain:` (the file is written private).
+    /// Sealed with the key file when NIXBOT_KEY_FILE is set (a failure is an error: never quietly
+    /// `plain:` when encryption was asked for); else the password store when there is one, else
+    /// `plain:` (the file is written private).
     pub fn protect(value: &str) -> Result<String> {
+        if super::key_file().is_some() {
+            return super::seal(value);
+        }
         if super::store_on() {
             if let Ok(sealed) = super::seal(value) {
                 return Ok(sealed);

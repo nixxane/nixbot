@@ -347,6 +347,35 @@ fn plain_ok(v: &Value) -> bool {
     v.as_str().is_some_and(|s| s.starts_with(sys::PLAIN) && sys::unprotect(s).is_ok_and(|t| !t.is_empty()))
 }
 
+/// Logins saved `plain:` sealed now, when this host seals (NIXBOT_KEY_FILE set, or a keyring):
+/// for a server that ran without a key file before. The .bak copy is replaced too, so no plain
+/// login stays behind in it. Returns how many accounts were sealed.
+pub fn seal_saved_logins() -> Result<usize> {
+    if !sys::seals() {
+        return Ok(0);
+    }
+    let mut rows = accounts_raw()?;
+    let mut sealed = 0;
+    for row in rows.iter_mut() {
+        let mut changed = false;
+        for k in ["LoginProtected", "PasswordProtected"] {
+            if let Some(v) = row[k].as_str().filter(|v| v.starts_with(sys::PLAIN)) {
+                let text = sys::unprotect(v)?;
+                row[k] = json!(sys::protect(&text)?);
+                changed = true;
+            }
+        }
+        sealed += changed as usize;
+    }
+    if sealed > 0 {
+        save_accounts(&rows)?;
+        let path = accounts_path()?;
+        let bak = path.with_extension("json.bak");
+        sys::write_private(&bak, &std::fs::read(&path)?).with_context(|| format!("Cannot replace {}", bak.display()))?;
+    }
+    Ok(sealed)
+}
+
 /// Rows a deck sent with Move to VPS (export::payload: `{row, profile, stock}` each), checked and
 /// saved on this host: its accounts.json (private, logins as `plain:` as nix-export writes them),
 /// the characters' profiles and stock files. A row with an id already saved replaces it. Returns
@@ -392,7 +421,13 @@ pub fn import_accounts(entries: &[Value]) -> Result<Vec<String>> {
     }
     let mut rows = accounts_raw()?;
     let mut ids = vec![];
-    for (row, name, profile, stock) in checked {
+    for (mut row, name, profile, stock) in checked {
+        // The logins came `plain:` (checked above); saved the way this host keeps them: sealed
+        // when it can (a key file or a keyring), else as they came.
+        for k in ["LoginProtected", "PasswordProtected"] {
+            let text = sys::unprotect(row[k].as_str().unwrap_or(""))?;
+            row[k] = json!(sys::protect(&text)?);
+        }
         let id = row["Id"].as_str().unwrap_or("").to_string();
         match rows.iter_mut().find(|r| r["Id"].as_str() == Some(id.as_str())) {
             Some(r) => *r = row,

@@ -195,6 +195,11 @@ async fn run(o: Opts) -> Result<()> {
         nix_native::sys::write_private(&accounts_file, b"[]\n").with_context(|| accounts_file.display().to_string())?;
     }
     check_private(&accounts_file)?;
+    match fleet::seal_saved_logins().context("Cannot seal the saved logins")? {
+        0 => {}
+        n => println!("sealed the logins of {n} account(s) with the key file (they were saved unencrypted)"),
+    }
+    println!("logins: {}", nix_native::sys::storage_text());
     let all = fleet::saved_accounts()?;
     let mut chosen = vec![];
     for a in &all {
