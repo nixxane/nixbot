@@ -288,8 +288,7 @@ mod keystore {
 
 /// Freed heap memory the allocator still holds goes back to the system. glibc keeps what a big
 /// parse freed (the references JSON: ~300 MB at its peak, 14 MB kept) unless asked; elsewhere
-/// there is nothing to do. Under mimalloc (nix-fleet on Linux) this reaches only what C code
-/// allocated (TLS); mimalloc gives freed pages back by itself. A few milliseconds: called after big loads and once a minute.
+/// there is nothing to do. A few milliseconds: called after big loads and once a minute.
 pub fn trim_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
@@ -306,7 +305,7 @@ pub fn trim_memory() {
 ///
 /// And no transparent huge pages for this process: where the system has them "always", the kernel
 /// backs a heap's reserved memory with whole 2 MB pages however little of each is used (160 MB of
-/// a 79-character fleet's 313 MB under mimalloc).
+/// a 79-character fleet's 313 MB, tried under mimalloc).
 pub fn limit_arenas() {
     #[cfg(target_os = "linux")]
     unsafe {
@@ -325,8 +324,8 @@ pub const MMAP_THRESHOLD: usize = 256 << 10;
 /// Bytes the program holds now, counted by `Counting` when the binary runs on it (nix-fleet does).
 static IN_USE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// An allocator that counts the bytes in use around another one. mimalloc and the system allocators
-/// outside glibc say nothing about their heap; this tells the same number on every system.
+/// An allocator that counts the bytes in use around another one. The system allocators outside
+/// glibc say nothing about their heap; this tells the same number on every system.
 pub struct Counting<A>(pub A);
 
 // SAFETY: every call is passed to the inner allocator unchanged; only a counter is kept beside it.
