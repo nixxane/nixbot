@@ -502,6 +502,11 @@ impl World {
                     self.combat.resets += 1;
                     // A teleport ends an exchange (action/exchange.go:396-409).
                     self.exchange.reset();
+                    // And the selection: kept, a teleporter used before (an airship dock after a
+                    // death in town) counted as selected, its portal request went unselected and
+                    // was refused (code 2) on every try.
+                    self.target = None;
+                    self.target_caps = 0;
                 }
                 self.combat.attackers.clear();
                 self.ents.clear();

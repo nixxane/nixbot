@@ -47,3 +47,16 @@ fn npc_services_with_and_without_the_fortress_tax() {
     w.apply(0xB45A, &m, &r);
     assert_eq!((w.target, w.target_caps), (Some(0x40000), 0));
 }
+
+/// A teleport (0x3369, also a revive in town) drops the selection: kept, the airship dock ridden
+/// before still counted as selected when the character walked back to it, no select went out and
+/// the server refused every portal request (code 2) until something else was selected.
+#[test]
+fn a_teleport_drops_the_selection() {
+    let r = RefView::new(refs::empty());
+    let mut w = World::default();
+    w.apply(0xB45A, &npc_answer(0x30d9b, 0x80, &[]), &r);
+    assert_eq!(w.target, Some(0x30d9b));
+    w.apply(0x3369, &[0, 0], &r);
+    assert_eq!((w.target, w.target_caps), (None, 0));
+}
