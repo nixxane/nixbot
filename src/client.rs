@@ -31,7 +31,8 @@ use crate::{
 /// 25 the references contract 4 (gachaPool, unread here); 26 a pet shield flag on 0x3FB2 (unread);
 /// 27 a longer 0xB45A grant for the Battle Arena manager alone.
 /// 28 no wire change: asset schema 6, archive images as .texture (item icons included).
-pub const RELEASE_PROTOCOL: u32 = 28;
+/// 29 attendance contract 1: item lists per tier on 0x3FD2 (the attendance snapshot, unread here).
+pub const RELEASE_PROTOCOL: u32 = 29;
 /// The oldest one a server may still ask for.
 pub const RELEASE_PROTOCOL_MIN: u32 = 25;
 /// How far past RELEASE_PROTOCOL a server may ask: such a protocol is declared without being
