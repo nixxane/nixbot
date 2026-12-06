@@ -251,11 +251,11 @@ fn profile_import(fleet: State<Arc<Fleet>>, id: String, text: String, file_name:
 }
 
 #[tauri::command]
-fn profile_copy(fleet: State<Arc<Fleet>>, from: String, to: Vec<String>) -> Result<usize, String> {
+fn profile_copy(fleet: State<Arc<Fleet>>, from: String, to: Vec<String>, item_filter_only: Option<bool>) -> Result<usize, String> {
     for id in &to {
         not_on_server(id)?;
     }
-    fleet.profile_copy(&from, &to).map_err(|e| format!("{e:#}"))
+    fleet.profile_copy(&from, &to, item_filter_only.unwrap_or(false)).map_err(|e| format!("{e:#}"))
 }
 
 /// Open the character's log file in the default text viewer.
