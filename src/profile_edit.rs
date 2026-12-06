@@ -247,6 +247,36 @@ pub fn keep_own_home(before: Option<&Value>, profile: &mut Value) {
 
 /// NIX Deck "Copy bot settings": the source's profile becomes the target's, keeping the target's
 /// own town section (locked slots).
+/// Only the item filter of one character's settings copied over another's: what to pick up
+/// (hunt.pickup: the kinds, SoX only, include and exclude, radius) and the rules for single items
+/// (items.rules). Everything else (hunting spot, skills, potions, town, party) stays the target's
+/// own. The target needs settings already: a whole copy or an import makes them.
+pub fn copy_item_filter(source: &str, target: &str) -> Result<()> {
+    let from = load_record(source)?;
+    let filter = [("hunt", "pickup"), ("items", "rules")].map(|(a, b)| (a, b, from["profile"][a][b].clone()));
+    profile_rules::update(target, |record| {
+        if !record["profile"].is_object() {
+            bail!("{target} has no settings yet: copy all settings to it first, or import them");
+        }
+        for (a, b, value) in filter {
+            let section = &mut record["profile"][a];
+            if !section.is_object() {
+                *section = json!({});
+            }
+            let section = section.as_object_mut().expect("an object");
+            // The source has none: the target's goes too, so both pick up the same (the defaults).
+            if value.is_null() {
+                section.remove(b);
+            } else {
+                section.insert(b.to_string(), value);
+            }
+        }
+        record["editedAt"] = json!(crate::logfile::iso_now());
+        Ok(())
+    })?;
+    Ok(())
+}
+
 pub fn copy(source: &str, target: &str) -> Result<()> {
     let from = load_record(source)?;
     let mut profile = from["profile"].clone();

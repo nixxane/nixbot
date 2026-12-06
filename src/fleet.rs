@@ -744,13 +744,19 @@ impl Fleet {
         self.profile_view(id)
     }
 
-    /// Copy one account's character's settings over others' (NIX Deck's "Copy bot settings").
-    pub fn profile_copy(&self, from: &str, to: &[String]) -> Result<usize> {
+    /// Copy one account's character's settings over others' (NIX Deck's "Copy bot settings"): all
+    /// of them, or with `item_filter_only` just the item filter (profile_edit::copy_item_filter).
+    /// Running bots take them at once.
+    pub fn profile_copy(&self, from: &str, to: &[String], item_filter_only: bool) -> Result<usize> {
         let source = Self::character_of(from)?;
         let mut done = 0;
         for id in to.iter().filter(|t| t.as_str() != from) {
             let name = Self::character_of(id)?;
-            crate::profile_edit::copy(&source, &name)?;
+            if item_filter_only {
+                crate::profile_edit::copy_item_filter(&source, &name)?;
+            } else {
+                crate::profile_edit::copy(&source, &name)?;
+            }
             if let Some(r) = self.running.lock().unwrap().get(id) {
                 r.live.lock().unwrap().reload_profile = true;
             }

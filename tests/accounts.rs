@@ -85,6 +85,27 @@ fn accounts_and_settings_files() {
     profile_edit::import("twinChar", &with_recall, "recall.json").unwrap();
     assert_eq!(profile_edit::load_record("twinChar").unwrap()["profile"]["leveling"]["recall"], own_recall, "an import keeps it too");
 
+    // Only the item filter: what to pick up and the single-item rules copy, everything else stays.
+    profile_edit::edit("twinChar", &[("potion.hp.pct".into(), json!(55)), ("hunt.radius".into(), json!(250))]).unwrap();
+    let mut alt = profile_edit::load_record("altChar").unwrap();
+    alt["profile"]["hunt"]["pickup"] = json!({ "enabled": true, "soxOnly": true, "equipment": true, "include": "elixir" });
+    alt["profile"]["items"] = json!({ "rules": { "123": { "pick": "yes", "act": "store" } } });
+    std::fs::write(profile_edit::file_for("altChar").unwrap(), alt.to_string()).unwrap();
+    profile_edit::copy_item_filter("altChar", "twinChar").unwrap();
+    let twin = profile_edit::load_record("twinChar").unwrap();
+    assert_eq!(twin["profile"]["hunt"]["pickup"], alt["profile"]["hunt"]["pickup"]);
+    assert_eq!(twin["profile"]["items"]["rules"], alt["profile"]["items"]["rules"]);
+    assert_eq!(twin["profile"]["potion"]["hp"]["pct"], json!(55), "its potions stay");
+    assert_eq!(twin["profile"]["hunt"]["radius"], json!(250), "its hunt settings stay");
+    assert_eq!(twin["profile"]["leveling"]["recall"], own_recall, "its return point stays");
+    let pickup = nix_native::loot::Pickup::from_profile(&twin["profile"]);
+    assert!(pickup.enabled && pickup.sox_only && pickup.kinds["equipment"] && pickup.rules.contains_key(&123));
+    // A source with no filter: the target's goes too (both on the defaults).
+    profile_edit::copy_item_filter("freshChar", "twinChar").unwrap();
+    assert!(profile_edit::load_record("twinChar").unwrap()["profile"]["hunt"]["pickup"].is_null());
+    assert!(profile_edit::copy_item_filter("altChar", "nobodyChar").is_err(), "no settings yet: refused, nothing made");
+    assert!(profile_edit::load_record("nobodyChar").is_err());
+
     // A spot picked on the map: no height yet; a height that is not a number is still refused.
     profile_edit::edit("twinChar", &[("hunt.center".into(), json!({ "regionId": 23916, "x": 1351.0, "z": 494.0 }))]).unwrap();
     assert!(profile_edit::load_record("twinChar").unwrap()["profile"]["hunt"]["center"]["y"].is_null());
