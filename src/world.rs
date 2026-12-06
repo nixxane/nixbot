@@ -777,7 +777,11 @@ impl World {
                 if p.first() == Some(&1) && p.len() >= 5 {
                     self.target = Some(u32::from_le_bytes(p[1..5].try_into()?));
                     self.target_tax = 0;
-                    // NPC grant: [1][gid][0][u32 caps][u8]; gate: [1][gid][u32 caps]([u16 tax]).
+                    // NPC grant: [1][gid][0][u32 caps][u8], and since the game update of 2026-12-04
+                    // more after it for some NPCs (OpenSRO action/select.go): a fortress town's
+                    // merchants their u16 tax (Jangan, Donwhang, Hotan), a gate pulley a u16 state, the
+                    // Battle Arena manager a u16 state. The caps stay at bytes 6-9 in all of them.
+                    // Gate: [1][gid][u32 caps]([u16 tax]).
                     self.target_caps = match p.len() {
                         _ if gate => {
                             if p.len() >= 11 {
@@ -785,7 +789,7 @@ impl World {
                             }
                             u32::from_le_bytes(p[5..9].try_into()?)
                         }
-                        11 if p[5] == 0 => u32::from_le_bytes(p[6..10].try_into()?),
+                        n if n >= 11 && p[5] == 0 => u32::from_le_bytes(p[6..10].try_into()?),
                         9 => u32::from_le_bytes(p[5..9].try_into()?),
                         _ => 0,
                     };
