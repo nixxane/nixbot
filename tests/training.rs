@@ -16,6 +16,9 @@ use nix_native::{
     world::World,
 };
 
+#[path = "common/test_data.rs"]
+mod test_data;
+
 const BICHEON_SMASH_1: u32 = 1;
 const CHUNDUNG_A_1: u32 = 116;
 const STORM_A_1: u32 = 121;
@@ -145,10 +148,7 @@ fn skills_follow_the_masteries_and_the_rotation_moves_on() {
 #[test]
 fn the_bot_sends_one_request_and_waits_for_it() {
     // The bot saves its rotation to the profile: a temporary folder, never the player's.
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("training-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    // SAFETY: the only test in this binary that reads the environment.
-    unsafe { std::env::set_var("NIXDECK_DATA_DIR", &dir) };
+    test_data::own("training");
     let r = refs();
     let mut w = World::default();
     w.me.gid = 100_003;

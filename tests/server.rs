@@ -4,6 +4,9 @@
 use nix_native::server::{self, Settings};
 use serde_json::{json, Value};
 
+#[path = "common/test_data.rs"]
+mod test_data;
+
 fn settings(host: &str, folder: &str) -> Settings {
     Settings { host: host.into(), folder: folder.into(), ..Settings::default() }
 }
@@ -113,11 +116,7 @@ fn setup_script() {
 
 #[test]
 fn settings_file() {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("server-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    // SAFETY: the only test in this binary that reads or sets the environment.
-    unsafe { std::env::set_var("NIXDECK_DATA_DIR", &dir) };
+    let dir = test_data::own("server");
     assert!(!server::load().configured(), "off until a host is set");
     let saved = server::save(&Settings { host: " vps-a ".into(), ..Settings::default() }).unwrap();
     assert_eq!(saved.host, "vps-a");

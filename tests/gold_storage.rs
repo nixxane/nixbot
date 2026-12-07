@@ -32,14 +32,13 @@ const ETC_TF: u32 = 0x036C;
 /// A store item whose references say it cannot be traded (CanTrade 0).
 const BOUND: u32 = 3003;
 
+#[path = "common/test_data.rs"]
+mod test_data;
+
 fn temp_data() {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("gold-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    // SAFETY: every test in this binary sets the same values.
-    unsafe {
-        std::env::set_var("NIXDECK_DATA_DIR", &dir);
-        std::env::set_var("NIX_NAVDATA", "0");
-    }
+    test_data::own("gold");
+    // SAFETY: every test in this binary sets the same value.
+    unsafe { std::env::set_var("NIX_NAVDATA", "0") };
 }
 
 fn hotan(x: f32, z: f32) -> Pos {

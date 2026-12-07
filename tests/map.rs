@@ -2,12 +2,13 @@
 
 use nix_native::fleet::Fleet;
 
+#[path = "common/test_data.rs"]
+mod test_data;
+
 #[tokio::test]
 async fn tiles_come_from_nix_decks_folder_and_saved_ones_are_kept() {
-    let dir = std::env::current_dir().unwrap().join("out").join("test-data").join("map");
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = test_data::own("map");
     std::fs::create_dir_all(dir.join("minimap")).unwrap();
-    std::env::set_var("NIXDECK_DATA_DIR", &dir);
     let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
     std::fs::write(dir.join("minimap").join("112x92.png"), &png).unwrap();
     std::fs::write(dir.join("minimap").join("100x86.none"), b"").unwrap();

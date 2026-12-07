@@ -897,7 +897,7 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
                         l.inventory = bag.clone();
                         let storage = crate::stock::storage(&world, &view);
                         let (name, label) = (world.me.name.clone(), login.label.clone());
-                        std::thread::spawn(move || {
+                        crate::paths::spawn_with_data_dir(move || {
                             let _ = crate::stock::write(&name, &label, bag, storage);
                         });
                     }

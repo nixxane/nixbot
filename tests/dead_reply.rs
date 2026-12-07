@@ -5,11 +5,11 @@ use std::time::{Duration, Instant};
 
 use nix_native::{bot::Bot, cmd, profile::Profile, refs, wire::Pos, world::World};
 
+#[path = "common/test_data.rs"]
+mod test_data;
+
 fn temp_data() {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("dead-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    // SAFETY: every test in this binary sets the same value.
-    unsafe { std::env::set_var("NIXDECK_DATA_DIR", &dir) };
+    test_data::own("dead");
 }
 
 fn setup() -> (World, refs::RefView, Bot) {

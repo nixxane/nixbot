@@ -24,11 +24,11 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+#[path = "common/test_data.rs"]
+mod test_data;
+
 fn temp_data() {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("spots-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    // SAFETY: every test in this binary sets the same value.
-    unsafe { std::env::set_var("NIXDECK_DATA_DIR", &dir) };
+    test_data::own("spots");
 }
 
 /// A level 1 character standing at the level 1 spot leveling picks near Jangan.

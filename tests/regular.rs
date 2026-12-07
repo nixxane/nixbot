@@ -21,15 +21,14 @@ const HP: u32 = 8;
 const RETURN: u32 = 61;
 const REVERSE_TF: u32 = 0x19EC;
 
+#[path = "common/test_data.rs"]
+mod test_data;
+
 fn temp_data() -> std::path::PathBuf {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("regular-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    // SAFETY: every test in this binary sets the same values.
-    unsafe {
-        std::env::set_var("NIXDECK_DATA_DIR", &dir);
-        // No route data in a test: walks go by legs.
-        std::env::set_var("NIX_NAVDATA", "0");
-    }
+    let dir = test_data::own("regular");
+    // No route data in a test: walks go by legs.
+    // SAFETY: every test in this binary sets the same value.
+    unsafe { std::env::set_var("NIX_NAVDATA", "0") };
     dir
 }
 

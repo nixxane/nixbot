@@ -126,10 +126,7 @@ impl Default for Profile {
 pub fn path_for(character: &str) -> Option<PathBuf> {
     let hexname: String = character.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
     // Tests point this at a temporary folder (never the player's own profiles).
-    if let Ok(dir) = std::env::var("NIXDECK_DATA_DIR") {
-        return Some(PathBuf::from(dir).join("headless").join("profiles").join(format!("{hexname}.json")));
-    }
-    std::env::var("LOCALAPPDATA").ok().map(|d| PathBuf::from(d).join("NixDeck").join("headless").join("profiles").join(format!("{hexname}.json")))
+    crate::paths::data_dir().map(|d| d.join("headless").join("profiles").join(format!("{hexname}.json")))
 }
 
 pub fn load(character: &str) -> Profile {

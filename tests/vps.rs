@@ -1,7 +1,7 @@
 //! Running the fleet on a Linux host: plain logins, the remote list that keeps this PC's deck off
 //! those characters, nix-export and a nix-fleet dry run. Everything in a temporary folder
-//! (NIXDECK_DATA_DIR) with made-up logins: never the player's own accounts or profiles, and
-//! nothing connects to a server. One test, because the folder is a process-wide setting.
+//! of the test's own with made-up logins: never the player's own accounts or profiles, and
+//! nothing connects to a server.
 
 use std::{path::Path, process::Command};
 
@@ -42,8 +42,8 @@ fn vps_export_remote_list_and_dry_run() {
     let (pc, out) = (base.join("pc"), base.join("export"));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(pc.join("headless").join("profiles")).unwrap();
-    // SAFETY: the only running test in this binary that does; nothing else reads the environment concurrently.
-    unsafe { std::env::set_var("NIXDECK_DATA_DIR", &pc) };
+    // This test's data folder (the programs it runs are given it in their environment).
+    let _data = nix_native::paths::TestDataDir::set(&pc);
     let rows = vec![
         row("aaaaaaaaaaaa", "farmA", "CharA", "login-a@example.test", "pw-a"),
         row("bbbbbbbbbbbb", "homeacct", "Mine", "login-n@example.test", "pw-n"),

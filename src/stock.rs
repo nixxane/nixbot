@@ -11,10 +11,7 @@ use serde_json::{json, Value};
 use crate::{loot::seal_tier, refs::RefView, world::{Slot, World}};
 
 pub fn dir() -> Option<PathBuf> {
-    if let Ok(d) = std::env::var("NIXDECK_DATA_DIR") {
-        return Some(PathBuf::from(d).join("headless").join("stock"));
-    }
-    std::env::var("LOCALAPPDATA").ok().map(|d| PathBuf::from(d).join("NixDeck").join("headless").join("stock"))
+    crate::paths::data_dir().map(|d| d.join("headless").join("stock"))
 }
 
 /// A character's stock file (`<hex name>.json`).

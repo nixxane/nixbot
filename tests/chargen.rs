@@ -1,5 +1,5 @@
 //! Character creation (chargen.rs) against a stand-in for the game's HTTP API, and the deck rows
-//! it adds (fleet.rs), in a temporary folder (NIXDECK_DATA_DIR): never the player's own accounts.
+//! it adds (fleet.rs), in a temporary folder of each test's own: never the player's own accounts.
 
 use std::sync::{Arc, Mutex};
 
@@ -162,23 +162,12 @@ async fn a_full_login_creates_nothing() {
     assert!(!seen.lock().unwrap().iter().any(|(p, ..)| p == "/character/create"));
 }
 
-/// The tests that point NIXDECK_DATA_DIR at their own folder take turns.
-static DATA_DIR: Mutex<()> = Mutex::new(());
-
-/// A fresh data folder for one test (NIXDECK_DATA_DIR), held until the guard drops.
-fn data_dir(name: &str) -> (std::sync::MutexGuard<'static, ()>, std::path::PathBuf) {
-    let guard = DATA_DIR.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    // SAFETY: only these tests read the environment, one at a time (the lock).
-    unsafe { std::env::set_var("NIXDECK_DATA_DIR", &dir) };
-    (guard, dir)
-}
+#[path = "common/test_data.rs"]
+mod test_data;
 
 #[test]
 fn new_rows_share_the_login_and_logins_group_the_rows() {
-    let (_guard, dir) = data_dir("chargen");
+    let dir = test_data::own("chargen");
     let add = |label: &str, login: &str| fleet::save_account(&fleet::AccountInput { label: label.into(), character: label.into(), login: login.into(), password: "pw".into(), ..Default::default() }).unwrap();
     let a = add("cedarMoss", "Login1");
     add("hollowfern", "login2");
@@ -227,7 +216,7 @@ fn new_rows_share_the_login_and_logins_group_the_rows() {
 #[tokio::test]
 async fn a_login_without_characters_gets_its_first_ones() {
     let (api, seen) = stand_in(vec![]).await;
-    let (_guard, dir) = data_dir("chargen-first");
+    let dir = test_data::own("chargen-first");
     let id = fleet::save_account(&fleet::AccountInput { label: "freshStart".into(), login: "Login9".into(), password: "pw".into(), ..Default::default() }).unwrap();
     let deck = fleet::Fleet::new(&api).unwrap();
 
@@ -278,7 +267,7 @@ async fn a_login_without_characters_gets_its_first_ones() {
 #[tokio::test]
 async fn a_logins_other_characters_are_added_in_one_step() {
     let (api, seen) = stand_in(vec!["Alpha", "Bravo", "Charlie"]).await;
-    let (_guard, dir) = data_dir("chargen-add-existing");
+    let dir = test_data::own("chargen-add-existing");
     // Saved as leonor did: the login once, no character named.
     let id = fleet::save_account(&fleet::AccountInput { label: "main".into(), login: "Login7".into(), password: "pw".into(), group: "One".into(), ..Default::default() }).unwrap();
     let deck = fleet::Fleet::new(&api).unwrap();
@@ -316,7 +305,7 @@ async fn a_logins_other_characters_are_added_in_one_step() {
 /// its new group; a list that does not name every row once is refused and changes nothing.
 #[test]
 fn rows_are_reordered_and_the_dragged_one_changes_group() {
-    let (_guard, dir) = data_dir("reorder");
+    let dir = test_data::own("reorder");
     let add = |label: &str, group: &str| fleet::save_account(&fleet::AccountInput { label: label.into(), login: format!("L-{label}"), password: "pw".into(), group: group.into(), character: label.into(), ..Default::default() }).unwrap();
     let (a, b, c) = (add("Wiz", "EU"), add("Buffer", "EU"), add("Solo", ""));
     let order = || fleet::saved_accounts().unwrap().into_iter().map(|r| (r.label, r.group)).collect::<Vec<_>>();

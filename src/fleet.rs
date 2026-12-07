@@ -37,10 +37,7 @@ pub struct Account {
 
 pub fn accounts_path() -> Result<PathBuf> {
     // Tests point this at a temporary folder (never the player's own accounts).
-    if let Ok(dir) = std::env::var("NIXDECK_DATA_DIR") {
-        return Ok(PathBuf::from(dir).join("accounts.json"));
-    }
-    Ok(PathBuf::from(std::env::var("LOCALAPPDATA")?).join("NixDeck").join("accounts.json"))
+    Ok(crate::paths::data_dir().ok_or_else(|| anyhow!("no data folder: neither NIXDECK_DATA_DIR nor LOCALAPPDATA is set"))?.join("accounts.json"))
 }
 
 /// Whether NIX Deck's data folder takes a new file. A program started from a folder with a Low

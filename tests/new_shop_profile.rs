@@ -1,9 +1,6 @@
 //! SPEC.md section 2: profile settings, the record files and backups.
 
-use std::{
-    path::PathBuf,
-    sync::{Arc, OnceLock},
-};
+use std::{path::PathBuf, sync::Arc};
 
 // The functions that write a character's record are not imported: the wrappers below are the only way
 // to them in this file, and each makes sure the data folder is this test's own first, so no test can
@@ -54,18 +51,12 @@ fn ok(path: &str, v: Value) -> bool {
     set(&mut p, path, v).is_ok()
 }
 
-/// A folder of this test binary; the deck's data folder is pointed at it once.
+#[path = "common/test_data.rs"]
+mod test_data;
+
+/// The test's own data folder (every reader goes through here).
 fn data_dir() -> PathBuf {
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("new-shop-profile-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        // SAFETY: set once, before any test of this binary reads it (every reader goes through data_dir()).
-        unsafe { std::env::set_var("NIXDECK_DATA_DIR", &dir) };
-        dir
-    })
-    .clone()
+    test_data::own("new-shop-profile")
 }
 
 fn backup(profile: Value) -> String {
@@ -365,7 +356,7 @@ fn twenty_threads_edit_one_character() {
     let handles: Vec<_> = (0..20)
         .map(|i| {
             let edits = edits.clone();
-            std::thread::spawn(move || edit("Busy", &[edits[i].clone()], &none).unwrap())
+            nix_native::paths::spawn_with_data_dir(move || edit("Busy", &[edits[i].clone()], &none).unwrap())
         })
         .collect();
     for h in handles {
@@ -377,13 +368,11 @@ fn twenty_threads_edit_one_character() {
         assert_eq!(at, v, "{path}");
     }
     assert_eq!(stored["profile"]["keep"], true);
-    // Only this character's temporary files: the other tests of this file save to the same folder
-    // at the same time.
-    let own = file.file_name().unwrap().to_string_lossy().into_owned();
+    // No temporary file left (the folder is this test's own).
     let left: Vec<String> = std::fs::read_dir(file.parent().unwrap())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n.contains(".tmp") && n.contains(own.as_str()))
+        .filter(|n| n.contains(".tmp"))
         .collect();
     assert!(left.is_empty(), "{left:?}");
 }
