@@ -131,17 +131,20 @@ fn the_planner_waits_expires_and_respects_a_manual_main() {
     pl.report(report("b", 18, "CH"), at(1));
     // A main played by hand (not reported): b2 keeps its own party settings.
     pl.report(Report { main: Some("HandMain".into()), ..report("b2", 18, "CH") }, at(1));
-    // A main that is a leveling character here: c joins the plan all the same.
-    pl.report(Report { main: Some("A".into()), ..report("c", 17, "CH") }, at(1));
+    // A main that is a leveling character here: c keeps its own party settings, and so does
+    // the main (a0), so the player's party is never split.
+    pl.report(report("a0", 19, "CH"), at(0));
+    pl.report(Report { main: Some("a0".into()), ..report("c", 17, "CH") }, at(1));
+    pl.report(report("c0", 17, "CH"), at(1));
     // Not opted in, and under level 5.
     pl.report(Report { wants: false, ..report("d", 18, "CH") }, at(1));
     pl.report(report("e", 4, "CH"), at(1));
     assert!(pl.view("a", at(10)).is_none(), "the first plan waits REPLAN after the first report");
     let v = pl.view("a", at(30)).unwrap();
     assert!(v.lead);
-    assert_eq!(v.members, ["a", "b", "c"]);
+    assert_eq!(v.members, ["a", "b", "c0"]);
     assert_eq!((v.min, v.max), (17, 20));
-    for n in ["b2", "d", "e"] {
+    for n in ["a0", "b2", "c", "d", "e"] {
         assert!(pl.view(n, at(31)).is_none(), "{n}");
     }
     let vb = pl.view("b", at(31)).unwrap();
@@ -149,17 +152,20 @@ fn the_planner_waits_expires_and_respects_a_manual_main() {
     // The leader goes quiet: after REPORT_TTL and the next plan, b leads.
     for s in [60, 90, 120, 150] {
         pl.report(report("b", 18, "CH"), at(s));
-        pl.report(report("c", 17, "CH"), at(s));
-        pl.report(Report { main: Some("A".into()), ..report("c2", 17, "CH") }, at(s));
+        pl.report(report("c0", 17, "CH"), at(s));
     }
     let vb = pl.view("b", at(151)).unwrap();
     assert!(vb.lead, "{vb:?}");
-    assert_eq!(vb.members, ["b", "c"]);
-    // c2's main is no longer a leveling character here: c2 keeps its own party settings.
-    assert!(pl.view("c2", at(151)).is_none());
+    assert_eq!(vb.members, ["b", "c0"]);
+    // The joiner gone quiet: a0 is named by no one any more and joins the plan at the next one.
+    pl.report(report("a0", 19, "CH"), at(152));
+    pl.report(report("b", 18, "CH"), at(181));
+    pl.report(report("c0", 17, "CH"), at(181));
+    pl.report(report("a0", 19, "CH"), at(181));
+    assert!(pl.view("a0", at(182)).is_some(), "no longer anyone's main: in the plan");
     // A member whose home town changed is out of the group until the next plan.
-    pl.report(report("c", 17, "WC"), at(152));
-    assert!(pl.view("c", at(152)).is_none());
+    pl.report(report("c0", 17, "WC"), at(183));
+    assert!(pl.view("c0", at(183)).is_none());
 }
 
 #[test]

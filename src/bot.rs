@@ -2069,11 +2069,12 @@ impl Bot {
         }
         self.group_report = Some(now);
         let p = &self.profile.party;
-        let wants = self.profile.leveling.on && p.level_groups;
-        if !wants && self.group_name.is_none() {
+        let main = (p.join_main && !p.main_name.is_empty()).then(|| p.main_name.clone());
+        // A main to join wins over leveling groups; it is still reported, so the main stays out too.
+        let wants = self.profile.leveling.on && p.level_groups && main.is_none();
+        if !wants && main.is_none() && self.group_name.is_none() {
             return;
         }
-        let main = (p.join_main && !p.main_name.is_empty()).then(|| p.main_name.clone());
         crate::groups::report(
             crate::groups::Report {
                 name: w.me.name.clone(),
