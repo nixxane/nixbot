@@ -3,8 +3,8 @@
 //! rings of tiles: a small pocket (some 25 lattice places) and a large one of 1200 by 1200 (some
 //! 3700). Every request starts in a pocket and wants a place outside, each with its own destination
 //! and place to avoid (so none is answered from memory). The window's graph is off
-//! (`NIX_ROUTE_NO_GRAPH`) and a search has time enough to run dry (`NIX_ROUTE_PLAN_MS`): every
-//! failure tells of every place of its pocket.
+//! (`NIX_ROUTE_NO_GRAPH`), a search has time enough to run dry (`NIX_ROUTE_PLAN_MS`) and failures
+//! are kept for the whole test (`NIX_ROUTE_REMEMBER_MS`): every failure tells of every place of its pocket.
 
 #[path = "new_routes_assets.rs"]
 mod helper;
@@ -15,15 +15,15 @@ use nix_native::{nav::Avoid, route_search, wire::Pos};
 const REGION: u16 = 0x3434;
 
 #[tokio::test(flavor = "multi_thread")]
-// On the macOS runner some searches stop before their pocket runs dry, so the places fall short of the
-// 150 000 asserted at the end (the bound itself holds there). Off on macOS until that is understood.
-#[cfg_attr(target_os = "macos", ignore = "macOS: searches stop before the pocket runs dry")]
 async fn failures_remembered_are_bounded() {
     let dir = helper::test_data("memory");
     // SAFETY: the only test of this binary, before any search.
     unsafe {
         std::env::set_var("NIX_ROUTE_NO_GRAPH", "1");
         std::env::set_var("NIX_ROUTE_PLAN_MS", "60000");
+        // Failures are forgotten after 20 s; on a slow machine the 140 requests take longer than that,
+        // and the first ones would be gone before the bound is reached.
+        std::env::set_var("NIX_ROUTE_REMEMBER_MS", "3600000");
     }
     let mut w = World::new(&dir);
     let ring = |lo: usize, hi: usize, x: usize, z: usize| {
