@@ -21,10 +21,11 @@ The bot hunts, loots, uses potions and buffs, visits towns, walks and travels, a
 
 ## Download
 
-Builds are on the [Releases](../../releases) page:
+Releases are on the [Releases](../../releases) page. Installed copies update to them by themselves (see Updates).
 
-- **dev**: built from every push to `main`, for testing (Windows and Linux; macOS comes with the releases).
-- **v…**: releases. Installed copies update to these by themselves (see Updates).
+Testers: every push to `main` is also built for Windows and Linux. Open the newest **release** run under
+[Actions](../../actions/workflows/release.yml) and download **nixbot-dev-…** from its Artifacts (signed in to GitHub;
+kept 14 days). Installed copies never update to these.
 
 | System | Files |
 |---|---|
