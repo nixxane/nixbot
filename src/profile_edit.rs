@@ -74,10 +74,20 @@ pub fn file_for(character: &str) -> Result<PathBuf> {
     crate::profile::path_for(character).ok_or_else(|| anyhow!("LOCALAPPDATA is not set"))
 }
 
+/// What a character without stored settings shows (a new character, before its first import).
+pub fn no_settings(character: &str) -> String {
+    format!("No settings for {character} yet: import a browser bot backup (Import bot-lean backup…) or copy them from another character.")
+}
+
 /// The stored record ({character, ..., profile}).
 pub fn load_record(character: &str) -> Result<Value> {
     let file = file_for(character)?;
-    let text = std::fs::read_to_string(&file).with_context(|| format!("No settings for {character} (import them in NIX Deck first)"))?;
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        // A new character: no file yet is the normal case, not an error worth the system's wording.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!("{}", no_settings(character)),
+        Err(e) => return Err(e).with_context(|| format!("Could not read the settings of {character}")),
+    };
     let v: Value = serde_json::from_str(&text).context("The settings file is not JSON")?;
     if !v["profile"].is_object() {
         bail!("The settings file has no profile");

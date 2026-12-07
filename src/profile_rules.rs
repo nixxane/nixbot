@@ -304,7 +304,7 @@ pub fn edit(character: &str, edits: &[(String, Value)], own: &dyn Fn(&str, &Valu
         // The record as `update` read it (waiting for a file another program holds): the same
         // errors as `profile_edit::load_record`.
         if record.is_null() {
-            bail!("No settings for {character} (import them in NIX Deck first)");
+            bail!("{}", crate::profile_edit::no_settings(character));
         }
         let Some(fields) = record.as_object_mut().filter(|o| o.get("profile").is_some_and(Value::is_object)) else {
             bail!("The settings file has no profile");

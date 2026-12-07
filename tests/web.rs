@@ -139,7 +139,8 @@ fn control_page_and_api() {
     // Settings: read only, as the deck's panel shows them; none saved is a clear 404.
     let (code, _, body) = get(port, "/api/profile?id=aaaaaaaaaaaa", &host, Some(token));
     assert_eq!(code, 404, "{body}");
-    assert!(body.contains("No settings for CharA"), "{body}");
+    assert!(body.contains("No settings for CharA yet"), "{body}");
+    assert!(!body.contains("os error"), "a missing file is a plain message, not the system's: {body}");
     let profiles = dir.join("headless").join("profiles");
     std::fs::create_dir_all(&profiles).unwrap();
     std::fs::write(profiles.join(format!("{}.json", hex("CharA"))), r#"{"profile":{"hunt":{"radius":444}}}"#).unwrap();
