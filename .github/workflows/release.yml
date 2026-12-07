@@ -1,6 +1,7 @@
 name: release
-# Every push to main: Windows and Linux builds, tested, published as the rolling "dev"
-# pre-release (testers download it; the updater ignores pre-releases).
+# Every push to main: Windows and Linux builds, tested, kept as the run's download "nixbot-dev-<commit>"
+# (Actions → the newest "release" run → Artifacts; 14 days). Not a release: the Releases page has
+# only the real ones.
 # A tag v<version> (the version in Cargo.toml): the same builds as a real release, which installed
 # copies update to (src/update.rs reads <program>-<target>[.exe] and SHA256SUMS).
 on:
@@ -66,6 +67,7 @@ jobs:
         with:
           name: dist-${{ matrix.target }}
           path: dist/*
+          retention-days: 1
   publish:
     needs: build
     runs-on: ubuntu-latest
@@ -86,11 +88,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - name: Dev build (a push to main)
         if: github.ref_type == 'branch'
-        run: |
-          gh release delete dev --cleanup-tag --yes || true
-          short=$(git rev-parse --short HEAD)
-          gh release create dev dist/* --prerelease --target "$GITHUB_SHA" \
-            --title "Dev build $(date -u +%Y-%m-%d) ($short)" \
-            --notes "Built from $short on every push to main, for testing (Windows and Linux; macOS builds come with the releases). Not an update: installed copies update only to tagged releases."
-        env:
-          GH_TOKEN: ${{ github.token }}
+        run: echo "short=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+      - if: github.ref_type == 'branch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nixbot-dev-${{ env.short }}
+          path: dist/*
+          retention-days: 14

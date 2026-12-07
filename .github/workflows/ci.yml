@@ -1,5 +1,5 @@
 name: ci
-# Pull requests only: a push to main is tested by the release workflow (its dev build).
+# Pull requests only: a push to main is tested by the release workflow (its dev build, an Actions download).
 on:
   pull_request:
 permissions:
