@@ -65,3 +65,11 @@ fn maintenance_is_not_a_protocol_failure() {
     assert!(!server_unavailable("world: WebSocket protocol error: Connection reset without closing handshake"));
     assert!(!server_unavailable("login refused: wrong password"));
 }
+
+/// During a restart the server list has no shard open: sign_in fails with "no open server" on
+/// every try. That is the server's, too: counted, the shutdown and the next two tries stopped
+/// every character on an unchecked protocol within seconds.
+#[test]
+fn no_open_server_is_not_a_protocol_failure() {
+    assert!(server_unavailable("servers: no open server"));
+}
