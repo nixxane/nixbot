@@ -211,6 +211,10 @@
 <div id="ask" class="modal ask" hidden><div class="box" id="askbox" role="alertdialog" aria-modal="true"></div></div>
 <div id="tipjar" class="tipjar" role="status" hidden></div>
 <script>
+// Zero-setup leveling and Create characters are not ready for everyone yet: their buttons and the
+// Leveling settings stay hidden while this is false. A character that already has leveling on still
+// shows the Leveling box, so it can be turned off.
+const LEVELING_UI = false;
 const tauri = window.__TAURI__;
 const invoke = tauri ? tauri.core.invoke : previewInvoke;
 // Browser preview only: sample settings, edits applied in memory.
@@ -568,7 +572,7 @@ function render() {
       : (sel.running ? `<button data-deposit="${esc(sel.id)}" title="The next town trip now, and the gold above the keep amount to the storage character (Gold storage)">Go to town</button>` : "")
         + (sel.hasLogin && !onVps ? `<button class="primary" data-webopen="${esc(sel.id)}">Play</button>` : "")
         + (sel.running ? `<button class="danger" data-stop="${esc(sel.id)}">Stop</button>` : sel.hasLogin && !onVps ? `<button data-start="${esc(sel.id)}">Start</button>` : "")
-        + (sel.hasLogin && !onVps ? `<button data-createfor="${esc(sel.id)}" title="Fill this game login's free character slots with new leveling characters">Create characters…</button>` : "")
+        + (LEVELING_UI && sel.hasLogin && !onVps ? `<button data-createfor="${esc(sel.id)}" title="Fill this game login's free character slots with new leveling characters">Create characters…</button>` : "")
         + (onVps && snap.server ? ["start", "stop", "restart"].map(x => `<button data-vpsact="${x}" data-id="${esc(sel.id)}" title="${x[0].toUpperCase() + x.slice(1)} it on ${esc(sel.remote)}">${x === "start" ? "Start" : x === "stop" ? "Stop" : "Restart"} on VPS</button>`).join("") + `<button class="primary" data-fromvps="${esc(sel.id)}" title="Stop it on ${esc(sel.remote)} and bring it back here">Bring back</button>` : "")
         + (!onVps && !inWeb && snap.server && sel.hasLogin ? `<button data-tovps="${esc(sel.id)}" title="Stop it here and run it on ${esc(snap.server)}">Move to VPS</button>` : "");
     // A server whose nix-fleet is older sends only part of this (no MP, position, tabs): say so.
@@ -1016,7 +1020,7 @@ function fields(v) {
   const mall = (k, label) => [["bool", `mall.${k}.on`, `mall.${k}.on`, label],
     ["int", `mall.${k}.low`, `mall.${k}.low`, "… when at or below", { min: 0, max: 10000 }],
     ["int", `mall.${k}.target`, `mall.${k}.target`, "… up to", { min: 1, max: 10000 }]];
-  return [
+  const list = [
     ["Hunt", [
       ["center"],
       ["int", "hunt.radius", "hunt.radius", "Hunt radius (game units)", { min: 50, max: 2000 }],
@@ -1091,6 +1095,7 @@ function fields(v) {
       ["bool", "goldStorage.on", "goldStorage.on", "This is the storage character (stands in town, takes gold and, when set, items; never hunts)"],
       ["note", "Set by the Gold storage button for the character named there. The storage character takes only from this deck's characters, and only what each one announced: the gold, and with \"Items too\" the items by kind and count; it never puts anything on its side."]]],
   ];
+  return LEVELING_UI || v?.leveling?.on ? list : list.filter(([name]) => name !== "Leveling");
 }
 // ───────────── Skill rotations and buffs (whole lists saved: macro.rotations.<class>, macro.buffs) ─────────────
 const ROTATION_CLASSES = [["normal", "Normal"], ["champion", "Champion"], ["giant", "Giant (and party giant)"], ["party", "Party"], ["elite", "Elite"], ["unique", "Unique (and titan)"]];
@@ -1563,6 +1568,7 @@ async function runCreate() {
 }
 const createFor = one => openCreate(one).catch(err => { $("modalbox").innerHTML = `<h3>Create characters</h3><div class="msg">${esc(String(err))}</div><div class="actions"><button data-accancel>Close</button></div>`; $("modal").hidden = false; });
 $("createbtn").addEventListener("click", () => createFor(null));
+$("createbtn").hidden = !LEVELING_UI;
 // Right-click on a character: a small menu for its account.
 const ctx = document.createElement("div");
 ctx.className = "ctxmenu"; ctx.hidden = true;
@@ -1574,7 +1580,7 @@ $("accounts").addEventListener("contextmenu", e => {
   const a = snap.accounts.find(x => x.id === row.dataset.sel);
   if (!a) return;
   selected = a.id; render();
-  ctx.innerHTML = `<button data-ctx="create" ${a.hasLogin && !a.remote ? "" : "disabled"}>Create characters on this login…</button><button data-ctx="edit">Edit account…</button>`
+  ctx.innerHTML = (LEVELING_UI ? `<button data-ctx="create" ${a.hasLogin && !a.remote ? "" : "disabled"}>Create characters on this login…</button>` : "") + `<button data-ctx="edit">Edit account…</button>`
     + (!snap.server ? "" : a.remote ? `<button data-ctx="fromvps">Bring back from ${esc(snap.server)}…</button>` : `<button data-ctx="tovps" ${a.hasLogin && !(snap.web || []).includes(a.id) ? "" : "disabled"}>Move to ${esc(snap.server)}…</button>`);
   ctx.dataset.id = a.id;
   ctx.style.left = Math.min(e.clientX, innerWidth - 240) + "px"; ctx.style.top = Math.min(e.clientY, innerHeight - 130) + "px";

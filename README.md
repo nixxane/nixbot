@@ -17,8 +17,7 @@ you play any of them yourself.
 | `nix-native` | Logs characters in and measures memory; plays only with `--hunt` or `--town-now` |
 | `nix-export` | Writes saved accounts and profiles for a Linux host (passwords in plain text) |
 
-The bot hunts, loots, uses potions and buffs, visits towns, walks and travels, works in parties, and levels new
-characters from 1 by itself (spots, gear, skills, masteries, moving town).
+The bot hunts, loots, uses potions and buffs, visits towns, walks and travels, and works in parties.
 
 ## Download
 
