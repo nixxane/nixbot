@@ -377,7 +377,14 @@ fn twenty_threads_edit_one_character() {
         assert_eq!(at, v, "{path}");
     }
     assert_eq!(stored["profile"]["keep"], true);
-    let left: Vec<String> = std::fs::read_dir(file.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.contains(".tmp")).collect();
+    // Only this character's temporary files: the other tests of this file save to the same folder
+    // at the same time.
+    let own = file.file_name().unwrap().to_string_lossy().into_owned();
+    let left: Vec<String> = std::fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains(".tmp") && n.contains(own.as_str()))
+        .collect();
     assert!(left.is_empty(), "{left:?}");
 }
 
