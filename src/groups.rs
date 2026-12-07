@@ -4,9 +4,10 @@
 //!   town, alive, its spot, and whether it opts in. A report not refreshed for REPORT_TTL no longer
 //!   counts (a session that ended without `forget`), as leveling.rs's spot registry.
 //! - Opting in: leveling on and `party.levelGroups` (default true), level MIN_LEVEL or more (the
-//!   party board lists nobody under level 5), and no `party.joinMain` with a main that is not
-//!   itself an opted-in character of this process (characters put into a main played by hand keep
-//!   their own party settings).
+//!   party board lists nobody under level 5), and no `party.joinMain`. A main named in
+//!   `party.joinMain` wins over the plan: the characters joining it and the main itself (named by
+//!   any character's report) keep their own party settings, so a party of 8 the player set up is
+//!   never split into leveling groups.
 //! - The plan (`regroup`) is recomputed at most every REPLAN, the first one REPLAN after the first
 //!   report so that a fleet starting together is seen whole. Per home town, by level (then name):
 //!   groups of at most GROUP_MAX (8; GROUP_MAX_LEVELING (4) below GROUP_SMALL_BELOW) whose levels are at most LEVEL_GAP apart. Groups are stable: a group
@@ -397,13 +398,13 @@ impl Planner {
 
     /// The opted-in characters with a live report (module notes).
     pub fn people(&self, now: Instant) -> Vec<Person> {
-        let wants = |n: &str| self.entries.iter().any(|(k, (r, t))| k.eq_ignore_ascii_case(n) && r.wants && now.saturating_duration_since(*t) < REPORT_TTL);
+        let named_main = |n: &str| self.entries.values().any(|(r, t)| now.saturating_duration_since(*t) < REPORT_TTL && r.main.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(n)));
         let mut out: Vec<Person> = self
             .entries
             .values()
             .filter(|(_, t)| now.saturating_duration_since(*t) < REPORT_TTL)
             .map(|(r, _)| r)
-            .filter(|r| r.wants && r.level >= MIN_LEVEL && r.main.as_deref().is_none_or(wants))
+            .filter(|r| r.wants && r.main.is_none() && r.level >= MIN_LEVEL && !named_main(&r.name))
             .filter_map(|r| Some(Person { name: r.name.clone(), level: r.level, town: r.town.clone()? }))
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
