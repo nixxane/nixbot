@@ -24,15 +24,13 @@ const TF_PILL: u32 = 0x096C;
 const ZOMBIE: u32 = 1 << 5;
 const POISON: u32 = 1 << 3;
 
+#[path = "common/test_data.rs"]
+mod test_data;
+
 fn temp_data() {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("new-potions-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    // SAFETY: every test in this binary sets the same values.
-    unsafe {
-        std::env::set_var("NIXDECK_DATA_DIR", &dir);
-        std::env::set_var("LOCALAPPDATA", &dir);
-        std::env::set_var("NIX_NAVDATA", "0");
-    }
+    test_data::own("new-potions");
+    // SAFETY: every test in this binary sets the same value.
+    unsafe { std::env::set_var("NIX_NAVDATA", "0") };
 }
 
 fn item(tf: u32, name: &str, params: [i64; 4]) -> ItemRef {

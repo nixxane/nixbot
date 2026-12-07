@@ -2,6 +2,9 @@
 
 use nix_native::fleet::{age_text, event_stamp, event_text};
 
+#[path = "common/test_data.rs"]
+mod test_data;
+
 #[test]
 fn a_last_event_reads_as_how_long_ago() {
     assert_eq!(event_stamp("87886s walked to the spot"), Some(87886));
@@ -32,10 +35,7 @@ fn a_snapshot_row_for_the_deck() {
 /// start, seconds spent building, the heap they hold) and, where the allocator tells (glibc), its heap.
 #[tokio::test]
 async fn the_snapshot_reports_windows_and_heap() {
-    let dir = std::env::current_dir().unwrap().join("out").join("test-data").join("status-memory");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::env::set_var("NIXDECK_DATA_DIR", &dir);
+    test_data::own("status-memory");
     let fleet = nix_native::fleet::Fleet::new("https://example.invalid").unwrap();
     let m = &fleet.snapshot()["memory"];
     for key in ["workingSetMB", "privateMB", "windows", "windowsBuilt", "windowBuildS", "windowsMB"] {

@@ -4,6 +4,9 @@ use std::time::{Duration, Instant};
 
 use nix_native::alerts::{self, Act, Monitor, Obs, Settings};
 
+#[path = "common/test_data.rs"]
+mod test_data;
+
 fn hooked() -> Settings {
     Settings { webhook: Some("https://discord.com/api/webhooks/1/x".into()), ..Default::default() }
 }
@@ -114,10 +117,7 @@ fn the_watchdog_acts_three_times_then_only_tells() {
 
 #[test]
 fn settings_keep_what_nix_deck_wrote() {
-    let dir = std::env::current_dir().unwrap().join("out").join("test-data").join("alerts");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::env::set_var("NIXDECK_DATA_DIR", &dir);
+    let dir = test_data::own("alerts");
     std::fs::write(dir.join("settings.json"), r#"{ "WebhookProtected": null, "AlertsOff": [7, 3], "WatchdogOn": true, "WatchdogMinutes": 15, "WatchdogAction": 2, "Theme": "dark" }"#).unwrap();
     let mut s = alerts::load();
     assert_eq!((s.watchdog_minutes, s.watchdog_action, s.off.len()), (15, 2, 2));

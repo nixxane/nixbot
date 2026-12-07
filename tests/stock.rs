@@ -1,4 +1,4 @@
-//! Stock files (stock.rs) in a scratch folder (NIXDECK_DATA_DIR): the bag and pet written in
+//! Stock files (stock.rs) in a scratch folder of the test's own: the bag and pet written in
 //! NIX Deck's StockIndex format, a storage seen earlier kept, and every row read back.
 
 use nix_native::{
@@ -8,12 +8,12 @@ use nix_native::{
 };
 use serde_json::json;
 
+#[path = "common/test_data.rs"]
+mod test_data;
+
 #[test]
 fn stock_files_round_trip() {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("stock-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    // SAFETY: the only test in this binary.
-    unsafe { std::env::set_var("NIXDECK_DATA_DIR", &dir) };
+    let dir = test_data::own("stock");
 
     let mut refs = RefView::new(refs::empty());
     let item = |name: &str, codename: &str| ItemRef { type_flags: 0, name: name.into(), codename: codename.into(), params: [0; 4], fields: ItemFields::default() };

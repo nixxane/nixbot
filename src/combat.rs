@@ -648,14 +648,9 @@ mod tests {
     const BUFF: u32 = 10376;
 
     fn temp_data() {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("unit-combat-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        // SAFETY: every test of this crate sets these to a folder under out/test-data.
-        unsafe {
-            std::env::set_var("NIXDECK_DATA_DIR", &dir);
-            std::env::set_var("LOCALAPPDATA", &dir);
-            std::env::set_var("NIX_NAVDATA", "0");
-        }
+        crate::paths::test_data_dir("unit-combat");
+        // SAFETY: every test of this crate sets the same value.
+        unsafe { std::env::set_var("NIX_NAVDATA", "0") };
     }
 
     fn world() -> World {

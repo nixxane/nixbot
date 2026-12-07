@@ -17,12 +17,14 @@ use nix_native::{
     world::{Entity, Kind, Pet, Slot, World},
 };
 
-/// No test here reads or writes files; the data folders point under out/test-data all the same.
+#[path = "common/test_data.rs"]
+mod test_data;
+
+/// No test here reads or writes files; each has a data folder of its own all the same.
 fn data_dirs() {
-    let d = std::env::current_dir().unwrap().join("out/test-data");
-    std::env::set_var("NIXDECK_DATA_DIR", &d);
-    std::env::set_var("LOCALAPPDATA", &d);
-    std::env::set_var("NIX_NAVDATA", "0");
+    test_data::own("town-round");
+    // SAFETY: every test in this binary sets the same value.
+    unsafe { std::env::set_var("NIX_NAVDATA", "0") };
 }
 
 const ME: u32 = 100_003;

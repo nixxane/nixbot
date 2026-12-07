@@ -82,10 +82,7 @@ impl Default for Settings {
 }
 
 pub fn settings_path() -> Option<PathBuf> {
-    if let Ok(d) = std::env::var("NIXDECK_DATA_DIR") {
-        return Some(PathBuf::from(d).join("settings.json"));
-    }
-    std::env::var("LOCALAPPDATA").ok().map(|d| PathBuf::from(d).join("NixDeck").join("settings.json"))
+    crate::paths::data_dir().map(|d| d.join("settings.json"))
 }
 
 fn raw() -> Value {

@@ -298,11 +298,11 @@ fn the_crowding_penalty_ignores_party_members() {
     }
 }
 
+#[path = "common/test_data.rs"]
+mod test_data;
+
 fn temp_data() {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("groups-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    // SAFETY: every test in this binary sets the same value.
-    unsafe { std::env::set_var("NIXDECK_DATA_DIR", &dir) };
+    test_data::own("groups");
 }
 
 fn leveler(name: &str, level: u32, at: Pos) -> (World, Bot) {

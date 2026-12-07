@@ -10,7 +10,6 @@
 //! Writes out/probe.json.
 
 use std::{
-    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -23,7 +22,7 @@ use nix_native::{
 use serde_json::{json, Value};
 
 fn saved_accounts() -> Result<Vec<Value>> {
-    let path = PathBuf::from(std::env::var("LOCALAPPDATA")?).join("NixDeck").join("accounts.json");
+    let path = nix_native::fleet::accounts_path()?;
     let text = std::fs::read_to_string(&path).with_context(|| path.display().to_string())?;
     Ok(serde_json::from_str::<Vec<Value>>(text.trim_start_matches('\u{feff}'))?)
 }

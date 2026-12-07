@@ -7,14 +7,11 @@ use nix_native::{
     world::{ChatSent, World},
 };
 
+#[path = "common/test_data.rs"]
+mod test_data;
+
 fn temp_data() {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("new-chat-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    // SAFETY: every test in this binary sets the same values.
-    unsafe {
-        std::env::set_var("NIXDECK_DATA_DIR", &dir);
-        std::env::set_var("LOCALAPPDATA", &dir);
-    }
+    test_data::own("new-chat");
 }
 
 /// The line the world shows for a refusal `code` of a message on `channel` to `target`.

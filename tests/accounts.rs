@@ -1,17 +1,15 @@
 //! Accounts and settings files the deck writes (fleet.rs, profile_edit.rs), all in a temporary
-//! folder (NIXDECK_DATA_DIR): never the player's own accounts.json or profiles. One test, run
-//! alone, because the folder is a process-wide setting.
+//! folder of the test's own: never the player's own accounts.json or profiles.
 
 use nix_native::{fleet, profile_edit, sys};
 use serde_json::{json, Value};
 
+#[path = "common/test_data.rs"]
+mod test_data;
+
 #[test]
 fn accounts_and_settings_files() {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("deck-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    // SAFETY: the only test in this binary; nothing else reads the environment concurrently.
-    unsafe { std::env::set_var("NIXDECK_DATA_DIR", &dir) };
+    let dir = test_data::own("deck");
 
     // DPAPI round trip with NIX Deck's entropy.
     let sealed = sys::protect("hunter2").unwrap();

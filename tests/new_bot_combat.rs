@@ -22,15 +22,13 @@ const IMBUE: u32 = 3392;
 
 type Frame = (u16, Vec<u8>);
 
+#[path = "common/test_data.rs"]
+mod test_data;
+
 fn temp_data() {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("new-combat-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    // SAFETY: every test in this binary sets the same values.
-    unsafe {
-        std::env::set_var("NIXDECK_DATA_DIR", &dir);
-        std::env::set_var("LOCALAPPDATA", &dir);
-        std::env::set_var("NIX_NAVDATA", "0");
-    }
+    test_data::own("new-combat");
+    // SAFETY: every test in this binary sets the same value.
+    unsafe { std::env::set_var("NIX_NAVDATA", "0") };
 }
 
 fn at(x: f32) -> Pos {

@@ -18,6 +18,9 @@ use nix_native::{
     world::{Entity, Kind, Slot, World},
 };
 
+#[path = "common/test_data.rs"]
+mod test_data;
+
 const HP: u32 = 8;
 const RETURN: u32 = 61;
 const ELIXIR: u32 = 3001;
@@ -45,13 +48,9 @@ fn entity(ref_id: u32, kind: Kind, pos: Pos, name: Option<&str>) -> Entity {
 /// A depositor in Hotan with a stack its item rule stores, the storage character of this process
 /// in view (30 free bag slots), and Hotan's warehouse NPC.
 fn depositor(name: &str, vault: &str) -> (World, RefView, Bot) {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("gold-unchecked-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    test_data::own("gold-unchecked");
     // SAFETY: the only test in this binary.
-    unsafe {
-        std::env::set_var("NIXDECK_DATA_DIR", &dir);
-        std::env::set_var("NIX_NAVDATA", "0");
-    }
+    unsafe { std::env::set_var("NIX_NAVDATA", "0") };
     let mut r = RefView::new(refs::empty());
     r.local.items.insert(HP, item(0x08EC, "HP potion (X-Large)", "ITEM_ETC_HP_POTION_05"));
     r.local.items.insert(RETURN, item(0x09EC, "Return Scroll", "ITEM_ETC_SCROLL_RETURN_01"));

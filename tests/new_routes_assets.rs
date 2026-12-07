@@ -42,19 +42,16 @@ extern "C" fn remove_data_dir() {
     }
 }
 
-/// NIXDECK_DATA_DIR and LOCALAPPDATA under out/test-data, before anything else; the folder is
-/// removed when the test process ends.
+/// This process's folder under out/test-data (the tests' NIXDECK_OUT_DIR and files); it is
+/// removed when the test process ends. Route tests never read the data folder (accounts,
+/// profiles), so it is not pointed here.
 pub fn test_data(name: &str) -> PathBuf {
     DATA_DIR
         .get_or_init(|| {
             let dir = root().join("out").join("test-data").join(format!("{name}-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
-            // SAFETY: set once, before any other thread of the test reads them.
-            unsafe {
-                std::env::set_var("NIXDECK_DATA_DIR", &dir);
-                std::env::set_var("LOCALAPPDATA", &dir);
-                atexit(remove_data_dir);
-            }
+            // SAFETY: registers a cleanup; no other effect.
+            unsafe { atexit(remove_data_dir) };
             dir
         })
         .clone()

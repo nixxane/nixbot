@@ -15,14 +15,11 @@ const STRANGER: u32 = 200_002;
 const NUKE: u32 = 8769;
 const SELF_BUFF: u32 = 10376;
 
+#[path = "common/test_data.rs"]
+mod test_data;
+
 fn temp_data() {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("out").join("test-data").join(format!("new-hits-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    // SAFETY: every test in this binary sets the same values.
-    unsafe {
-        std::env::set_var("NIXDECK_DATA_DIR", &dir);
-        std::env::set_var("LOCALAPPDATA", &dir);
-    }
+    test_data::own("new-hits");
 }
 
 fn ent(kind: Kind, name: Option<&str>, x: f32) -> Entity {

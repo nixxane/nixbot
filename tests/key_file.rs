@@ -23,8 +23,7 @@ fn logins_are_sealed_with_the_key_file() {
     let (data, keys) = (d.join("data"), d.join("keys"));
     std::fs::create_dir_all(&data).unwrap();
     let key = keys.join("nixbot.key");
-    std::env::set_var("NIXDECK_DATA_DIR", &data);
-    std::env::set_var("LOCALAPPDATA", &data);
+    let _data = nix_native::paths::TestDataDir::set(&data);
     std::env::set_var("NIXDECK_OUT_DIR", d.join("out"));
     std::env::set_var("NIXBOT_KEYSTORE", "off");
     std::env::set_var("NIXBOT_KEY_FILE", &key);
