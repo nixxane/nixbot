@@ -621,6 +621,8 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
     let mut ping = tokio::time::interval(Duration::from_secs(5));
     let mut ack = tokio::time::interval(Duration::from_secs(1));
     let mut publish = tokio::time::interval(Duration::from_secs(2));
+    // Hunting asked for, but the character has no settings yet: no bot until it has (client.rs entry).
+    let mut no_settings = false;
     let mut bot_tick = tokio::time::interval(Duration::from_millis(200));
     let mut bot: Option<Bot> = None;
     // The collision window around the character, loaded in the background (shared across sessions).
@@ -686,9 +688,20 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
                             entered = true;
                             if login.hunt && bot.is_none() {
                                 let profile = profile::load(&character);
-                                if !profile.found {
-                                    eprintln!("{}: no NIX Deck bot profile for {character}; hunting around the entry point with defaults", login.label);
+                                // No settings: no bot. With defaults it would hunt with plain attacks,
+                                // no potions and no loot, and die; it waits for settings instead
+                                // (the publish tick starts it once they are saved).
+                                no_settings = !profile.found;
+                                if no_settings {
+                                    eprintln!("{}: no NIX Deck bot profile for {character}; not hunting until it has settings", login.label);
+                                    if let Some(mut log) = crate::logfile::LogFile::open(&character) {
+                                        log.line('S', &crate::profile_edit::no_settings(&character));
+                                        log.flush();
+                                    }
                                 }
+                            }
+                            if login.hunt && bot.is_none() && !no_settings {
+                                let profile = profile::load(&character);
                                 let mut b = Bot::new(profile, world.me.pos);
                                 b.town_now = login.town_now;
                                 b.mall = Buyer::new(live.lock().unwrap().mall_ledger(&division, &character));
@@ -875,7 +888,19 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
                         parts.noted = true;
                         crate::logfile::note(&character, &parts.line(&view, rows, &big));
                     }
+                    // Settings saved for a character that had none: the bot starts now.
+                    if no_settings && bot.is_none() && profile::load(&character).found {
+                        no_settings = false;
+                        let mut b = Bot::new(profile::load(&character), world.me.pos);
+                        b.mall = Buyer::new(l.mall_ledger(&division, &character));
+                        b.log = crate::logfile::LogFile::open(&character);
+                        b.event("settings found: hunting starts".into());
+                        bot = Some(b);
+                    }
                     let mut s = world.summary(&view);
+                    if no_settings && bot.is_none() {
+                        s["bot"] = json!({ "status": crate::profile_edit::no_settings(&character) });
+                    }
                     if let Some(b) = &bot {
                         s["bot"] = json!({
                             "status": b.status(&world, &view), "events": published(&b.events, PUBLISHED_EVENTS), "trace": published(&b.trace, PUBLISHED_TRACE), "sox": b.sox_items,
