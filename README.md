@@ -197,8 +197,8 @@ failing on it stops.
 cargo test --workspace
 ```
 
-Tests read and write the data folder: on a machine with real accounts, set `NIXDECK_DATA_DIR` and `LOCALAPPDATA` to
-scratch folders first. Ignored tests need the network, the game's own data files or a long measurement. "SPEC" in
+Each test uses a data folder of its own; on a machine with real accounts, also point `NIXDECK_DATA_DIR` and
+`LOCALAPPDATA` at scratch folders first, as a safety net. Ignored tests need the network, the game's own data files or a long measurement. "SPEC" in
 test comments means the written specification a part was made from, which is not in this repository.
 
 Working on the code: see [AGENTS.md](AGENTS.md). Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -14,17 +14,21 @@ Notes for coding agents (and people) working on nixbot. Read README.md first for
 | `src/*.json`, `src/teleports.txt` | Game world tables (towns, leveling spots, teleporters); `tools/teleport_table.rs` regenerates the last |
 | `tests/` | Integration tests, one file per area |
 | `tools/third_party.py` | The licence list each release carries |
-| `.github/workflows/` | `release.yml`: builds Windows, Linux and macOS on every push to `main` (the rolling `dev` pre-release) and on tags `v*` (releases); `ci.yml`: tests on pull requests |
+| `.github/workflows/` | `release.yml`: on every push to `main`, tested Windows and Linux builds kept as the run's download `nixbot-dev-<commit>` (14 days, not a release); on tags `v*`, Windows, Linux and macOS as a release. `ci.yml`: tests on pull requests |
 
 `Cargo.toml` is a workspace: the root package (library and the console programs) and `app` (the window).
 `cargo build` at the root builds only the root package; add `--workspace` for the window.
 
 ## Before you change anything
 
-- **Never touch real player data.** Tests read and write the data folder, so set both of these to scratch folders
-  before every `cargo test` on a machine that has real accounts:
-  `NIXDECK_DATA_DIR` and `LOCALAPPDATA` (and `NIXDECK_OUT_DIR` for logs and caches). A test that writes somewhere
-  else than those is a bug.
+- **Start from the current `origin/main`.** `git fetch`, check your branch is not behind it, work on a branch and
+  open a pull request. Don't commit to `main` directly.
+- **Never touch real player data.** Every test that reads or writes the data folder gets a folder of its own:
+  `test_data::own("<tag>")` (`tests/common/test_data.rs`, included with `#[path]`), or `paths::test_data_dir` in
+  unit tests inside `src/`. A thread the test starts takes the folder along (`paths::spawn_with_data_dir`). Tests
+  never set `NIXDECK_DATA_DIR`: the environment is the whole test program's, shared by tests running side by side.
+  As a safety net, still point `NIXDECK_DATA_DIR` and `LOCALAPPDATA` (and `NIXDECK_OUT_DIR` for logs and caches)
+  at scratch folders before `cargo test` on a machine with real accounts. A test that writes anywhere else is a bug.
 - **No secrets in the repo**: no logins, passwords, tokens, webhook URLs, server addresses of anyone's own hosts, or
   real character names. Test data uses made-up names (`example.test` e-mail addresses).
 - **Licences.** The repository is AGPL-3.0-or-later. Code ported from OpenSRO is credited file by file in
@@ -49,12 +53,19 @@ cargo build --release --workspace
 - Keep the build free of warnings. Keep all three systems building: Windows (MSVC), Linux (glibc, WebKitGTK for the
   window), macOS (Apple Silicon). Platform code goes behind `cfg(windows)` / `cfg(unix)` / `cfg(target_os = "macos")`.
 - A test that only passes on one machine is not done: no fixed clocks, no ports other than `127.0.0.1:0`, no files
-  outside the scratch folders.
+  outside the test's own folder. CI runners are slow and run tests side by side: a test that depends on how long
+  something takes (a cache that forgets after a while, a deadline) sets that time itself, and a test checks only
+  its own files, never "nothing else is in the folder". A release build that fails on such a test fails for
+  everyone: fix the test, don't skip it on one system.
 
 ## Releases
 
-- The version is in `Cargo.toml`, `app/Cargo.toml` and `app/tauri.conf.json`: change all three together.
-- A push to `main` replaces the `dev` pre-release; installed copies ignore it.
+- The version is in `Cargo.toml`, `app/Cargo.toml` and `app/tauri.conf.json`: change all three together (and
+  `Cargo.lock`, with `cargo update -w`).
+- A push to `main` makes a dev build, a download on that Actions run; the Releases page has only real releases,
+  and installed copies never update to dev builds.
+- Tag a release only when the owner says so. If a tag's build fails before anything is published, fix it on
+  `main` and move the tag to the fix; once a release is published, never move its tag: make the next version.
 - A tag `v<version>` (matching `Cargo.toml`) makes a release; installed release builds update to it a day later
   (`src/update.rs`: the repository is `update::REPO`, files `<program>-<target>[.exe]` plus `SHA256SUMS`). Don't
   rename release files without changing `update::asset_name`.

@@ -12,8 +12,8 @@ Thanks for helping. A few rules keep nixbot easy to review and safe for the peop
 ## Pull requests
 
 - One topic per pull request, kept small. Say what changed and how you tested it.
-- `cargo test --workspace` and `cargo clippy --workspace` pass. Set `NIXDECK_DATA_DIR` and
-  `LOCALAPPDATA` to scratch folders first, so tests never touch your own accounts.
+- `cargo test --workspace` and `cargo clippy --workspace` pass. Tests use folders of their own;
+  still set `NIXDECK_DATA_DIR` and `LOCALAPPDATA` to scratch folders first, as a safety net for your own accounts.
 - New behaviour comes with a test.
 - The window stays one plain file (`app/ui/index.html`) in the existing style.
 - No new dependencies without asking in the issue first.
