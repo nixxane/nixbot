@@ -99,6 +99,21 @@ fn safe(name: &str) -> String {
     name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
 }
 
+/// A character's log file name without `.log` (as `path_for` names it).
+pub fn safe_name(character: &str) -> String {
+    safe(character)
+}
+
+/// Today's folder name ("YYYY-MM-DD", local date).
+pub fn today_name() -> String {
+    stamp().0
+}
+
+/// The day number (days since 1970-01-01) of a folder name, None if it isn't one.
+pub fn day_number_of(name: &str) -> Option<i64> {
+    day_of_name(name)
+}
+
 pub fn path_for(character: &str) -> PathBuf {
     let (day, _) = stamp();
     root().join(day).join(format!("{}.log", safe(character)))

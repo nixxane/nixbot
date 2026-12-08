@@ -655,6 +655,23 @@ impl Fleet {
         Ok(crate::profile_edit::view(&record, &|skill| refs.as_ref().and_then(|r| r.skills.get(&skill)).map(|s| s.name.to_string())))
     }
 
+    /// A bug report of this deck (bugreport.rs): its characters, their settings and recent logs, as
+    /// the player sees it before sending.
+    pub fn bug_report(&self) -> String {
+        let (today, yesterday) = (crate::bugreport::day_folder(0), crate::bugreport::day_folder(1));
+        self.bug_report_in(&crate::bugreport::logs_root(), &today, &yesterday, &crate::bugreport::Env::here())
+    }
+
+    /// `bug_report` with the log folder, its day names and the program's facts given (tests).
+    pub fn bug_report_in(&self, logs: &std::path::Path, today: &str, yesterday: &str, env: &crate::bugreport::Env) -> String {
+        let refs = crate::refs::shared_cache().lock().unwrap().values().next().cloned();
+        let settings = |name: &str| -> Result<Value> {
+            let record = crate::profile_edit::load_record(name)?;
+            Ok(crate::profile_edit::view(&record, &|skill| refs.as_ref().and_then(|r| r.skills.get(&skill)).map(|s| s.name.to_string())))
+        };
+        crate::bugreport::build(&self.snapshot(), &settings, logs, today, yesterday, env)
+    }
+
     /// Save edits ([path, value] pairs) to the character's settings; a running bot reloads them.
     pub fn profile_edit(&self, id: &str, edits: &[(String, Value)]) -> Result<Value> {
         let name = Self::character_of(id)?;

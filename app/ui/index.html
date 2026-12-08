@@ -167,6 +167,9 @@
   .svnote button { font-size: 11px; padding: 1px 8px; margin-left: 4px; }
   .ask p { margin: 0; white-space: pre-wrap; font-size: 13px; }
   .box .msg { min-height: 18px; font-size: 12px; color: var(--bad); margin-top: 6px; }
+  /* The bug report: the player's words, and everything that is sent, shown before sending. */
+  .box textarea { width: 100%; box-sizing: border-box; background: var(--bg, #1e1f22); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 6px 8px; font: inherit; resize: vertical; }
+  .box .report { max-height: 240px; overflow: auto; font-size: 11px; white-space: pre-wrap; word-break: break-word; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; margin: 6px 0 0; }
   .box .list { max-height: 300px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; margin: 6px 0; }
   .tools { display: flex; gap: 8px; margin-bottom: 8px; }
   table.stats td, table.stats th { padding: 5px 10px; }
@@ -195,6 +198,7 @@
   <button id="watchdogbtn" title="Flag a character that hunts but earns nothing">Watchdog</button>
   <button id="serverbtn" title="Your own Linux server: move characters there with one click, and back">Server</button>
   <button id="goldbtn" title="One character keeps the gold; the others hand theirs over by exchange on their town trips">Gold storage</button>
+  <button id="bugbtn" title="Send a bug report: you see everything in it before it goes">Report a bug</button>
   <button id="updatesbtn" title="About nixbot: this version, updates, and the tip jar">About &amp; Updates</button>
   <button id="startall" title="Start every character that is not running, group by group, top to bottom">Start all</button>
   <button class="danger" id="stopall">Stop all</button>
@@ -392,6 +396,8 @@ async function previewInvoke(cmd, args) {
   if (cmd === "update_info") return { version: "0.1.0", releaseBuild: true, line: "0.1.0 · up to date", check: true, auto: true };
   if (cmd === "save_update_settings") return;
   if (cmd === "tipjar_shown") return;
+  if (cmd === "bug_report") { await new Promise(r => setTimeout(r, 300)); return "nixbot 0.1.2 · windows x86_64 · release build\nupdates: check yes, install by itself yes · own server set up: no · secrets kept in: Windows (DPAPI)\n\n== characters ==\n" + snap.accounts.map(a => `- ${a.character || a.label}: settings: yes · ${a.running ? "world hunting" : "stopped"} · lv ${a.me?.level ?? "?"} · no party · deaths 0 · reconnects 0`).join("\n") + "\n\n== Kestrel ==\nlive: {…}\nsettings: {…}\nlog (2026-12-08):\n10:01:04.000 E walked to the spot"; }
+  if (cmd === "send_bug_report") { await new Promise(r => setTimeout(r, 500)); if (/fail/.test(args.description)) throw "Too many reports from here: try again in an hour."; return; }
   if (cmd === "open_kofi") { window.open("https://ko-fi.com/nix100", "_blank", "noopener"); return; }
   if (cmd === "install_update_now") return "Up to date (latest release 0.1.0)";
   if (cmd.startsWith("game_files")) return previewGameFiles(cmd);
@@ -1281,6 +1287,27 @@ async function openAlerts() {
   $("modal").hidden = false;
   $("al-url").addEventListener("focus", e => e.target.type = "text", { once: true });
 }
+// A bug report (bugreport.rs): what happened, in the player's words, and everything that is sent
+// with it, shown in full before anything goes. Nothing is sent without Send.
+let bugReport = "";
+async function openBugReport() {
+  bugReport = "";
+  $("modalbox").innerHTML = `<h3>Report a bug</h3>
+    <div class="hint" style="font-size:12px;margin-bottom:6px">What happened? Which characters, and what did you expect them to do?</div>
+    <textarea id="br-text" rows="4" maxlength="2000" placeholder="e.g. my last 4 characters don't use skills and don't join the party"></textarea>
+    <div class="hint" style="font-size:12px;margin-top:10px">Sent with it, so we can see what's going on: your nixbot version and system, and each character's status, settings and recent log. Never your game logins or passwords, your alert webhook, your server settings or chat. It goes to a private channel of the nixbot Discord. All of it:</div>
+    <details open><summary class="hint" style="font-size:12px;cursor:pointer">What's sent (<span id="br-size">reading…</span>)</summary><pre class="report" id="br-report"></pre></details>
+    <div class="msg" id="br-msg"></div>
+    <div class="actions"><button data-accancel>Cancel</button><button class="primary" data-brsend disabled>Send</button></div>`;
+  $("modal").hidden = false;
+  $("br-text").focus();
+  bugReport = await invoke("bug_report");
+  if (!$("br-report")) return;
+  $("br-report").textContent = bugReport;
+  $("br-size").textContent = `${Math.max(1, Math.round(new Blob([bugReport]).size / 1024))} KB`;
+  document.querySelector("[data-brsend]").disabled = false;
+}
+
 async function openUpdates() {
   const u = await invoke("update_info");
   $("modalbox").innerHTML = `<h3>About &amp; Updates</h3>
@@ -1652,6 +1679,7 @@ $("accounts").addEventListener("drop", async e => {
 });
 $("watchdogbtn").addEventListener("click", () => openWatchdog().catch(tell));
 $("updatesbtn").addEventListener("click", () => openUpdates().catch(tell));
+$("bugbtn").addEventListener("click", () => openBugReport().catch(tell));
 $("goldbtn").addEventListener("click", () => openGold().catch(tell));
 $("serverbtn").addEventListener("click", () => openServer().catch(tell));
 const COPY_HINT = {
@@ -1711,6 +1739,16 @@ $("modal").addEventListener("click", async e => {
     if (!gfrm.closest("#gf").textContent.includes("Shared with") && gfrm.dataset.sure !== "1") { gfrm.dataset.sure = "1"; gfrm.textContent = "Click again to remove"; return; }
     try { const s = await invoke("game_files_remove"); await refreshGameFiles(s); if (s.freed) { $("gf-msg").style.color = "var(--muted)"; $("gf-msg").textContent = `Removed ${gfSize(s.freed)}.`; } }
     catch (err) { $("gf-msg").textContent = String(err); }
+    return;
+  }
+  if (t.closest("[data-brsend]")) {
+    const b = t.closest("[data-brsend]"), text = $("br-text").value.trim();
+    if (text.length < 5) { $("br-msg").textContent = "Say what happened first."; $("br-text").focus(); return; }
+    b.disabled = true; $("br-msg").style.color = "var(--muted)"; $("br-msg").textContent = "Sending…";
+    try {
+      await invoke("send_bug_report", { report: bugReport, description: text });
+      $("modalbox").innerHTML = `<h3>Report a bug</h3><p style="font-size:13px">Sent, thanks. If it's urgent, say so on the nixbot Discord too.</p><div class="actions"><button class="primary" data-accancel>Close</button></div>`;
+    } catch (err) { $("br-msg").style.color = ""; $("br-msg").textContent = String(err); b.disabled = false; }
     return;
   }
   if (t.closest("[data-upnow]")) {

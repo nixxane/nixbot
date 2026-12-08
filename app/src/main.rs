@@ -258,6 +258,19 @@ fn profile_copy(fleet: State<Arc<Fleet>>, from: String, to: Vec<String>, item_fi
     fleet.profile_copy(&from, &to, item_filter_only.unwrap_or(false)).map_err(|e| format!("{e:#}"))
 }
 
+/// A bug report of every character (bugreport.rs), for the player to read before sending.
+#[tauri::command]
+async fn bug_report(fleet: State<'_, Arc<Fleet>>) -> Result<String, String> {
+    let fleet: Arc<Fleet> = Arc::clone(&*fleet);
+    blocking(move || Ok::<_, String>(fleet.bug_report())).await
+}
+
+/// Sends the report as shown, with what the player wrote, to NIX Cloud.
+#[tauri::command]
+async fn send_bug_report(report: String, description: String) -> Result<(), String> {
+    nix_native::bugreport::send(nix_native::bugreport::REPORT_URL, &report, &description, &nix_native::bugreport::Env::here()).await.map_err(|e| format!("{e:#}"))
+}
+
 /// Open the character's log file in the default text viewer.
 #[tauri::command]
 fn open_log(fleet: State<Arc<Fleet>>, id: String) -> Result<(), String> {
@@ -1087,7 +1100,7 @@ fn main() {
             let cache = ctx.app_handle().state::<GameFiles>().cache.clone();
             std::thread::spawn(move || responder.respond(pack_mirror::respond(&cache, &request)));
         })
-        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, add_login_characters, reorder, update_info, save_update_settings, install_update_now, tipjar_shown, open_kofi, server_settings, save_server_settings, server_test, server_setup, server_move, server_bring_back, server_status, server_settings_review, server_settings_send, server_settings_keep, server_action, server_log, game_files, game_files_download, game_files_pause, game_files_remove])
+        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, add_login_characters, reorder, update_info, save_update_settings, install_update_now, bug_report, send_bug_report, tipjar_shown, open_kofi, server_settings, save_server_settings, server_test, server_setup, server_move, server_bring_back, server_status, server_settings_review, server_settings_send, server_settings_keep, server_action, server_log, game_files, game_files_download, game_files_pause, game_files_remove])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(format!("NIX Deck {}", update::current()))

@@ -3,6 +3,7 @@
 pub mod alerts;
 pub mod assets;
 pub mod bot;
+pub mod bugreport;
 pub mod chargen;
 pub mod chat_refusal;
 pub mod client;
