@@ -34,6 +34,9 @@ Notes for coding agents (and people) working on nixbot. Read README.md first for
 - **Licences.** The repository is AGPL-3.0-or-later. Code ported from OpenSRO is credited file by file in
   `NOTICE.md`; when you port more from OpenSRO, add it there and name the source file in a comment. Do not copy code
   from other bots or clients: describe behaviour and write it fresh.
+- **Bug reports** (`src/bugreport.rs`): the report is built from named fields only, never by dumping the snapshot,
+  a profile or a settings file. A new field goes in only if it can't carry logins, passwords, account labels,
+  webhooks, server settings or chat; `tests/bugreport.rs` sets each of those and checks none reaches the report.
 - **Behaviour.** The bot should play like a careful player of its settings: fix bugs, but don't add new rules
   (thresholds, retries, safety stops) that change how it plays unless that's asked for. Comments say why a rule
   exists.

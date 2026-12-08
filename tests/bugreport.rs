@@ -1,5 +1,6 @@
 //! The bug report (bugreport.rs): what it says, and what it never carries, with every secret the
 //! deck keeps set. All files in a folder of the test's own.
+#![recursion_limit = "256"] // the hand-made snapshot below is one large json! literal
 
 use nix_native::{alerts, bugreport, fleet, server};
 use serde_json::{Value, json};
@@ -155,4 +156,60 @@ async fn sending_posts_the_report_as_shown() {
     assert_eq!((bodies[0]["version"].as_str(), bodies[0]["os"].as_str()), (Some("9.9.9"), Some("linux x86_64")));
     let d = bodies[0]["description"].as_str().unwrap();
     assert!(d.starts_with("my bots stand still x") && d.chars().count() == bugreport::MAX_DESCRIPTION, "{}", d.len());
+}
+
+/// A running character as the snapshot has it: its live state, party and events are in the report,
+/// chat and everything else the row carries are not.
+#[test]
+fn a_running_character_is_reported_field_by_field() {
+    let dir = test_data::own("bugreport-live");
+    let snapshot = json!({
+        "secretStorage": "Windows (DPAPI)", "inWorld": 1, "memory": { "workingSetMB": 40 },
+        "accounts": [
+            {
+                "id": "a1", "label": "my.login.label", "group": "Farm", "character": "Kestrel", "server": "Opensro", "hasLogin": true,
+                "running": true, "phase": "world", "error": null, "pingMs": 80, "uptimeS": 600, "deaths": 2, "reconnects": 1,
+                "chatUnread": 3, "bagItems": 17, "entities": { "player": 4 },
+                "me": { "gid": 99, "name": "Kestrel", "level": 41, "exp": 5, "gold": 1000, "sp": 3, "hp": "500/900", "mp": "10/400", "dead": false, "region": 24997, "x": 1.0, "y": 2.0, "z": 3.0 },
+                "party": { "inParty": true, "leader": "Hawk", "lead": false, "size": 8, "cap": 8, "itemShare": true, "down": 0, "status": "in Hawk's party", "raising": "",
+                           "members": [{ "name": "Hawk", "level": 45, "hp": 10, "mp": 9, "leader": true }, { "name": "Kestrel", "level": 41, "hp": 7, "mp": 1, "leader": false }] },
+                "bot": { "status": "hunting", "center": [24997, 1, 2], "radius": 300, "lastEventAgeS": 4,
+                         "events": ["590s killed a Bandit", "595s PM from Rival: my secret plan", "596s sent Party: hello team", "598s walked to the spot"] },
+            },
+            { "id": "a2", "label": "Wren login", "group": "Farm", "character": "Wren", "server": "Opensro", "hasLogin": true, "running": false, "phase": "", "remote": "secret-host.example.test" },
+        ],
+    });
+    let settings = |_: &str| -> anyhow::Result<Value> { Ok(json!({ "hunt": { "radius": 300 }, "party": { "joinMain": true, "mainName": "Hawk" } })) };
+    let report = bugreport::build(&snapshot, &settings, &dir, "2026-12-08", "2026-12-07", &env());
+
+    assert!(report.contains("- Kestrel: settings: yes · world hunting · lv 41 · party 8/8 · deaths 2 · reconnects 1"), "{report}");
+    assert!(report.contains("- Wren: settings: ? (runs on the player's server) · on the player's server"), "{report}");
+    assert!(report.contains(r#""events":["590s killed a Bandit","598s walked to the spot"]"#), "{report}");
+    assert!(report.contains(r#""members":[{"leader":true,"level":45,"name":"Hawk"}"#), "{report}");
+    assert!(report.contains(r#""hp":"500/900""#) && report.contains(r#""region":24997"#), "{report}");
+    for s in SECRETS.iter().chain(&["Wren login", "chatUnread", "bagItems", "\"gid\""]) {
+        assert!(!report.contains(s), "{s} is in the report:\n{report}");
+    }
+}
+
+/// However many characters, the report stays within what NIX Cloud takes.
+#[test]
+fn many_busy_characters_stay_within_the_size() {
+    let dir = test_data::own("bugreport-many");
+    let day = dir.join("2026-12-08");
+    std::fs::create_dir_all(&day).unwrap();
+    let big_settings = json!({ "hunt": { "radius": 300 }, "buffs": (0..200).map(|i| json!({ "id": i, "name": format!("Buff number {i} with a long name") })).collect::<Vec<_>>() });
+    let accounts: Vec<Value> = (0..60)
+        .map(|i| {
+            let name = format!("Char{i}");
+            let log: String = (0..400).map(|n| format!("10:00:00.000 E event {n} of {name}, a line of some length to fill the log\n")).collect();
+            std::fs::write(day.join(format!("{name}.log")), log).unwrap();
+            json!({ "id": name, "character": name, "running": true, "phase": "world", "bot": { "status": "hunting", "events": (0..30).map(|n| format!("{n}s killed a monster")).collect::<Vec<_>>() } })
+        })
+        .collect();
+    let snapshot = json!({ "accounts": accounts });
+    let report = bugreport::build(&snapshot, &|_| Ok(big_settings.clone()), &dir, "2026-12-08", "2026-12-07", &env());
+    assert!(report.len() <= bugreport::MAX_BYTES, "{} bytes", report.len());
+    assert!(report.contains("- Char59: settings: yes"), "every character is in the summary");
+    assert!(report.contains("event 399 of Char0"), "each log keeps its newest lines");
 }

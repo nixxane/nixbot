@@ -24,8 +24,8 @@ pub const REPORT_URL: &str = "https://run.nixbot.lol/api/bugreport";
 const LOG_EVENTS: usize = 200;
 const LOG_TRACES: usize = 40;
 /// The whole report stays under this, shared out between the characters' logs.
-const MAX_BYTES: usize = 400 * 1024;
-const MIN_LOG_BYTES: usize = 6 * 1024;
+pub const MAX_BYTES: usize = 400 * 1024;
+const MIN_LOG_BYTES: usize = 1024;
 /// What NIX Cloud takes in the "what happened" box.
 pub const MAX_DESCRIPTION: usize = 2000;
 
@@ -70,20 +70,23 @@ pub fn build(snapshot: &Value, settings: &dyn Fn(&str) -> Result<Value>, logs: &
         let _ = writeln!(out, "{}", summary_line(r, name, view));
     }
 
-    // In full: settings and the live state, then the log.
+    // In full: the live state and settings, then the log, which gets what room is left.
+    let heads: Vec<String> = rows
+        .iter()
+        .zip(&views)
+        .map(|(r, (name, view))| {
+            let settings = match view {
+                Ok(v) => serde_json::to_string(&settings_of(v)).unwrap_or_default(),
+                Err(e) => format!("none ({e})"),
+            };
+            format!("\n== {name} ==\nlive: {}\nsettings: {settings}\n", serde_json::to_string(&live_of(r)).unwrap_or_default())
+        })
+        .collect();
     let local = rows.iter().filter(|r| r.get("remote").is_none()).count().max(1);
-    let budget = (MAX_BYTES.saturating_sub(out.len() + 64 * 1024) / local).max(MIN_LOG_BYTES);
-    for (r, (name, view)) in rows.iter().zip(&views) {
-        let _ = writeln!(out, "\n== {name} ==");
-        let _ = writeln!(out, "live: {}", serde_json::to_string(&live_of(r)).unwrap_or_default());
-        match view {
-            Ok(v) => {
-                let _ = writeln!(out, "settings: {}", serde_json::to_string(&settings_of(v)).unwrap_or_default());
-            }
-            Err(e) => {
-                let _ = writeln!(out, "settings: none ({e})");
-            }
-        }
+    let fixed = out.len() + heads.iter().map(String::len).sum::<usize>();
+    let budget = (MAX_BYTES.saturating_sub(fixed + 1024) / local).max(MIN_LOG_BYTES);
+    for ((r, (name, _)), head) in rows.iter().zip(&views).zip(&heads) {
+        out.push_str(head);
         if r.get("remote").is_some() {
             continue;
         }
@@ -96,7 +99,21 @@ pub fn build(snapshot: &Value, settings: &dyn Fn(&str) -> Result<Value>, logs: &
             }
         }
     }
-    scrub_home(&out, env.home.as_deref())
+    cut_to(scrub_home(&out, env.home.as_deref()), MAX_BYTES)
+}
+
+/// `text` within `max` bytes, cut after a whole line, with a note that the rest is left out.
+fn cut_to(text: String, max: usize) -> String {
+    if text.len() <= max {
+        return text;
+    }
+    const NOTE: &str = "(… the rest of the report is left out: too long)";
+    let mut end = max - NOTE.len() - 1;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let end = text[..end].rfind('\n').map_or(0, |i| i + 1);
+    format!("{}{NOTE}", &text[..end])
 }
 
 /// What the report says about the program and the machine, from outside the snapshot.
@@ -154,11 +171,8 @@ fn summary_line(r: &Value, name: &str, view: &std::result::Result<Value, String>
     } else {
         format!("stopped{}", r["error"].as_str().filter(|e| !e.is_empty()).map(|e| format!(" ({e})")).unwrap_or_default())
     };
-    let party = match r["party"]["members"].as_array() {
-        Some(m) => format!("party {}", m.len()),
-        None if r["party"].is_null() => "no party".into(),
-        None => "party ?".into(),
-    };
+    let p = &r["party"];
+    let party = if p["inParty"] == true { format!("party {}/{}", p["size"].as_u64().unwrap_or(0), p["cap"].as_u64().unwrap_or(0)) } else { "no party".into() };
     format!(
         "- {name}: {settings} · {state} · lv {} · {party} · deaths {} · reconnects {}{}",
         me["level"].as_u64().map(|l| l.to_string()).unwrap_or_else(|| "?".into()),
@@ -177,7 +191,7 @@ fn live_of(r: &Value) -> Value {
         "error": r["error"], "pingMs": r["pingMs"], "uptimeS": r["uptimeS"], "deaths": r["deaths"], "reconnects": r["reconnects"],
         "decodeErrors": r["decodeErrors"],
         "me": { "level": me["level"], "hp": me["hp"], "mp": me["mp"], "dead": me["dead"], "gold": me["gold"], "region": me["region"], "x": me["x"], "y": me["y"], "z": me["z"] },
-        "party": r["party"],
+        "party": party_of(&r["party"]),
         "bot": {
             "status": bot["status"], "center": bot["center"], "radius": bot["radius"], "lastEventAgeS": bot["lastEventAgeS"],
             "events": bot["events"].as_array().map(|e| e.iter().filter_map(Value::as_str).filter(|t| !is_chat(crate::fleet::event_text(t))).collect::<Vec<_>>()),
@@ -196,6 +210,18 @@ fn without_nulls(v: Value) -> Value {
         ),
         v => v,
     }
+}
+
+/// The party (party.rs `summary`), field by field: who is in it, at what level, and what the bot says about it.
+fn party_of(p: &Value) -> Value {
+    if p.is_null() {
+        return Value::Null;
+    }
+    json!({
+        "inParty": p["inParty"], "size": p["size"], "cap": p["cap"], "itemShare": p["itemShare"], "leader": p["leader"], "lead": p["lead"],
+        "down": p["down"], "status": p["status"], "raising": p["raising"],
+        "members": p["members"].as_array().map(|m| m.iter().map(|m| json!({ "name": m["name"], "level": m["level"], "leader": m["leader"] })).collect::<Vec<_>>()),
+    })
 }
 
 /// The settings view's parts that say how the bot plays.
@@ -263,10 +289,15 @@ pub fn log_tail(logs: &Path, character: &str, today: &str, yesterday: &str, budg
     Some((day, out))
 }
 
-/// Paths under the home folder as "~": the folder's name is often the person's own.
+/// Paths under the home folder as "~": the folder's name is often the person's own. Also as it
+/// is written inside the JSON lines (Windows' backslashes doubled there).
 fn scrub_home(text: &str, home: Option<&str>) -> String {
     match home {
-        Some(h) => text.replace(h, "~"),
+        Some(h) => {
+            let escaped = h.replace('\\', "\\\\");
+            let text = if escaped != h { text.replace(&escaped, "~") } else { text.to_string() };
+            text.replace(h, "~")
+        }
         None => text.to_string(),
     }
 }
@@ -320,6 +351,18 @@ mod tests {
     #[test]
     fn home_folder_hidden() {
         assert_eq!(scrub_home("C:\\Users\\Kim\\AppData\\x", Some("C:\\Users\\Kim")), "~\\AppData\\x");
+        // Inside a JSON line the backslashes are doubled.
+        assert_eq!(scrub_home(r#"{"dir":"C:\\Users\\Kim\\AppData"}"#, Some("C:\\Users\\Kim")), r#"{"dir":"~\\AppData"}"#);
         assert_eq!(scrub_home("/x", None), "/x");
+    }
+
+    #[test]
+    fn a_long_report_is_cut_after_a_whole_line() {
+        let text: String = (0..100).map(|i| format!("line {i} ÄÖÜ\n")).collect();
+        let cut = cut_to(text.clone(), 300);
+        assert!(cut.len() <= 300, "{}", cut.len());
+        assert!(cut.ends_with("(… the rest of the report is left out: too long)"));
+        assert!(cut.starts_with("line 0 ÄÖÜ\nline 1"));
+        assert_eq!(cut_to(text.clone(), 10_000), text);
     }
 }
