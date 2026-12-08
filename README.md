@@ -191,6 +191,15 @@ When the game server moves to a newer release protocol than a build knows, the c
 trades, storage deposits and Item Mall buys wait for the update that knows it, and a character whose sessions keep
 failing on it stops.
 
+## Bug reports
+
+**Report a bug** in the top bar opens a box for what happened, and below it everything that is sent with it, in
+full: the version and system, and each character's status, settings and recent log (events and session notes, the
+last few trace lines). Game logins and passwords, the alert webhook, the server settings, account labels and chat
+are never in it, and paths in the home folder show as `~`. Nothing is sent until you press **Send**; then it goes to
+NIX Cloud (`run.nixbot.lol/api/bugreport`), which passes it to a private channel of the nixbot Discord and keeps
+nothing itself. `src/bugreport.rs` builds it; `tests/bugreport.rs` checks what it leaves out.
+
 ## Tests
 
 ```
