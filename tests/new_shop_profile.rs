@@ -301,6 +301,9 @@ fn the_largest_call_passes_and_none_is_an_error() {
     std::fs::write(record_file("TplA"), record.to_string()).unwrap();
     new_leveler("TplA", "TplB").expect("21 edits pass");
     assert!(record_file("TplB").exists());
+    // A leveler hunts a whole spawn cluster: radius and chase 1000, not the template's.
+    let hunt = &read_record("TplB")["profile"]["hunt"];
+    assert_eq!((hunt["radius"].clone(), hunt["chase"].clone()), (json!(1000), json!(1000)));
 }
 
 #[test]

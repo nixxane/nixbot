@@ -76,8 +76,11 @@ pub const SPOT_MIN_SPAWNS: u16 = 4;
 /// The distance cost from the hunt's area on top of the walking cost: three spawn points' score (3 x 40) per 5 000 units.
 pub const SPOT_AREA_COST: f32 = 3.0 * 40.0 / 5000.0;
 /// Crowding: score lost per other character on a spot (a level's worth), counted up to CROWD_MAX.
+/// 12 (4 800) is more than the whole score spread inside the window's radius rank (4 levels 1 600,
+/// spawns 480, walking up to SPOT_RADIUS about 1 500), so two or three groups of 4 on a spot send
+/// the next leader to another one; at 3 (1 200) every leader picked the same best spot.
 pub const CROWD_PENALTY: f32 = 400.0;
-pub const CROWD_MAX: usize = 3;
+pub const CROWD_MAX: usize = 12;
 /// A claim not refreshed for this long no longer counts (a session that ended without a release).
 pub const OCCUPANCY_TTL: Duration = Duration::from_secs(120);
 
