@@ -217,7 +217,21 @@ pub(crate) fn after_press(bot: &mut Bot, w: &World, refs: &RefView, now: Instant
             bot.combat.judged = Some(t);
             bot.combat.refusal_used = Some(r);
             bot.combat.silent.remove(&skill);
+            // A refusal of a party buff belongs to that member: the others are not held up.
+            let party = bot.party_buff_press.filter(|(pt, _, _)| *pt == t);
+            if let Some((_, gid, key)) = party {
+                bot.support_buffs.refused(gid, key);
+            }
             match code {
+                0x0C if party.is_some() => {
+                    let (gid, key) = party.map(|(_, g, k)| (g, k)).unwrap_or((0, 0));
+                    let mut tokens: Vec<u32> = w.buffs_of(gid).map(|b| b.keys().copied().collect()).unwrap_or_default();
+                    tokens.sort_unstable();
+                    bot.support_buffs.refused_stacking(gid, key, now, tokens);
+                    let who = if gid == w.me.gid { "myself".to_string() } else { w.ents.get(&gid).and_then(|e| e.name.as_deref()).unwrap_or("a member").to_string() };
+                    let name = refs.skill(skill).map(|s| s.name.to_string()).unwrap_or_else(|| format!("skill {skill}"));
+                    bot.event(format!("party buff: {name} left alone for {who} (0x0c: their buffs do not stack with it) until their buffs change"));
+                }
                 0x05 => {
                     bot.combat.not_ready.insert(skill, now + NOT_READY_HOLD);
                 }

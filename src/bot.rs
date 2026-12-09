@@ -133,6 +133,10 @@ pub struct Bot {
     /// needing a weapon that is not worn.
     pub(crate) support_note: String,
     pub(crate) noted_once: std::collections::HashSet<String>,
+    /// Party buffs: what was cast on whom and how it fared (support.rs).
+    pub(crate) support_buffs: support::BuffBook,
+    /// The party buff of the last press: (press time, member gid, buff key), so a refusal is read as theirs.
+    pub(crate) party_buff_press: Option<(Instant, u32, u32)>,
     /// Zero-setup leveling's spots (leveling.rs) and when they were last checked.
     pub spots: crate::leveling::Spots,
     pub(crate) spot_check: Option<Instant>,
@@ -420,6 +424,8 @@ impl Bot {
             party_note: String::new(),
             support_note: String::new(),
             noted_once: Default::default(),
+            support_buffs: Default::default(),
+            party_buff_press: None,
             spots: Default::default(),
             spot_check: None,
             spot_idle: None,
@@ -2350,20 +2356,14 @@ impl Bot {
         ));
     }
 
-    /// One heal on the party or the character, or nothing.
+    /// One heal or party buff on the party or the character, or nothing.
     pub(crate) fn support(&mut self, w: &World, refs: &RefView, now: Instant) -> Option<Vec<Frame>> {
         let s = self.profile.support.clone();
         if !s.enabled || self.item_sent.is_some() {
             return None;
         }
         let members = support::members(w, s.range);
-        let note = if members.len() == 1 && !s.heal.self_too && !s.mp_heal.self_too && s.buffs == 0 {
-            "not in a party"
-        } else if s.buffs > 0 {
-            "party buffs are not cast by the native bot yet (heals are)"
-        } else {
-            ""
-        };
+        let note = if members.len() == 1 && !s.heal.self_too && !s.mp_heal.self_too && s.buffs.is_empty() { "not in a party" } else { "" };
         if note != self.support_note {
             self.support_note = note.to_string();
             if !note.is_empty() {
@@ -2373,11 +2373,32 @@ impl Bot {
         if note == "not in a party" {
             return None;
         }
-        let cast = support::choose(&s, &members, &SupportSkills { bot: self, w, refs, now })?;
+        // Heals first; a party buff only when no heal is due.
+        let mut book = std::mem::take(&mut self.support_buffs);
+        let party: Vec<u32> = members.iter().map(|m| m.gid).filter(|g| *g != 0).collect();
+        book.settle(now, &party, &|gid, key| buff_shows(w, refs, gid, key, now));
+        let skills = SupportSkills { bot: self, w, refs, now };
+        let heal = support::choose(&s, &members, &skills);
+        let pick = if heal.is_none() { support::choose_buff(&s, &members, &skills, &book, now) } else { Default::default() };
+        let mut lines = vec![];
+        for id in &pick.other_weapon {
+            let Some(sk) = refs.skill(*id) else { continue };
+            let why = gear::mismatch_text(w, refs, sk).unwrap_or_else(|| "needs a different weapon".into());
+            lines.push((
+                format!("weapon:{id}"),
+                format!("party buff: {} {why}, so it is not cast; it will be cast with a weapon change in a later version", sk.name),
+            ));
+        }
+        self.support_buffs = book;
+        for (key, line) in lines {
+            self.event_once(key, line);
+        }
+        let is_buff = heal.is_none();
+        let cast = heal.or(pick.cast)?;
         let sk = refs.skill(cast.skill)?.clone();
         // The game refuses a heal the worn weapon cannot cast; say so once (it is still tried).
         // Party casts do not join the weapon cycle yet.
-        if let Some(why) = gear::mismatch_text(w, refs, &sk) {
+        if let Some(why) = gear::mismatch_text(w, refs, &sk).filter(|_| !is_buff) {
             self.event_once(format!("weapon:{}", cast.skill), format!("party support: {} {why}", sk.name));
         }
         self.note_unswappable(refs, cast.skill);
@@ -2394,7 +2415,14 @@ impl Bot {
         };
         self.press(cast.skill, target.unwrap_or(0), hold, now);
         out.push(cmd::skill(cast.skill, target));
-        self.event(format!("party support: {}", cast.why));
+        if is_buff {
+            let key = buff_key(refs, cast.skill);
+            self.support_buffs.cast(cast.member.gid, key, now);
+            self.party_buff_press = Some((now, cast.member.gid, key));
+            self.event(format!("party buff: {} on {}", sk.name, cast.why));
+        } else {
+            self.event(format!("party support: {}", cast.why));
+        }
         Some(out)
     }
 
@@ -3475,6 +3503,59 @@ impl support_pick::Healer for SupportSkills<'_> {
 
     fn may_target(&self, id: u32, gid: u32) -> bool {
         !combat::held_back(self.bot, id, Some(gid), self.now)
+    }
+}
+
+/// Marks a buff key that is a skill id (a skill without a group), so it is never taken for a group number.
+const KEY_IS_SKILL: u32 = 0x8000_0000;
+
+/// What a party buff is known by: its skill group, or the skill itself when it has no group.
+fn buff_key(refs: &RefView, id: u32) -> u32 {
+    match refs.skill(id).map(|s| s.group) {
+        Some(g) if g != 0 => g,
+        _ => id | KEY_IS_SKILL,
+    }
+}
+
+/// An effect of this buff key is on the player: the same group, or the very skill for a key without one.
+fn buff_shows(w: &World, refs: &RefView, gid: u32, key: u32, now: Instant) -> bool {
+    w.buffs_of(gid).is_some_and(|b| {
+        b.values().any(|(sk, until)| {
+            until.is_none_or(|u| u > now)
+                && if key & KEY_IS_SKILL != 0 { *sk == key & !KEY_IS_SKILL } else { refs.skill(*sk).is_some_and(|s| s.group == key) }
+        })
+    })
+}
+
+impl support::BuffCaster for SupportSkills<'_> {
+    fn learned(&self, e: &support::BuffEntry) -> u32 {
+        self.bot.learned(self.w, self.refs, e.id, e.group).unwrap_or(0)
+    }
+
+    fn ready(&self, id: u32) -> bool {
+        support_pick::Healer::ready(self, id)
+    }
+
+    fn may_target(&self, id: u32, gid: u32) -> bool {
+        support_pick::Healer::may_target(self, id, gid)
+    }
+
+    fn other_weapon(&self, id: u32) -> bool {
+        self.refs.skill(id).is_some_and(|sk| gear::mismatch(self.w, self.refs, sk))
+    }
+
+    fn key(&self, id: u32) -> u32 {
+        buff_key(self.refs, id)
+    }
+
+    fn shows(&self, gid: u32, key: u32) -> bool {
+        buff_shows(self.w, self.refs, gid, key, self.now)
+    }
+
+    fn tokens(&self, gid: u32) -> Vec<u32> {
+        let mut t: Vec<u32> = self.w.buffs_of(gid).map(|b| b.keys().copied().collect()).unwrap_or_default();
+        t.sort_unstable();
+        t
     }
 }
 
