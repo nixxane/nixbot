@@ -486,3 +486,30 @@ fn five_matching_weapon_pairs_under_all_are_not_swapped_for() {
     let four = SkillRef { required_items: Some(Reqi { all: true, pairs: vec![(6, 15); 4] }), ..Default::default() };
     assert_eq!(gear::needs(&four), Some(vec![15]));
 }
+
+#[test]
+fn a_combat_shield_that_left_the_bag_holds_the_next_cycle_off() {
+    let (mut w, refs, p) = setup(11);
+    w.bag.insert(6, Slot { ref_id: ONE_HAND_BUFF_WEAPON, qty: 1, ..Default::default() });
+    w.bag.remove(&21);
+    w.bag.insert(22, Slot { ref_id: COMBAT_WEAPON, qty: 1, ..Default::default() });
+    w.bag.insert(7, Slot { ref_id: SHIELD, qty: 1, ..Default::default() });
+    let mut bot = Bot::new(p, w.me.pos);
+    let mut t = Instant::now();
+    for _ in 0..200 {
+        t += Duration::from_millis(400);
+        for fr in bot.tick(&w, &refs, None, t) {
+            if fr.0 == 0x706D {
+                server_move(&mut w, &fr);
+                // The shield, taken off to slot 13, is gone before it can be worn again.
+                if fr.1[1] == 7 {
+                    w.bag.remove(&13);
+                }
+            } else if fr.0 == 0x72CD {
+                w.combat.last_cast_accept = Some((t, BUFF));
+            }
+        }
+    }
+    assert!(bot.events.iter().any(|e| e.contains("its shield is not in the bag")), "{:?}", bot.events);
+    assert_eq!(bot.events.iter().filter(|e| e.contains("weapon cycle for")).count(), 1, "{:?}", bot.events);
+}

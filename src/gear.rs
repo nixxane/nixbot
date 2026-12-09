@@ -393,7 +393,10 @@ impl Swap {
                     if w.bag.get(&OFFHAND_SLOT).map(|s| s.ref_id) != Some(off) {
                         match slot_of(w, off).filter(|s| *s != OFFHAND_SLOT) {
                             Some(src) => return self.send_move(w, src, OFFHAND_SLOT, now),
-                            None => shield_note = "; its shield is not in the bag",
+                            None => {
+                                shield_note = "; its shield is not in the bag";
+                                self.failed = true;
+                            }
                         }
                     }
                 }
