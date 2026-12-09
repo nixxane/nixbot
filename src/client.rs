@@ -130,6 +130,9 @@ pub struct Login {
     pub town_now: bool,
     /// Asked to stop: leave the world (character select) and end the session.
     pub stop: Option<Arc<tokio::sync::Notify>>,
+    /// Called once per session with the character it entered (the deck saves it for a row that
+    /// named none, so its settings are found under the name the bot loads them by).
+    pub on_entered: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 }
 
 /// What a running session publishes for the probe.
@@ -583,6 +586,9 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
     } else {
         bail!("pick a character: {chars:?}");
     };
+    if let Some(f) = &login.on_entered {
+        f(&character);
+    }
 
     // Transport base: transportUrl resolved against the API base, minus a trailing /transport/ws.
     let api_url = Url::parse(&api.base)?;

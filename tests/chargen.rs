@@ -116,7 +116,7 @@ connection: close
 }
 
 fn login(api: &str, password: &str) -> Login {
-    Login { label: "main".into(), api: api.into(), id: "me".into(), password: password.into(), server: String::new(), character: String::new(), hunt: false, town_now: false, stop: None }
+    Login { label: "main".into(), api: api.into(), id: "me".into(), password: password.into(), server: String::new(), character: String::new(), hunt: false, town_now: false, stop: None, on_entered: None }
 }
 
 #[tokio::test]
@@ -319,4 +319,68 @@ fn rows_are_reordered_and_the_dragged_one_changes_group() {
     assert!(fleet::reorder(&[b.clone(), b.clone(), a.clone()], &a, "EU").is_err());
     assert_eq!(order()[0].0, "Buffer");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The entered character is reported once the session has picked it: the only one on the login, or
+/// the one named like the label. The session is cut once reported (it has no world to enter here).
+async fn entered_by(api: &str, label: &str) -> String {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let mut l = login(api, "pw");
+    l.label = label.into();
+    l.on_entered = Some(Arc::new(move |name| {
+        let _ = tx.send(name.to_string());
+    }));
+    let task = tokio::spawn(nix_native::client::run(l, Default::default(), reqwest::Client::new()));
+    let name = tokio::time::timeout(std::time::Duration::from_secs(100), rx.recv()).await.expect("on_entered was not called").unwrap();
+    task.abort();
+    name
+}
+
+#[tokio::test]
+async fn the_session_reports_the_character_it_entered() {
+    let _dir = test_data::own("entered-session");
+    let (api, _seen) = stand_in(vec!["loneHero"]).await;
+    assert_eq!(entered_by(&api, "Row One").await, "loneHero", "the login's only character");
+    let (api, _seen) = stand_in(vec!["otherHero", "rowTwoHero"]).await;
+    assert_eq!(entered_by(&api, "rowtwohero").await, "rowTwoHero", "the one named like the label, as the game spells it");
+}
+
+#[tokio::test]
+async fn start_saves_the_entered_character_only_on_an_unnamed_row() {
+    let dir = test_data::own("entered-start");
+    let (api, seen) = stand_in(vec!["loneHero"]).await;
+    let row = |label: &str, character: &str| fleet::AccountInput { label: label.into(), character: character.into(), login: "me".into(), password: "pw".into(), ..Default::default() };
+    let blank = fleet::save_account(&row("Row One", "")).unwrap();
+    let named = fleet::save_account(&row("Row Two", "SavedName")).unwrap();
+    let character = |id: &str| fleet::saved_accounts().unwrap().into_iter().find(|a| a.id == id).unwrap().character;
+    let wait = |what: &'static str, mut done: Box<dyn FnMut() -> bool>| async move {
+        for _ in 0..1000 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("timed out waiting for {what}");
+    };
+
+    let deck = fleet::Fleet::new(&api).unwrap();
+    deck.start(&blank, false).unwrap();
+    wait("the unnamed row to save its character", Box::new({
+        let blank = blank.clone();
+        move || fleet::saved_accounts().unwrap().into_iter().any(|a| a.id == blank && a.character == "loneHero")
+    }))
+    .await;
+    assert!(dir.join("accounts.json").exists(), "saved in the test's own data folder");
+    deck.stop(&blank);
+
+    // A row that names a character keeps it, even when it enters another one.
+    deck.start(&named, false).unwrap();
+    wait("the second session to list the roster", Box::new(move || {
+        seen.lock().unwrap().iter().filter(|(p, ..)| p == "/character/list").count() >= 2
+    }))
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(character(&named), "SavedName");
+    assert_eq!(character(&blank), "loneHero");
+    deck.stop(&named);
 }
