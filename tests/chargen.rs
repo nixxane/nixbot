@@ -116,7 +116,7 @@ connection: close
 }
 
 fn login(api: &str, password: &str) -> Login {
-    Login { label: "main".into(), api: api.into(), id: "me".into(), password: password.into(), server: String::new(), character: String::new(), hunt: false, town_now: false, stop: None }
+    Login { label: "main".into(), api: api.into(), id: "me".into(), password: password.into(), server: String::new(), character: String::new(), hunt: false, town_now: false, stop: None, on_entered: None }
 }
 
 #[tokio::test]

@@ -42,6 +42,7 @@ fn login_for(a: &Value, api: &str) -> Result<Login> {
         hunt: false,
         town_now: false,
         stop: None,
+        on_entered: None,
     })
 }
 
@@ -66,6 +67,7 @@ async fn main() -> Result<()> {
             hunt: false,
         town_now: false,
         stop: None,
+        on_entered: None,
         });
     } else {
         let all = args.iter().any(|a| a == "--all");

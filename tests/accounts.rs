@@ -7,6 +7,35 @@ use serde_json::{json, Value};
 #[path = "common/test_data.rs"]
 mod test_data;
 
+/// A row with no Character: once the session reports the character it entered, the row saves it and
+/// an import goes under that name (where the bot loads it), not under the label.
+#[test]
+fn entered_character_is_saved_on_an_unnamed_row() {
+    let _dir = test_data::own("entered");
+    let input = |label: &str, character: &str| fleet::AccountInput { label: label.into(), character: character.into(), login: "me@example.test".into(), password: "pw1".into(), ..Default::default() };
+    let blank = fleet::save_account(&input("Row One", "")).unwrap();
+    let named = fleet::save_account(&input("Row Two", "SavedName")).unwrap();
+    let character = |id: &str| fleet::saved_accounts().unwrap().into_iter().find(|a| a.id == id).unwrap().character;
+    let deck = fleet::Fleet::new("https://example.invalid").unwrap();
+    let backup = json!({ "app": "sro-bot-lean", "version": "1.2.227", "profile": { "hunt": { "radius": 400 } } }).to_string();
+
+    deck.profile_import(&blank, &backup, "a.json").unwrap();
+    assert!(profile_edit::load_record("Row One").is_ok(), "no character yet: the settings go under the label");
+    assert!(profile_edit::load_record("Entered Hero").is_err());
+
+    assert!(fleet::remember_entered(&blank, "Entered Hero").unwrap());
+    assert_eq!(character(&blank), "Entered Hero");
+    deck.profile_import(&blank, &backup, "b.json").unwrap();
+    assert_eq!(profile_edit::load_record("Entered Hero").unwrap()["profile"]["hunt"]["radius"].as_i64(), Some(400), "an import now goes where the bot reads");
+
+    // A row that already names a character, or an unknown row, is left alone.
+    assert!(!fleet::remember_entered(&named, "Other Hero").unwrap());
+    assert_eq!(character(&named), "SavedName");
+    assert!(!fleet::remember_entered(&blank, "Third Hero").unwrap());
+    assert_eq!(character(&blank), "Entered Hero");
+    assert!(!fleet::remember_entered("nosuchrow00", "Hero").unwrap());
+}
+
 #[test]
 fn accounts_and_settings_files() {
     let dir = test_data::own("deck");

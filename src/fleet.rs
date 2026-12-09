@@ -322,6 +322,21 @@ pub fn set_character(id: &str, character: &str) -> Result<()> {
     save_accounts(&rows)
 }
 
+/// A session entered `entered` on a row that names no character: save it as the row's Character, so
+/// the deck's settings, stock and log files carry the in-game name the bot loads them by (an import on
+/// a row keyed by its label would land where the bot never looks). A row with a character is left alone.
+/// Returns whether it saved.
+pub fn remember_entered(id: &str, entered: &str) -> Result<bool> {
+    let entered = entered.trim();
+    let rows = accounts_raw()?;
+    let empty = rows.iter().find(|a| a["Id"].as_str() == Some(id)).is_some_and(|a| a["Character"].as_str().unwrap_or("").trim().is_empty());
+    if entered.is_empty() || !empty {
+        return Ok(false);
+    }
+    set_character(id, entered)?;
+    Ok(true)
+}
+
 pub fn remove_account(id: &str) -> Result<()> {
     let mut rows = accounts_raw()?;
     let before = rows.len();
@@ -466,6 +481,7 @@ pub fn login_for(a: &Account, api: &str) -> Result<Login> {
         hunt: false,
         town_now: false,
         stop: None,
+        on_entered: None,
     })
 }
 
@@ -565,6 +581,14 @@ impl Fleet {
         login.town_now = town_now;
         let stop = Arc::new(tokio::sync::Notify::new());
         login.stop = Some(stop.clone());
+        if account.character.trim().is_empty() {
+            let row = id.to_string();
+            login.on_entered = Some(Arc::new(move |name| {
+                if let Err(e) = remember_entered(&row, name) {
+                    eprintln!("could not save the entered character {name} on its row: {e:#}");
+                }
+            }));
+        }
         let live: client::Shared = Arc::new(Mutex::new(live));
         let (l, h) = (live.clone(), self.http.clone());
         let name = if account.character.is_empty() { account.label.clone() } else { account.character.clone() };
