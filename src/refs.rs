@@ -82,6 +82,15 @@ impl ItemFields {
     }
 }
 
+/// A skill's required items (ui.admit.reqi). Without `all` one matching pair is enough; with it every pair must match.
+/// A pair is (item kind, value): kind 6 is the primary weapon and the value its weapon kind (TID4); other kinds are
+/// armour, a shield and so on (OpenSRO press-admission.ts reqiCase).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reqi {
+    pub all: bool,
+    pub pairs: Vec<(u32, u32)>,
+}
+
 /// The refSkillSnapshot `ui` columns a bot decides with.
 #[derive(Debug, Clone, Default)]
 pub struct SkillRef {
@@ -102,8 +111,8 @@ pub struct SkillRef {
     pub duration_ms: u32,
     /// ui.admit.weaponKinds: weapon TID4s the skill needs (255 = any, 1 = bare hands).
     pub weapon_kinds: [u8; 2],
-    /// ui.admit.reqi: the server judges required items itself; no weapon swap for these.
-    pub required_items: bool,
+    /// ui.admit.reqi: when present the server judges only these (item kind, value) pairs, not weaponKinds.
+    pub required_items: Option<Reqi>,
     /// ui.targets: SKILL_TARGET_* bits (1 self, 4 monster, 128 corpse).
     pub targets: u32,
     /// ui.range: the authored action range (0 = weapon reach).
@@ -220,6 +229,17 @@ fn rows<'a>(key: &str, rows: &'a [Value], mut out: impl FnMut(Row<'a>)) {
     }
 }
 
+/// ui.admit.reqi: `{all, pairs: [[kind, value], ...]}` (OpenSRO press-admission.ts parsePressAdmit). A row that
+/// carries one in another shape still counts as having required items, with no pairs we can read.
+fn reqi(v: &Value) -> Option<Reqi> {
+    if v.is_null() {
+        return None;
+    }
+    let pair = |p: &Value| Some((p.get(0)?.as_u64()? as u32, p.get(1)?.as_u64()? as u32));
+    let pairs: Option<Vec<(u32, u32)>> = v.get("pairs").and_then(Value::as_array).map(|a| a.iter().map(pair).collect::<Option<Vec<_>>>()).unwrap_or(None);
+    Some(Reqi { all: v.get("all").and_then(Value::as_bool).unwrap_or(false), pairs: pairs.unwrap_or_default() })
+}
+
 fn skill_ref(r: &Value) -> SkillRef {
     let ui = &r["ui"];
     let b = |v: &Value, k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
@@ -244,7 +264,7 @@ fn skill_ref(r: &Value) -> SkillRef {
             let k = &ui["admit"]["weaponKinds"];
             [k[0].as_u64().unwrap_or(255) as u8, k[1].as_u64().unwrap_or(255) as u8]
         },
-        required_items: ui["admit"].get("reqi").is_some_and(|v| !v.is_null()),
+        required_items: reqi(&ui["admit"]["reqi"]),
         targets: n("targets"),
         range: n("range"),
         mastery_level: ui["masteries"].as_array().into_iter().flatten().filter_map(|m| m["Level"].as_u64().or(m["level"].as_u64())).max().unwrap_or(0) as u32,

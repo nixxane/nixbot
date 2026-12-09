@@ -1136,7 +1136,7 @@ async function saveRotation(list, what) {
 function partyBuffsBlock(v) {
   const learned = settings.skills || [], byGroup = new Map(learned.map(s => [Number(s.group), s]));
   const list = v.support?.buffs || [], have = new Set(list.map(b => Number(b.group)));
-  const options = learned.filter(s => s.friend && !have.has(Number(s.group)));
+  const options = learned.filter(s => s.friend && s.buff && !have.has(Number(s.group)));
   const rows = list.length ? list.map((b, i) => {
     const name = b.name || skillName(byGroup.get(Number(b.group)), b.id);
     return `<div class="f"><label for="pbuff-${i}">${esc(name)}</label><span class="row3"><input type="text" id="pbuff-${i}" data-pbuff="only" data-i="${i}" maxlength="200" placeholder="Only these members (empty = everyone)" title="Only these members: names, comma separated; empty = everyone" value="${esc(b.only || "")}"><button data-pbuff="del" data-i="${i}" title="Remove ${esc(name)}">✕</button></span></div>`;

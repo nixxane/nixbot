@@ -675,6 +675,9 @@ impl World {
                         self.me.dead = v == 2;
                     } else if let Some(e) = self.ents.get_mut(&gid) {
                         e.dead = v == 2;
+                        if e.dead {
+                            self.combat.peer_buffs.remove(&gid);
+                        }
                     }
                 } else if ch == 11 && gid == self.me.gid {
                     self.combat.teleporting = v == 1;

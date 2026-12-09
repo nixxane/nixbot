@@ -259,7 +259,10 @@ impl BuffBook {
 
     /// Judge the casts waiting: shown is fine; not shown after 6 s is a miss, and two misses in a row
     /// make that buff wait a minute on that member.
-    pub fn settle(&mut self, now: Instant, shows: &dyn Fn(u32, u32) -> bool) {
+    ///
+    /// `party`: the gids of the members now in view; the misses of anyone else are forgotten, so they
+    /// cannot pile up over a long run (the waits and stacking notes end by their own time).
+    pub fn settle(&mut self, now: Instant, party: &[u32], shows: &dyn Fn(u32, u32) -> bool) {
         let mut done = vec![];
         for (&(gid, key), at) in &self.sent {
             if shows(gid, key) {
@@ -281,6 +284,7 @@ impl BuffBook {
                 self.waits.insert((gid, key), now + MISS_WAIT);
             }
         }
+        self.misses.retain(|(gid, _), _| party.contains(gid));
         self.waits.retain(|_, t| now < *t);
         self.stacking.retain(|_, (t, _)| now < *t);
     }

@@ -228,10 +228,17 @@ pub(crate) fn after_press(bot: &mut Bot, w: &World, refs: &RefView, now: Instant
                     let mut tokens: Vec<u32> = w.buffs_of(gid).map(|b| b.keys().copied().collect()).unwrap_or_default();
                     tokens.sort_unstable();
                     bot.support_buffs.refused_stacking(gid, key, now, tokens);
-                    bot.event(format!("skill {skill} left alone for this member (0x0c: their buffs do not stack with it) until their buffs change"));
+                    let who = if gid == w.me.gid { "myself".to_string() } else { w.ents.get(&gid).and_then(|e| e.name.as_deref()).unwrap_or("a member").to_string() };
+                    let name = refs.skill(skill).map(|s| s.name.to_string()).unwrap_or_else(|| format!("skill {skill}"));
+                    bot.event(format!("party buff: {name} left alone for {who} (0x0c: their buffs do not stack with it) until their buffs change"));
                 }
                 0x05 => {
                     bot.combat.not_ready.insert(skill, now + NOT_READY_HOLD);
+                }
+                gear::WRONG_WEAPON => {
+                    let why = gear::wrong_weapon_text(w, refs, refs.skill(skill));
+                    bot.event(format!("skill {skill} refused: {why}"));
+                    fail(bot, skill, target, format!("{code:#04x}"), now);
                 }
                 0x0C => {
                     let h = bot.combat.whole.get(&skill).copied();
@@ -402,6 +409,9 @@ pub(crate) fn buffs(bot: &mut Bot, w: &World, refs: &RefView, now: Instant) -> B
         let group = group_of(refs, lid, group);
         if sk.ground {
             continue;
+        }
+        if gear::needs_other(sk) {
+            bot.note_unswappable(refs, lid);
         }
         let (endless, end, tokens) = group_on(w, refs, lid, group);
         let wanted = !endless && end.is_none_or(|e| e.saturating_duration_since(now) <= Duration::from_secs(refresh));

@@ -261,6 +261,17 @@ fn a_member_who_shows_the_buff_is_skipped_at_any_level_of_its_group() {
 }
 
 #[test]
+fn an_unrelated_effect_whose_skill_id_is_the_buffs_group_number_is_not_the_buff() {
+    let (mut w, mut refs, p) = buff_setup(&["quietbrook"]);
+    let t0 = Instant::now();
+    // Another skill (group 31) whose id happens to be Bless's group number.
+    refs.local.skills.insert(BLESS_GROUP, SkillRef { group: 31, level: 1, name: "Other".into(), duration_ms: 60_000, ..Default::default() });
+    on(&mut w, ALLY, 5, BLESS_GROUP, t0 + Duration::from_secs(50));
+    let mut bot = Bot::new(p, w.me.pos);
+    assert_eq!(bot.tick(&w, &refs, None, t0), vec![cmd::select(ALLY), cmd::skill(BLESS, Some(ALLY))]);
+}
+
+#[test]
 fn only_names_limit_the_buff_and_the_character_goes_last() {
     // Names are matched exactly, ignoring case; the character is not on the list.
     let (mut w, refs, p) = buff_setup(&["QuietBrook"]);
@@ -361,7 +372,7 @@ fn a_buff_that_needs_another_weapon_is_not_cast_and_said_once() {
     let mut bot = Bot::new(p, w.me.pos);
     assert!(bot.tick(&w, &refs, None, t0).is_empty());
     assert!(bot.tick(&w, &refs, None, t0 + Duration::from_secs(5)).is_empty());
-    let told = bot.events.iter().filter(|e| e.contains("Staff Ward needs a different weapon")).count();
+    let told = bot.events.iter().filter(|e| e.contains("party buff: Staff Ward needs a") && e.contains("not cast")).count();
     assert_eq!(told, 1, "{:?}", bot.events);
     // A buff that does not care about the weapon still goes.
     bot.profile.support.buffs.push(BuffEntry { id: BLESS, group: BLESS_GROUP, only: vec![] });
@@ -397,6 +408,12 @@ fn buff_end(tokens: &[u32]) -> Vec<u8> {
 #[test]
 fn the_world_follows_buffs_added_to_and_ended_on_another_player() {
     let (mut w, refs, _) = buff_setup(&[]);
+    // A death told by 0x3122 (channel 0, value 2) clears them too.
+    w.apply(0xB419, &buff_add(ALLY, BLESS, 70), &refs);
+    assert!(w.buffs_of(ALLY).is_some());
+    w.apply(0x3122, &[le(ALLY).to_vec(), vec![0, 2]].concat(), &refs);
+    assert!(w.buffs_of(ALLY).is_none(), "a dead player shows nothing");
+    w.ents.insert(ALLY, player("quietbrook", 1050.0));
     w.apply(0xB419, &buff_add(ALLY, BLESS, 77), &refs);
     w.apply(0xB419, &buff_add(ALLY, 31_000, 78), &refs);
     w.apply(0xB419, &buff_add(ME, BLESS, 79), &refs);
