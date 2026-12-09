@@ -415,7 +415,7 @@ async function previewInvoke(cmd, args) {
       party: { joinMain: true, mainName: "Hanlo", autoRecruit: false, autoAcceptMatching: false, title: "", min: 1, max: 90, purpose: 0, acceptNames: "", acceptRes: true, autoRes: true, resRadius: 600, expShare: true, itemShare: true },
       leveling: { on: false, spots: true, gear: true, accessories: true, sellOld: true, move: true, skills: true, reserve: 5000, home: "" },
       support: { enabled: false, range: 30, heal: { id: 0, group: 0, pct: 60, self: false, name: "" }, group: { id: 0, group: 0, pct: 60, count: 2, name: "" },
-        mpHeal: { id: 0, group: 0, pct: 60, self: false, name: "" }, mpGroup: { id: 0, group: 0, pct: 60, count: 2, name: "" } },
+        mpHeal: { id: 0, group: 0, pct: 60, self: false, name: "" }, mpGroup: { id: 0, group: 0, pct: 60, count: 2, name: "" }, buffs: [] },
       mall: { on: true, budgetSilk: 1245, pet: { on: false }, reverse: { on: true, low: 10, target: 50 }, hp: { on: false, low: 10, target: 1000 }, mp: { on: false, low: 10, target: 1000 }, damageInc: { on: false, low: 5, target: 20 }, damageAbs: { on: false, low: 5, target: 20 } },
       buffs: [{ group: 672, id: 10376, enabled: true, name: "Spear Spin C", entry: { id: 10376, group: 672, enabled: true, mode: "hunt", refreshS: 3, gearSet: 0 } }],
       rotations: { normal: [{ id: 19696, group: 776, name: "Spear Spin D 4" }, { id: 19781, group: 786, name: "Heavenly Spear D 3" }], champion: [], giant: [], party: [{ id: 19696, group: 776, name: "Spear Spin D 4" }], elite: [], unique: [] } };
@@ -430,6 +430,7 @@ async function previewInvoke(cmd, args) {
       if (rc) { previewView.rotations[rc[1]] = value.map(e => ({ ...e, name: previewName(e.id) })); continue; }
       const m = path.match(/^macro\.buffs\.(\d+)\.enabled$/);
       if (m) { previewView.buffs.find(b => b.group === Number(m[1])).enabled = value; continue; }
+      if (path === "party.support.buffs") { previewView.support.buffs = value.map(e => ({ ...e, name: previewName(e.id) })); continue; }
       const sp = path.match(/^party\.support\.(\w+)\.id$/);
       if (sp) previewView.support[sp[1]].name = previewName(value);
       const key = path.replace(/^party\.support\./, "support.").replace(/^potion\.restock\.town\./, "town.").replace(/^potion\.restock\.(hp|mp|vigor|cure)\./, "town.supplies.$1.");
@@ -1075,8 +1076,8 @@ function fields(v) {
       ["bool", "leveling.move", "leveling.move", "Move to the next town (and make it the return point)"],
       ["bool", "leveling.skills", "leveling.skills", "Masteries, skills and INT (sword and shield nuker)"],
       ["note", "The nuker build: Bicheon to 30 for its early attacks, then Lightning, Fire and Force to 90 and Cold with the rest; every stat point to INT; Lightning Storm and Fire Gigongsul at the best tier learned, and the usual nuker buffs. The rotation and buffs are set by leveling itself."]]],
-    ["Party heals", [
-      ["bool", "party.support.enabled", "support.enabled", "Heal party members"],
+    ["Party heals and buffs", [
+      ["bool", "party.support.enabled", "support.enabled", "Heal and buff party members"],
       ["int", "party.support.range", "support.range", "Support range (m)", { min: 5, max: 60 }],
       ["skill", "party.support.heal", "support.heal", "Heal skill", { pick: "friend" }],
       ["int", "party.support.heal.pct", "support.heal.pct", "Heal below (%)", { min: 10, max: 95 }],
@@ -1090,7 +1091,8 @@ function fields(v) {
       ["skill", "party.support.mpGroup", "support.mpGroup", "Group MP heal skill", { pick: "area" }],
       ["int", "party.support.mpGroup.pct", "support.mpGroup.pct", "Group MP heal below (%)", { min: 10, max: 95 }],
       ["int", "party.support.mpGroup.count", "support.mpGroup.count", "Group MP heal when this many are low", { min: 2, max: 8 }],
-      ["note", "Casts only on members in view within the range; it never walks. Order: group heal, a heal on the lowest member, then the MP heals, one cast at a time. Other members' HP comes from the party window (steps of 10%). Your own potions still come first. The game refuses a heal the worn weapon cannot cast."]]],
+      ["partybuffs"],
+      ["note", "Casts only on members in view within the range; it never walks. Order: group heal, a heal on the lowest member, then the MP heals, one cast at a time. Other members' HP comes from the party window (steps of 10%). Your own potions still come first. The game refuses a heal the worn weapon cannot cast. Party buffs come after the heals: each one goes to every member in view within the range who does not show it yet, yourself last. Leave \"Only these members\" empty for everyone, or list names (comma separated). A buff that needs another weapon than the one worn is not cast yet."]]],
     ["Item Mall", [
       ["bool", "mall.on", "mall.on", "Buy potion bags and scroll packs"],
       ["int", "mall.budgetSilk", "mall.budgetSilk", "Silk budget per run (0 = never buy)", { min: 0, max: 1000000 }],
@@ -1130,6 +1132,36 @@ function skillsBlock(v) {
 async function saveRotation(list, what) {
   await save([[`macro.rotations.${rotationClass}`, list.map(r => ({ id: Number(r.id), group: Number(r.group) }))]], `Skill rotations › ${rotationClass} › ${what}`);
 }
+// The party buffs list (party.support.buffs, whole list saved as the browser bot keeps it: {id, group, only, gear}).
+function partyBuffsBlock(v) {
+  const learned = settings.skills || [], byGroup = new Map(learned.map(s => [Number(s.group), s]));
+  const list = v.support?.buffs || [], have = new Set(list.map(b => Number(b.group)));
+  const options = learned.filter(s => s.friend && !have.has(Number(s.group)));
+  const rows = list.length ? list.map((b, i) => {
+    const name = b.name || skillName(byGroup.get(Number(b.group)), b.id);
+    return `<div class="f"><label for="pbuff-${i}">${esc(name)}</label><span class="row3"><input type="text" id="pbuff-${i}" data-pbuff="only" data-i="${i}" maxlength="200" placeholder="Only these members (empty = everyone)" title="Only these members: names, comma separated; empty = everyone" value="${esc(b.only || "")}"><button data-pbuff="del" data-i="${i}" title="Remove ${esc(name)}">✕</button></span></div>`;
+  }).join("") : `<div class="f hint">No party buffs.</div>`;
+  const add = options.length ? `<div class="f"><select id="pbuff-pick" aria-label="Party buff to add">${options.map(s => `<option value="${s.id}">${esc(s.name)} (lv ${s.level})</option>`).join("")}</select><button data-pbuff="add">Add buff</button></div>`
+    : (learned.length || v.readOnly ? "" : `<div class="f hint">Start the character to add party buffs: its learned skills come from the game.</div>`);
+  return `<div class="f hint"><b>Party buffs</b> (cast on members who lack them)</div>${rows}${add}`;
+}
+async function savePartyBuffs(list, what) {
+  await save([["party.support.buffs", list]], `Party buffs › ${what}`);
+}
+async function partyBuffClick(t) {
+  const v = settings.view, i = Number(t.dataset.i);
+  // Whole entries as stored; gear is kept as it is (no setting for it here yet).
+  const list = (v.support?.buffs || []).map(b => ({ id: Number(b.id), group: Number(b.group), only: b.only || "", gear: b.gear ?? 0 }));
+  if (t.dataset.pbuff === "add") {
+    const s = (settings.skills || []).find(x => String(x.id) === $("pbuff-pick")?.value);
+    if (s && list.length >= 16) { settings.status = "Not saved: at most 16 party buffs"; settings.ok = false; return drawSettings(); }
+    if (s) return savePartyBuffs([...list, { id: Number(s.id), group: Number(s.group), only: "", gear: 0 }], `added ${s.name}`);
+    return;
+  }
+  const name = v.support.buffs[i].name || v.support.buffs[i].id;
+  if (t.dataset.pbuff === "del") { list.splice(i, 1); return savePartyBuffs(list, `removed ${name}`); }
+  if (t.dataset.pbuff === "only") { list[i].only = t.value.trim(); return savePartyBuffs(list, `${name} only for ${list[i].only || "everyone"}`); }
+}
 async function saveBuffs(list, what) {
   await save([["macro.buffs", list]], `Buffs › ${what}`);
 }
@@ -1161,6 +1193,7 @@ async function skillClick(t) {
 }
 function control([kind, path, vpath, label, o = {}], v, a) {
   if (kind === "note") return `<div class="f hint">${esc(path)}</div>`;
+  if (kind === "partybuffs") return partyBuffsBlock(v);
   if (kind === "center") {
     const c = v.hunt.center, here = a?.running && a.me && [a.me.region, a.me.x, a.me.z].every(n => Number.isFinite(Number(n)) && n !== null && n !== undefined);
     return `<div class="f"><label>Hunt center<br><span class="hint">${c ? `region 0x${Number(c.regionId).toString(16)} · x ${Math.round(c.x)} · z ${Math.round(c.z)}` : "not set (hunts where it stands)"}</span></label>
@@ -1223,6 +1256,8 @@ function what(t) {
 $("settings").addEventListener("click", e => {
   const t = e.target.closest("button[data-rot],button[data-buff]");
   if (t) skillClick(t);
+  const pb = e.target.closest("button[data-pbuff]");
+  if (pb) partyBuffClick(pb);
   if (e.target.closest("[data-import]")) $("importfile").click();
   if (e.target.closest("[data-copy]")) openCopy(settings.id, e.target.closest("[data-copy]").dataset.copy === "filter");
 });
@@ -1829,6 +1864,7 @@ $("modal").addEventListener("change", e => {
 $("settings").addEventListener("change", e => {
   if (e.target.id === "rot-class") { rotationClass = e.target.value; drawSettings(); return; }
   if (e.target.dataset.buff === "toggle") { skillClick(e.target); return; }
+  if (e.target.dataset.pbuff === "only") { partyBuffClick(e.target); return; }
   if (e.target.dataset.skill) {
     const path = e.target.dataset.skill, id = Number(e.target.value), s = (settings.skills || []).find(x => Number(x.id) === id);
     const group = id ? Number(s?.group ?? get(settings.view, path.replace(/^party\.support\./, "support."))?.group ?? 0) : 0;

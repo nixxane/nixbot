@@ -16,6 +16,19 @@ use crate::profile_rules::{self, is_name, is_place, is_skill, is_skills, Answer}
 /// The rotation lists the bot reads (bot.rs: titan uses unique, a party giant giant).
 const ROTATION_LISTS: &[&str] = &["normal", "champion", "giant", "party", "elite", "unique"];
 
+/// Party buffs a profile may hold (the browser bot's list is as long).
+const MAX_PARTY_BUFFS: usize = 16;
+
+/// One party buff, as the browser bot keeps it: {id, group, only, gear}. `only` is names (empty =
+/// everyone), `gear` is 0 (automatic) or the weapon set to wear: primary, secondary or shield.
+fn is_party_buff(v: &Value) -> bool {
+    let Some(o) = v.as_object() else { return false };
+    let whole = |k: &str| o.get(k).and_then(Value::as_i64).is_some_and(|n| (0..=1_000_000).contains(&n));
+    let only = o.get("only").is_none_or(|s| s.as_str().is_some_and(|s| s.chars().count() <= 200 && !s.chars().any(char::is_control)));
+    let gear = o.get("gear").is_none_or(|g| g.as_i64() == Some(0) || g.as_str().is_some_and(|g| ["primary", "secondary", "shield"].contains(&g)));
+    whole("id") && whole("group") && only && gear && o.keys().all(|k| ["id", "group", "only", "gear"].contains(&k.as_str()))
+}
+
 /// The settings this deck adds to the ones `profile_rules` knows.
 fn added(path: &str, v: &Value) -> Answer {
     let whole = |lo: i64, hi: i64| v.as_i64().is_some_and(|n| n >= lo && n <= hi);
@@ -44,6 +57,7 @@ fn added(path: &str, v: &Value) -> Answer {
         ["party", "support", "heal" | "mpHeal", "self"] => v.is_boolean(),
         ["party", "support", "group" | "mpGroup", "count"] => whole(2, 8),
         ["party", "support", "heal" | "group" | "mpHeal" | "mpGroup", "id" | "group"] => whole(0, 1_000_000),
+        ["party", "support", "buffs"] => v.as_array().is_some_and(|a| a.len() <= MAX_PARTY_BUFFS && a.iter().all(is_party_buff)),
         // Gold storage (exchange.rs): this character keeps the deck's gold.
         ["goldStorage", "on"] => v.is_boolean(),
         _ => return Answer::NotMine,
@@ -413,6 +427,12 @@ pub fn view(record: &Value, skill_name: &dyn Fn(u32) -> Option<String>) -> Value
             "group": heal("group", "count", json!(2)),
             "mpHeal": heal("mpHeal", "self", json!(false)),
             "mpGroup": heal("mpGroup", "count", json!(2)),
+            // The party buffs as stored ({id, group, only, gear}), with the skill's name.
+            "buffs": p["party"]["support"]["buffs"].as_array().into_iter().flatten().filter_map(|x| {
+                let id = x["id"].as_u64()? as u32;
+                let name = skill_name(id).map(|n| pretty(&n)).unwrap_or_default();
+                Some(json!({ "id": id, "group": x["group"].as_u64().unwrap_or(0), "only": x["only"].as_str().unwrap_or(""), "gear": x["gear"], "name": name }))
+            }).collect::<Vec<_>>(),
         },
         "mall": {
             "on": b("mall.on", false),

@@ -99,3 +99,36 @@ fn learned_skills_one_per_group_with_their_use() {
     let shield = list.iter().find(|s| s["group"] == 20).unwrap();
     assert_eq!((shield["buff"].as_bool(), shield["name"].as_str()), (Some(true), Some("Cleric Shield B 2")));
 }
+
+#[test]
+fn party_buffs_are_accepted_as_the_browser_bot_keeps_them_and_bad_ones_refused() {
+    let good = json!([
+        { "id": 10400, "group": 700, "only": "", "gear": 0 },
+        { "id": 10401, "group": 701, "only": "quietbrook, tallgrass", "gear": "shield" },
+    ]);
+    let mut p = json!({});
+    apply_edits(&mut p, &[e("party.support.buffs", good.clone())]).unwrap();
+    assert_eq!(p["party"]["support"]["buffs"], good);
+    apply_edits(&mut p, &[e("party.support.buffs", json!([]))]).unwrap();
+    assert_eq!(p["party"]["support"]["buffs"], json!([]));
+
+    let many: Vec<Value> = (0..17).map(|i| json!({ "id": i, "group": 700, "only": "", "gear": 0 })).collect();
+    let long = "n".repeat(201);
+    for bad in [
+        json!({ "id": 1, "group": 2 }),
+        json!([{ "id": "1", "group": 2, "only": "", "gear": 0 }]),
+        json!([{ "id": 1.5, "group": 2, "only": "", "gear": 0 }]),
+        json!([{ "id": -1, "group": 2, "only": "", "gear": 0 }]),
+        json!([{ "id": 1, "group": 2, "only": 5, "gear": 0 }]),
+        json!([{ "id": 1, "group": 2, "only": long, "gear": 0 }]),
+        json!([{ "id": 1, "group": 2, "only": "a\nb", "gear": 0 }]),
+        json!([{ "id": 1, "group": 2, "only": "", "gear": "head" }]),
+        json!([{ "id": 1, "group": 2, "only": "", "gear": 3 }]),
+        json!([{ "id": 1, "group": 2, "only": "", "gear": 0, "extra": true }]),
+        json!([7]),
+        Value::Array(many),
+    ] {
+        let mut p = json!({});
+        assert!(apply_edits(&mut p, &[e("party.support.buffs", bad.clone())]).is_err(), "{bad}");
+    }
+}

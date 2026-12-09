@@ -1,11 +1,20 @@
-//! Party support heals: group heal, heal the lowest member, group MP heal, restore the lowest member's
-//! MP.
+//! Party support: heals (group heal, heal the lowest member, group MP heal, restore the lowest member's
+//! MP) and then the party buffs.
 //!
 //! Members come from the party list; HP is exact for the character itself and in tenths for the
 //! others (status & 15, as the game's party window draws it: the native world has no maximum HP
 //! for other players). Only living members in view
 //! and within the support range are cast on; this never walks. One cast per tick, after potions and
-//! before hunting. Party buffs are not cast yet.
+//! before hunting.
+//!
+//! Party buffs go after the heals: each chosen buff to every member in range who does not show it yet
+//! (the character itself last). The numbers below (6 s to show, a minute after two misses, 30 minutes
+//! for a buff that does not stack) are the browser bot's, so imported settings behave the same.
+
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
 
 use serde_json::Value;
 
@@ -34,9 +43,23 @@ pub struct SupportSettings {
     pub group: HealEntry,
     pub mp_heal: HealEntry,
     pub mp_group: HealEntry,
-    /// Party buffs chosen (not cast by the native bot yet).
-    pub buffs: usize,
+    /// The party buffs chosen, in order.
+    pub buffs: Vec<BuffEntry>,
 }
+
+/// One party buff setting: the skill (id and group; the best learned level of the group is cast),
+/// and who gets it. The file's "gear" (0 automatic, or primary / secondary / shield) is kept in the
+/// file but not read: buffs are cast with the weapon that is worn.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BuffEntry {
+    pub id: u32,
+    pub group: u32,
+    /// Lower-case names; empty = every member.
+    pub only: Vec<String>,
+}
+
+/// At most this many party buffs are read (the settings editor allows as many).
+pub const MAX_BUFFS: usize = 16;
 
 impl SupportSettings {
     pub fn from_profile(pr: &Value) -> SupportSettings {
@@ -56,7 +79,18 @@ impl SupportSettings {
             group: entry(&s["group"]),
             mp_heal: entry(&s["mpHeal"]),
             mp_group: entry(&s["mpGroup"]),
-            buffs: s["buffs"].as_array().map(|b| b.len()).unwrap_or(0),
+            buffs: s["buffs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(MAX_BUFFS)
+                .map(|v| BuffEntry {
+                    id: v["id"].as_u64().unwrap_or(0) as u32,
+                    group: v["group"].as_u64().unwrap_or(0) as u32,
+                    only: v["only"].as_str().unwrap_or("").split(',').map(|n| n.trim().to_lowercase()).filter(|n| !n.is_empty()).collect(),
+                })
+                .filter(|b| b.id != 0 || b.group != 0)
+                .collect(),
         }
     }
 }
@@ -160,4 +194,148 @@ pub fn choose(s: &SupportSettings, members: &[Member], healer: &dyn Healer) -> O
         }
     }
     None
+}
+
+// ── party buffs ────────────────────────────────────────────────────────────
+
+/// A buff cast that does not show on the member within this long is a miss (the browser bot's).
+pub const SHOW_WITHIN: Duration = Duration::from_secs(6);
+/// Misses in a row before that buff waits on that member.
+const MISSES: u32 = 2;
+/// How long it waits after that (the browser bot's: a minute).
+const MISS_WAIT: Duration = Duration::from_secs(60);
+/// A member whose own buffs do not stack with a buff is left alone for it until those buffs change,
+/// at most this long (the browser bot's).
+const STACK_WAIT: Duration = Duration::from_secs(30 * 60);
+
+/// What the character can do with its skills and what it sees on the members.
+pub trait BuffCaster {
+    /// The learned skill of an entry (0 = none).
+    fn learned(&self, entry: &BuffEntry) -> u32;
+    /// The skill can be cast now (cooldown, MP, not held back as a whole).
+    fn ready(&self, skill: u32) -> bool;
+    /// The skill may be cast on this member now (not held back for them).
+    fn may_target(&self, skill: u32, gid: u32) -> bool;
+    /// The skill needs a weapon other than the one worn.
+    fn other_weapon(&self, skill: u32) -> bool;
+    /// What the skill is known by in the book: its group (the skill itself when it has none).
+    fn key(&self, skill: u32) -> u32;
+    /// The member shows an effect of this key.
+    fn shows(&self, gid: u32, key: u32) -> bool;
+    /// The tokens of every effect the member shows, sorted: they change when the member's buffs do.
+    fn tokens(&self, gid: u32) -> Vec<u32>;
+}
+
+/// What party buffs remember between ticks, per member (gid) and buff (key).
+#[derive(Debug, Default)]
+pub struct BuffBook {
+    /// Casts waiting to show on the member.
+    sent: HashMap<(u32, u32), Instant>,
+    misses: HashMap<(u32, u32), u32>,
+    waits: HashMap<(u32, u32), Instant>,
+    /// Refused as not stacking: until when, and the member's tokens then.
+    stacking: HashMap<(u32, u32), (Instant, Vec<u32>)>,
+    /// Buffs (keys) already reported as needing another weapon.
+    pub weapon_told: HashSet<u32>,
+}
+
+impl BuffBook {
+    /// A cast was sent to this member.
+    pub fn cast(&mut self, gid: u32, key: u32, now: Instant) {
+        self.sent.insert((gid, key), now);
+    }
+
+    /// The cast was refused, so it will never show: it is not a miss (the refusal has its own wait).
+    pub fn refused(&mut self, gid: u32, key: u32) {
+        self.sent.remove(&(gid, key));
+    }
+
+    /// The game said the member's buffs do not stack with this one: leave them alone for it until
+    /// their buffs change (`tokens` now), at most 30 minutes.
+    pub fn refused_stacking(&mut self, gid: u32, key: u32, now: Instant, tokens: Vec<u32>) {
+        self.sent.remove(&(gid, key));
+        self.stacking.insert((gid, key), (now + STACK_WAIT, tokens));
+    }
+
+    /// Judge the casts waiting: shown is fine; not shown after 6 s is a miss, and two misses in a row
+    /// make that buff wait a minute on that member.
+    pub fn settle(&mut self, now: Instant, shows: &dyn Fn(u32, u32) -> bool) {
+        let mut done = vec![];
+        for (&(gid, key), at) in &self.sent {
+            if shows(gid, key) {
+                done.push((gid, key, true));
+            } else if now.saturating_duration_since(*at) >= SHOW_WITHIN {
+                done.push((gid, key, false));
+            }
+        }
+        for (gid, key, shown) in done {
+            self.sent.remove(&(gid, key));
+            if shown {
+                self.misses.remove(&(gid, key));
+                continue;
+            }
+            let n = self.misses.entry((gid, key)).or_default();
+            *n += 1;
+            if *n >= MISSES {
+                self.misses.remove(&(gid, key));
+                self.waits.insert((gid, key), now + MISS_WAIT);
+            }
+        }
+        self.waits.retain(|_, t| now < *t);
+        self.stacking.retain(|_, (t, _)| now < *t);
+    }
+
+    /// This buff is not to be cast on this member now: a cast is still waiting to show, a wait after
+    /// misses runs, or the member's buffs are as they were when the game refused to stack it.
+    fn held(&self, gid: u32, key: u32, now: Instant, tokens: &dyn Fn() -> Vec<u32>) -> bool {
+        let k = (gid, key);
+        self.sent.contains_key(&k)
+            || self.waits.get(&k).is_some_and(|t| now < *t)
+            || self.stacking.get(&k).is_some_and(|(t, seen)| now < *t && *seen == tokens())
+    }
+}
+
+/// What the buff pass chose.
+#[derive(Debug, Default, PartialEq)]
+pub struct BuffPick {
+    /// The skill and the member; `why` is the member as the log names them.
+    pub cast: Option<SupportCast>,
+    /// Learned skills of chosen buffs that need a weapon other than the worn one (not cast).
+    pub other_weapon: Vec<u32>,
+}
+
+/// The party buff to cast now: the first chosen buff, in order, that some member in range lacks.
+/// Members are the others in the party's order, then the character itself.
+pub fn choose_buff(s: &SupportSettings, members: &[Member], c: &dyn BuffCaster, book: &BuffBook, now: Instant) -> BuffPick {
+    let mut pick = BuffPick::default();
+    for entry in &s.buffs {
+        let id = c.learned(entry);
+        if id == 0 {
+            continue;
+        }
+        // Weapon changes are not made for party buffs yet.
+        if c.other_weapon(id) {
+            pick.other_weapon.push(id);
+            continue;
+        }
+        if !c.ready(id) {
+            continue;
+        }
+        let key = c.key(id);
+        let order = members.iter().filter(|m| !m.me).chain(members.iter().filter(|m| m.me));
+        for m in order {
+            if !m.alive || !m.in_range || m.gid == 0 {
+                continue;
+            }
+            if !entry.only.is_empty() && !entry.only.contains(&m.name.to_lowercase()) {
+                continue;
+            }
+            if c.shows(m.gid, key) || book.held(m.gid, key, now, &|| c.tokens(m.gid)) || !c.may_target(id, m.gid) {
+                continue;
+            }
+            pick.cast = Some(SupportCast { skill: id, member: m.clone(), why: who(m).to_string() });
+            return pick;
+        }
+    }
+    pick
 }

@@ -167,8 +167,11 @@ pub enum Out {
     GameReady,
 }
 
+/// The timed effects a spawn row shows on a player: (skill id, token).
+type SpawnBuffs = Vec<(u32, u32)>;
+
 enum List {
-    Spawn { left: u16, rows: Vec<(u32, Entity)> },
+    Spawn { left: u16, rows: Vec<(u32, Entity, SpawnBuffs)> },
     Despawn { left: u16, bytes: Vec<u8> },
 }
 
@@ -180,6 +183,9 @@ pub struct Combat {
     pub ready_at: HashMap<u32, Instant>,
     /// Our own buffs: token -> (skill id, expires).
     pub buffs: HashMap<u32, (u32, Option<Instant>)>,
+    /// Buffs on other players in view, by their gid: token -> (skill id, expires). Filled from 0xB419
+    /// and from the skills in a player's spawn row; a gid leaves when the player leaves view or dies.
+    pub peer_buffs: HashMap<u32, HashMap<u32, (u32, Option<Instant>)>>,
     /// Monsters that hit us, and when.
     pub attackers: HashMap<u32, Instant>,
     /// Our last hit per target.
@@ -427,7 +433,41 @@ impl World {
             }
         }
         self.ents.clear();
+        self.combat.peer_buffs.clear();
         self.need_ready = true;
+    }
+
+    /// An object came into view. A player's spawn row lists the timed effects it wears (skill and
+    /// token; the row has no time left, so a skill's own duration is taken as the end).
+    fn enter(&mut self, gid: u32, e: Entity, buffs: SpawnBuffs, refs: &RefView) {
+        self.combat.peer_buffs.remove(&gid);
+        if e.kind == Kind::Player && !e.dead && !buffs.is_empty() {
+            let now = Instant::now();
+            let worn = buffs
+                .into_iter()
+                .map(|(skill, token)| {
+                    let dur = refs.skill(skill).map(|s| s.duration_ms).unwrap_or(0);
+                    (token, (skill, (dur > 0).then(|| now + Duration::from_millis(dur as u64))))
+                })
+                .collect();
+            self.combat.peer_buffs.insert(gid, worn);
+        }
+        self.ents.insert(gid, e);
+    }
+
+    /// An object left view.
+    fn leave(&mut self, gid: u32) {
+        self.ents.remove(&gid);
+        self.combat.peer_buffs.remove(&gid);
+    }
+
+    /// The buffs a player in view wears (the character itself included): token -> (skill, end).
+    pub fn buffs_of(&self, gid: u32) -> Option<&HashMap<u32, (u32, Option<Instant>)>> {
+        if gid == self.me.gid {
+            Some(&self.combat.buffs)
+        } else {
+            self.combat.peer_buffs.get(&gid)
+        }
     }
 
     fn error(&mut self, e: String) {
@@ -465,6 +505,7 @@ impl World {
                 }
                 self.combat.attackers.clear();
                 self.ents.clear();
+                self.combat.peer_buffs.clear();
                 self.list = None;
                 self.need_ready = true;
                 if op == 0x3369 {
@@ -485,7 +526,7 @@ impl World {
             OP_SPAWN_ROW => match &mut self.list {
                 Some(List::Spawn { left, rows }) => {
                     *left = left.saturating_sub(1);
-                    match spawn_row(p, false, refs) {
+                    match spawn_row_buffs(p, false, refs) {
                         Ok(Some(row)) => rows.push(row),
                         Ok(None) => self.raw_rows += 1,
                         Err(e) => self.error(format!("spawn row ({} bytes): {e}", p.len())),
@@ -497,8 +538,8 @@ impl World {
             OP_SPAWN_END => {
                 match self.list.take() {
                     Some(List::Spawn { rows, .. }) => {
-                        for (gid, e) in rows {
-                            self.ents.insert(gid, e);
+                        for (gid, e, buffs) in rows {
+                            self.enter(gid, e, buffs, refs);
                         }
                     }
                     Some(List::Despawn { left, bytes }) => {
@@ -506,7 +547,7 @@ impl World {
                             bail!("despawn list {} bytes for {left} gids", bytes.len());
                         }
                         for g in bytes.chunks_exact(4) {
-                            self.ents.remove(&u32::from_le_bytes(g.try_into()?));
+                            self.leave(u32::from_le_bytes(g.try_into()?));
                         }
                     }
                     None => {}
@@ -517,14 +558,13 @@ impl World {
                     out.push(Out::GameReady);
                 }
             }
-            OP_SINGLE_SPAWN => match spawn_row(p, true, refs)? {
-                Some((gid, e)) => {
-                    self.ents.insert(gid, e);
-                }
+            OP_SINGLE_SPAWN => match spawn_row_buffs(p, true, refs)? {
+                Some((gid, e, buffs)) => self.enter(gid, e, buffs, refs),
                 None => self.raw_rows += 1,
             },
             OP_DESPAWN => {
-                self.ents.remove(&r.u32()?);
+                let gid = r.u32()?;
+                self.leave(gid);
             }
             // 0x33A6 VITALS: [u32 gid][u16 flags][u8 mask] (+hp, +mp, +satiety, +abnormal).
             0x33A6 => {
@@ -556,6 +596,7 @@ impl World {
                     e.hp = Some(hp);
                     if hp == 0 {
                         e.dead = true;
+                        self.combat.peer_buffs.remove(&gid);
                     }
                 }
             }
@@ -833,6 +874,11 @@ impl World {
                     let dur = refs.skill(skill).map(|s| s.duration_ms).unwrap_or(0);
                     let until = (dur > 0).then(|| Instant::now() + Duration::from_millis(dur as u64));
                     self.combat.buffs.insert(token, (skill, until));
+                } else if self.ents.get(&gid).is_some_and(|e| e.kind == Kind::Player && !e.dead) {
+                    // Another player in view (a party member's buffs are what the party support looks at).
+                    let dur = refs.skill(skill).map(|s| s.duration_ms).unwrap_or(0);
+                    let until = (dur > 0).then(|| Instant::now() + Duration::from_millis(dur as u64));
+                    self.combat.peer_buffs.entry(gid).or_default().insert(token, (skill, until));
                 }
             }
             // 0xB6A0 buff end: [u8 n][n x u32 token].
@@ -841,6 +887,11 @@ impl World {
                 for _ in 0..n {
                     let t = r.u32()?;
                     self.combat.buffs.remove(&t);
+                    // The message names tokens only, not who wore them.
+                    self.combat.peer_buffs.retain(|_, b| {
+                        b.remove(&t);
+                        !b.is_empty()
+                    });
                 }
             }
             // 0xB4B3 release: the NPC window is closed.
@@ -1419,19 +1470,22 @@ pub fn item_body(r: &mut Rd, refs: &RefView) -> Result<Option<Slot>> {
     Ok(Some(Slot { ref_id, qty, durability: equip.0, variance: equip.1, plus: equip.2, magic, cos }))
 }
 
-fn spawn_skills(r: &mut Rd, refs: &RefView) -> Result<()> {
+/// The effects a spawn row lists: (skill, token) for those that carry a token (the token is what a
+/// buff end names; one without cannot be told to end, so it is not kept).
+fn spawn_skills(r: &mut Rd, refs: &RefView) -> Result<SpawnBuffs> {
     let n = r.u8()?;
+    let mut out = vec![];
     for _ in 0..n {
         let id = r.u32()?;
         let Some(sk) = refs.skill(id) else { bail!("unknown spawn skill {id}") };
         if sk.token {
-            r.u32()?;
+            out.push((id, r.u32()?));
         }
         if sk.status {
             r.u8()?;
         }
     }
-    Ok(())
+    Ok(out)
 }
 
 /// Movement after the position block: `[u8 moving][u8 mode]` + destination or 3 skipped bytes.
@@ -1452,6 +1506,11 @@ fn spawn_motion(r: &mut Rd) -> Result<Option<Pos>> {
 /// One spawn row (0x3417 in a list, or 0x30D7 with its trailing appear byte).
 /// Ok(None) for rows a bot does not track (skill objects, unknown families).
 pub fn spawn_row(p: &[u8], single: bool, refs: &RefView) -> Result<Option<(u32, Entity)>> {
+    Ok(spawn_row_buffs(p, single, refs)?.map(|(gid, e, _)| (gid, e)))
+}
+
+/// `spawn_row` with the effects a player's row lists.
+fn spawn_row_buffs(p: &[u8], single: bool, refs: &RefView) -> Result<Option<(u32, Entity, SpawnBuffs)>> {
     let mut r = Rd::new(p);
     let ref_id = r.u32()?;
     if ref_id == 0xFFFF_FFFF {
@@ -1463,13 +1522,13 @@ pub fn spawn_row(p: &[u8], single: bool, refs: &RefView) -> Result<Option<(u32, 
         if &*o.kind == "teleport" {
             let gid = r.u32()?;
             let (pos, _) = Pos::read(&mut r)?;
-            return Ok(Some((gid, new(Kind::Teleport, pos))));
+            return Ok(Some((gid, new(Kind::Teleport, pos), vec![])));
         }
     }
     if let Some(item) = refs.item(ref_id) {
         let tf = item.type_flags;
         if tf & 2 == 0 && tf & 0x1C == 0xC {
-            return ground_item(&mut r, ref_id, tf, single).map(Some);
+            return ground_item(&mut r, ref_id, tf, single).map(|(g, e)| Some((g, e, vec![])));
         }
     }
     let Some(o) = obj else { return Ok(None) };
@@ -1498,6 +1557,7 @@ pub fn spawn_row(p: &[u8], single: bool, refs: &RefView) -> Result<Option<(u32, 
     r.f32()?;
     r.f32()?;
     r.f32()?;
+    // Monsters, NPCs and the like: their effects are not followed.
     spawn_skills(&mut r, refs)?;
     let mask = r.u8()?;
     let mut name = if mask & 1 != 0 { Some(r.str()?) } else { None };
@@ -1557,7 +1617,7 @@ pub fn spawn_row(p: &[u8], single: bool, refs: &RefView) -> Result<Option<(u32, 
     e.aux = aux;
     e.attack_flags = attack_flags;
     e.owner_gid = owner_gid;
-    Ok(Some((gid, e)))
+    Ok(Some((gid, e, vec![])))
 }
 
 fn ground_item(r: &mut Rd, ref_id: u32, tf: u32, single: bool) -> Result<(u32, Entity)> {
@@ -1604,7 +1664,7 @@ fn equipment_slot(t: u32) -> i32 {
     }
 }
 
-fn player_row(r: &mut Rd, ref_id: u32, single: bool, refs: &RefView) -> Result<(u32, Entity)> {
+fn player_row(r: &mut Rd, ref_id: u32, single: bool, refs: &RefView) -> Result<(u32, Entity, SpawnBuffs)> {
     r.u8()?; // body shape
     r.u8()?; // visual flags
     let mut slot8: Option<u32> = None;
@@ -1644,7 +1704,7 @@ fn player_row(r: &mut Rd, ref_id: u32, single: bool, refs: &RefView) -> Result<(
     r.f32()?;
     r.f32()?;
     r.f32()?;
-    spawn_skills(r, refs)?;
+    let buffs = spawn_skills(r, refs)?;
     let name = r.str_latin1()?;
     r.u8()?; // job type
     r.u8()?; // job grade
@@ -1678,5 +1738,5 @@ fn player_row(r: &mut Rd, ref_id: u32, single: bool, refs: &RefView) -> Result<(
         r.u8()?;
     }
     r.done()?;
-    Ok((gid, Entity { ref_id, kind: Kind::Player, pos, name: Some(name.into()), hp: None, dead: life == 2, rarity: 0, aux: 0, attack_flags: 0, gold: 0, owner: None, owner_gid: None }))
+    Ok((gid, Entity { ref_id, kind: Kind::Player, pos, name: Some(name.into()), hp: None, dead: life == 2, rarity: 0, aux: 0, attack_flags: 0, gold: 0, owner: None, owner_gid: None }, buffs))
 }
