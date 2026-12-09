@@ -1,6 +1,6 @@
 [package]
 name = "nix-deck"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 publish = false
 description = "NIX Deck: the window over the NIX native client (Rust + Tauri)"
