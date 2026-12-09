@@ -454,3 +454,35 @@ fn the_wrong_weapon_answer_is_named() {
     assert_eq!(text, "wrong weapon (0x0d): needs Cleric rod (kind 15); worn: harp (kind 14)");
     assert_eq!(gear::WRONG_WEAPON, 0x0d);
 }
+
+#[test]
+fn a_cast_refused_inside_the_cycle_holds_the_next_cycle_off() {
+    let (mut w, refs, p) = cleric();
+    let mut bot = Bot::new(p, w.me.pos);
+    let mut t = Instant::now();
+    let mut casts = 0;
+    // 200 ticks of 400 ms: 80 s, inside the 120 s hold.
+    for _ in 0..200 {
+        t += Duration::from_millis(400);
+        for fr in bot.tick(&w, &refs, None, t) {
+            if fr.0 == 0x706D {
+                server_move(&mut w, &fr);
+            } else if fr == cmd::skill(REQI_BUFF, None) {
+                casts += 1;
+                w.combat.last_cast_refusal = Some((t, gear::WRONG_WEAPON));
+            }
+        }
+    }
+    assert_eq!(casts, 1, "{:?}", bot.events);
+    assert_eq!(bot.events.iter().filter(|e| e.contains("weapon cycle for")).count(), 1, "{:?}", bot.events);
+    assert!(bot.events.iter().any(|e| e.contains("refused: wrong weapon (0x0d)")), "{:?}", bot.events);
+    assert_eq!(w.bag[&6].ref_id, HARP);
+}
+
+#[test]
+fn five_matching_weapon_pairs_under_all_are_not_swapped_for() {
+    let five = SkillRef { required_items: Some(Reqi { all: true, pairs: vec![(6, 15); 5] }), ..Default::default() };
+    assert_eq!(gear::need(&five), Need::Other);
+    let four = SkillRef { required_items: Some(Reqi { all: true, pairs: vec![(6, 15); 4] }), ..Default::default() };
+    assert_eq!(gear::needs(&four), Some(vec![15]));
+}

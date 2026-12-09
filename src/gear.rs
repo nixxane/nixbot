@@ -70,7 +70,8 @@ pub fn need(s: &SkillRef) -> Need {
             }
         }
         // Under `all` two different weapon kinds can never both be worn.
-        return if kinds.is_empty() || (r.all && kinds.len() > 1) { Need::Other } else { Need::Weapon(kinds) };
+        // Five pairs under `all` are refused whatever is worn (OpenSRO press-admission.ts reqiRefusal).
+        return if kinds.is_empty() || (r.all && (kinds.len() > 1 || r.pairs.len() >= 5)) { Need::Other } else { Need::Weapon(kinds) };
     }
     let k: Vec<u8> = s.weapon_kinds.iter().copied().filter(|k| *k != 255 && *k != 1).collect();
     if k.is_empty() { Need::Any } else { Need::Weapon(k) }
@@ -139,7 +140,7 @@ pub fn wrong_weapon_text(w: &World, refs: &RefView, s: Option<&SkillRef>) -> Str
     let needed = match s.map(need) {
         Some(Need::Weapon(k)) => format!("needs {}", kinds_text(&k)),
         Some(Need::Other) => "needs items the weapon cycle cannot wear".into(),
-        _ => "needs a weapon kind not known here".into(),
+        _ => "accepts any weapon".into(),
     };
     format!("wrong weapon (0x0d): {needed}; worn: {}", worn_text(w, refs))
 }
@@ -220,6 +221,8 @@ pub struct Swap {
     casting: Option<(u32, Instant)>,
     started: Instant,
     pub note: String,
+    /// Something went wrong in the cycle: an unconfirmed move, the buff weapon gone, or a refused cast.
+    failed: bool,
     /// What the log calls this ("weapon cycle", "weapon guard").
     pub label: &'static str,
     /// A move went unanswered: the bag may still change, so the result is looked at again.
@@ -233,7 +236,8 @@ pub enum Tick {
     Send(Frame),
     Wait,
     /// The cycle is over. `worn`: the bag shows the combat weapon (and shield) in slots 6/7.
-    Done { note: String, worn: bool },
+    /// `failed`: a move went unconfirmed, the buff weapon was gone or a cast was refused (the caller holds the cycle off).
+    Done { note: String, worn: bool, failed: bool },
 }
 
 /// The combat weapon (and off-hand, if any) is in slots 6/7.
@@ -265,6 +269,7 @@ impl Swap {
             casting: None,
             started: now,
             note: String::new(),
+            failed: false,
             label: "weapon cycle",
             unconfirmed: false,
             restore_tries: 0,
@@ -281,6 +286,7 @@ impl Swap {
             } else if now.duration_since(at) > MOVE_CONFIRM {
                 self.pending = None;
                 self.unconfirmed = true;
+                self.failed = true;
                 if matches!(self.step, Step::Restore) {
                     // Send it again (after a back-off), never claim the gear is on.
                     self.restore_tries += 1;
@@ -289,6 +295,7 @@ impl Swap {
                         return Tick::Done {
                             note: format!("{}{what} still not worn: move {src}→{dst} not confirmed {} times", self.prefix(), self.restore_tries),
                             worn: false,
+                            failed: true,
                         };
                     }
                     let wait = RETRY_BASE * (1 << (self.restore_tries - 1));
@@ -320,6 +327,7 @@ impl Swap {
                 if w.bag.get(&WEAPON_SLOT).map(|s| s.ref_id) != Some(self.weapon) {
                     let Some(src) = slot_of(w, self.weapon).filter(|s| *s >= w.equipment_slots) else {
                         self.note = "buff weapon gone from the bag".into();
+                        self.failed = true;
                         self.step = Step::Restore;
                         return Tick::Wait;
                     };
@@ -333,6 +341,7 @@ impl Swap {
                     let accepted = w.combat.last_cast_accept.is_some_and(|(t, s)| t >= at && s == id);
                     let refusal = w.combat.last_cast_refusal.filter(|(t, _)| *t >= at);
                     let refused = refusal.is_some();
+                    self.failed |= refused;
                     if refusal.is_some_and(|(_, c)| c == WRONG_WEAPON) && !self.note.contains("wrong weapon") {
                         let why = wrong_weapon_text(w, refs, refs.skill(id));
                         self.note = if self.note.is_empty() { format!("skill {id} refused: {why}") } else { format!("{}; skill {id} refused: {why}", self.note) };
@@ -370,12 +379,12 @@ impl Swap {
                     let shield_on = tf_at(w, refs, OFFHAND_SLOT).is_some_and(|(r, tf)| is_shield(tf) && Some(r) != self.home_offhand);
                     if is_weapon(home_tf) && !one_handed(weapon_kind(home_tf)) && shield_on {
                         let Some(free) = free_slot(w) else {
-                            return Tick::Done { note: format!("{}combat weapon still not worn: no free bag slot to take the shield off", self.prefix()), worn: false };
+                            return Tick::Done { note: format!("{}combat weapon still not worn: no free bag slot to take the shield off", self.prefix()), worn: false, failed: true };
                         };
                         return self.send_move(w, OFFHAND_SLOT, free, now);
                     }
                     let Some(src) = slot_of(w, self.home_weapon).filter(|s| *s != WEAPON_SLOT) else {
-                        return Tick::Done { note: format!("{}combat weapon still not worn: not found in the bag", self.prefix()), worn: false };
+                        return Tick::Done { note: format!("{}combat weapon still not worn: not found in the bag", self.prefix()), worn: false, failed: true };
                     };
                     return self.send_move(w, src, WEAPON_SLOT, now);
                 }
@@ -407,7 +416,7 @@ impl Swap {
                 } else {
                     format!("{}; {what}{shield_note}", self.note)
                 };
-                Tick::Done { note, worn: true }
+                Tick::Done { note, worn: true, failed: self.failed }
             }
         }
     }
@@ -424,6 +433,7 @@ impl Swap {
             casting: None,
             started: now,
             note: "restoring after an interruption".into(),
+            failed: false,
             label: "weapon cycle",
             unconfirmed: false,
             restore_tries: 0,

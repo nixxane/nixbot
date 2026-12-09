@@ -700,8 +700,8 @@ impl Bot {
                         return out;
                     }
                     gear::Tick::Wait => return out,
-                    gear::Tick::Done { note, worn } => {
-                        let failed = !worn || note.contains("not ") || note.contains("gone");
+                    gear::Tick::Done { note, worn, failed } => {
+                        let failed = failed || !worn;
                         let label = swap.label;
                         self.swap = None;
                         // Not worn after the retries: the weapon guard keeps at it while hunting.
