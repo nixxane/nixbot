@@ -12,7 +12,13 @@ mod test_data;
 #[test]
 fn entered_character_is_saved_on_an_unnamed_row() {
     let _dir = test_data::own("entered");
-    let input = |label: &str, character: &str| fleet::AccountInput { label: label.into(), character: character.into(), login: "me@example.test".into(), password: "pw1".into(), ..Default::default() };
+    let input = |label: &str, character: &str| fleet::AccountInput {
+        label: label.into(),
+        character: character.into(),
+        login: "me@example.test".into(),
+        password: "pw1".into(),
+        ..Default::default()
+    };
     let blank = fleet::save_account(&input("Row One", "")).unwrap();
     let named = fleet::save_account(&input("Row Two", "SavedName")).unwrap();
     let character = |id: &str| fleet::saved_accounts().unwrap().into_iter().find(|a| a.id == id).unwrap().character;

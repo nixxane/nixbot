@@ -165,6 +165,15 @@ pub struct AccountInput {
     pub mute: Option<bool>,
 }
 
+/// Held while the accounts file is read, changed and written back, so two changes made at the same
+/// time (a session saving its character while the deck saves an edit) cannot lose each other's.
+/// Never held across an `.await`.
+static ACCOUNTS_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_accounts() -> std::sync::MutexGuard<'static, ()> {
+    ACCOUNTS_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn accounts_raw() -> Result<Vec<Value>> {
     let path = accounts_path()?;
     match std::fs::read_to_string(&path) {
@@ -220,6 +229,7 @@ pub fn save_account(input: &AccountInput) -> Result<String> {
     if login.is_empty() != password.is_empty() {
         bail!("Enter both the login and the password, or neither to keep the saved ones");
     }
+    let _lock = lock_accounts();
     let mut rows = accounts_raw()?;
     let index = match &input.id {
         Some(id) => Some(rows.iter().position(|a| a["Id"].as_str() == Some(id.as_str())).ok_or_else(|| anyhow!("No such account"))?),
@@ -279,6 +289,7 @@ pub fn logins_of(accounts: &[Account]) -> Vec<Vec<Account>> {
 /// New rows for characters made on `source`'s login: the same encrypted login, server and alert
 /// setting, the character's name as label and character, in `group`.
 pub fn add_character_rows(source_id: &str, names: &[String], group: &str) -> Result<Vec<String>> {
+    let _lock = lock_accounts();
     let mut rows = accounts_raw()?;
     let source = rows.iter().find(|a| a["Id"].as_str() == Some(source_id)).cloned().ok_or_else(|| anyhow!("No such account"))?;
     let mut ids = vec![];
@@ -303,6 +314,7 @@ pub fn reorder(ids: &[String], moved: &str, group: &str) -> Result<()> {
     if group.chars().count() > 64 || group.chars().any(char::is_control) {
         bail!("Group: up to 64 printable characters");
     }
+    let _lock = lock_accounts();
     let rows = accounts_raw()?;
     let mut by_id: HashMap<String, Value> = rows.iter().filter_map(|a| Some((a["Id"].as_str()?.to_string(), a.clone()))).collect();
     if ids.len() != rows.len() || ids.iter().any(|i| !by_id.contains_key(i)) || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
@@ -316,6 +328,7 @@ pub fn reorder(ids: &[String], moved: &str, group: &str) -> Result<()> {
 
 /// Save the character a row enters (Character), nothing else.
 pub fn set_character(id: &str, character: &str) -> Result<()> {
+    let _lock = lock_accounts();
     let mut rows = accounts_raw()?;
     let row = rows.iter_mut().find(|a| a["Id"].as_str() == Some(id)).ok_or_else(|| anyhow!("No such account"))?;
     row["Character"] = json!(character);
@@ -328,16 +341,20 @@ pub fn set_character(id: &str, character: &str) -> Result<()> {
 /// Returns whether it saved.
 pub fn remember_entered(id: &str, entered: &str) -> Result<bool> {
     let entered = entered.trim();
-    let rows = accounts_raw()?;
-    let empty = rows.iter().find(|a| a["Id"].as_str() == Some(id)).is_some_and(|a| a["Character"].as_str().unwrap_or("").trim().is_empty());
-    if entered.is_empty() || !empty {
+    if entered.is_empty() {
         return Ok(false);
     }
-    set_character(id, entered)?;
+    // The check and the write are one step under the lock: a character saved meanwhile stays.
+    let _lock = lock_accounts();
+    let mut rows = accounts_raw()?;
+    let Some(row) = rows.iter_mut().find(|a| a["Id"].as_str() == Some(id)).filter(|a| a["Character"].as_str().unwrap_or("").trim().is_empty()) else { return Ok(false) };
+    row["Character"] = json!(entered);
+    save_accounts(&rows)?;
     Ok(true)
 }
 
 pub fn remove_account(id: &str) -> Result<()> {
+    let _lock = lock_accounts();
     let mut rows = accounts_raw()?;
     let before = rows.len();
     let gone: Vec<String> = rows.iter().filter(|a| a["Id"].as_str() == Some(id)).flat_map(|a| ["LoginProtected", "PasswordProtected"].map(|k| a[k].as_str().map(String::from))).flatten().collect();
@@ -366,6 +383,7 @@ pub fn seal_saved_logins() -> Result<usize> {
     if !sys::seals() {
         return Ok(0);
     }
+    let _lock = lock_accounts();
     let mut rows = accounts_raw()?;
     let mut sealed = 0;
     for row in rows.iter_mut() {
@@ -431,6 +449,7 @@ pub fn import_accounts(entries: &[Value]) -> Result<Vec<String>> {
         let name = if c.is_empty() { label.to_string() } else { c.to_string() };
         checked.push((row.clone(), name, profile, stock));
     }
+    let _lock = lock_accounts();
     let mut rows = accounts_raw()?;
     let mut ids = vec![];
     for (mut row, name, profile, stock) in checked {
@@ -582,16 +601,21 @@ impl Fleet {
         let stop = Arc::new(tokio::sync::Notify::new());
         login.stop = Some(stop.clone());
         if account.character.trim().is_empty() {
-            let row = id.to_string();
+            // The save runs off the session's task and takes this thread's data folder along (a test's own).
+            let (row, dir) = (id.to_string(), crate::paths::current_override());
             login.on_entered = Some(Arc::new(move |name| {
-                if let Err(e) = remember_entered(&row, name) {
-                    eprintln!("could not save the entered character {name} on its row: {e:#}");
-                }
+                let (row, dir, name) = (row.clone(), dir.clone(), name.to_string());
+                tokio::task::spawn_blocking(move || {
+                    let _dir = crate::paths::TestDataDir::set_opt(dir);
+                    if let Err(e) = remember_entered(&row, &name) {
+                        eprintln!("could not save the entered character {name} on its row: {e:#}");
+                    }
+                });
             }));
         }
         let live: client::Shared = Arc::new(Mutex::new(live));
         let (l, h) = (live.clone(), self.http.clone());
-        let name = if account.character.is_empty() { account.label.clone() } else { account.character.clone() };
+        let name = if account.character.trim().is_empty() { account.label.clone() } else { account.character.clone() };
         let task = tokio::spawn(async move {
             crate::logfile::note(&name, &format!("session start{}", if town_now { " (--town-now)" } else { "" }));
             let ended = client::run(login, l, h).await;
