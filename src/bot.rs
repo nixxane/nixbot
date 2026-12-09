@@ -132,7 +132,7 @@ pub struct Bot {
     /// Party support (support.rs): the last note logged, and heal skills already reported as
     /// needing a weapon that is not worn.
     pub(crate) support_note: String,
-    pub(crate) support_weapon_noted: Vec<u32>,
+    pub(crate) noted_once: std::collections::HashSet<String>,
     /// Zero-setup leveling's spots (leveling.rs) and when they were last checked.
     pub spots: crate::leveling::Spots,
     pub(crate) spot_check: Option<Instant>,
@@ -419,7 +419,7 @@ impl Bot {
             party: Party::default(),
             party_note: String::new(),
             support_note: String::new(),
-            support_weapon_noted: vec![],
+            noted_once: Default::default(),
             spots: Default::default(),
             spot_check: None,
             spot_idle: None,
@@ -537,6 +537,20 @@ impl Bot {
         }
         self.profile = profile;
         self.event("settings reloaded from the deck".into());
+    }
+
+    /// Log a line the first time this key is seen (a skill's weapon note comes up every tick otherwise).
+    pub(crate) fn event_once(&mut self, key: String, e: String) {
+        if self.noted_once.insert(key) {
+            self.event(e);
+        }
+    }
+
+    /// Say once per skill when its required items are something the weapon cycle cannot wear.
+    pub(crate) fn note_unswappable(&mut self, refs: &RefView, id: u32) {
+        let Some(s) = refs.skill(id).filter(|s| gear::needs_other(s)) else { return };
+        let line = format!("skill {id} {} needs items the weapon cycle cannot wear (armour, a shield or no weapon); it is cast with what is worn", s.name);
+        self.event_once(format!("other-items:{id}"), line);
     }
 
     pub fn event(&mut self, e: String) {
@@ -686,8 +700,8 @@ impl Bot {
                         return out;
                     }
                     gear::Tick::Wait => return out,
-                    gear::Tick::Done { note, worn } => {
-                        let failed = !worn || note.contains("not ") || note.contains("gone");
+                    gear::Tick::Done { note, worn, failed } => {
+                        let failed = failed || !worn;
                         let label = swap.label;
                         self.swap = None;
                         // Not worn after the retries: the weapon guard keeps at it while hunting.
@@ -1339,7 +1353,12 @@ impl Bot {
         if let Some((at, id)) = self.raise_cast {
             if let Some((t, code)) = w.combat.last_cast_refusal.filter(|(t, _)| *t >= at) {
                 let _ = t;
-                self.event(format!("resurrect: skill {id} refused ({code:#04x})"));
+                if code == gear::WRONG_WEAPON {
+                    let why = gear::wrong_weapon_text(w, refs, refs.skill(id));
+                    self.event(format!("resurrect: skill {id} refused: {why}"));
+                } else {
+                    self.event(format!("resurrect: skill {id} refused ({code:#04x})"));
+                }
                 self.raise_cast = None;
             } else if now.duration_since(at) > Duration::from_secs(3) {
                 self.raise_cast = None;
@@ -1378,8 +1397,12 @@ impl Bot {
                     s.map(|s| s.level).unwrap_or(0),
                     s.map(|s| s.mp).unwrap_or(0),
                     s.map(|s| s.range).unwrap_or(0),
-                    s.map(|s| s.required_items).unwrap_or(false)
+                    s.map(|s| s.required_items.is_some()).unwrap_or(false)
                 ));
+                if let Some(why) = s.and_then(|s| gear::mismatch_text(w, refs, s)) {
+                    self.event_once(format!("weapon:{id}"), format!("resurrect: skill {id} {} {why}", s.map(|s| &*s.name).unwrap_or("?")));
+                }
+                self.note_unswappable(refs, id);
                 self.raise_cast = Some((now, id));
                 self.target = None;
                 self.selected = Some(gid);
@@ -2353,10 +2376,11 @@ impl Bot {
         let cast = support::choose(&s, &members, &SupportSkills { bot: self, w, refs, now })?;
         let sk = refs.skill(cast.skill)?.clone();
         // The game refuses a heal the worn weapon cannot cast; say so once (it is still tried).
-        if gear::mismatch(w, refs, &sk) && !self.support_weapon_noted.contains(&cast.skill) {
-            self.support_weapon_noted.push(cast.skill);
-            self.event(format!("party support: {} needs a weapon that is not worn", sk.name));
+        // Party casts do not join the weapon cycle yet.
+        if let Some(why) = gear::mismatch_text(w, refs, &sk) {
+            self.event_once(format!("weapon:{}", cast.skill), format!("party support: {} {why}", sk.name));
         }
+        self.note_unswappable(refs, cast.skill);
         // Select the member and cast at them; a skill without a target is
         // simply cast (at ourselves when it needs a target). Held max(800, action) + 300 ms.
         let hold = sk.action_ms.max(if sk.action_ms == 0 { 1000 } else { 800 }) + 300;
@@ -2422,6 +2446,7 @@ impl Bot {
         let mut needs: Vec<Vec<u8>> = vec![];
         for (id, group) in self.profile.rotations.values().flatten().copied().collect::<Vec<_>>() {
             let Some(id) = self.learned(w, refs, id, group) else { continue };
+            self.note_unswappable(refs, id);
             if let Some(k) = refs.skill(id).and_then(gear::needs) {
                 if !needs.contains(&k) {
                     needs.push(k);

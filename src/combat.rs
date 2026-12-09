@@ -221,6 +221,11 @@ pub(crate) fn after_press(bot: &mut Bot, w: &World, refs: &RefView, now: Instant
                 0x05 => {
                     bot.combat.not_ready.insert(skill, now + NOT_READY_HOLD);
                 }
+                gear::WRONG_WEAPON => {
+                    let why = gear::wrong_weapon_text(w, refs, refs.skill(skill));
+                    bot.event(format!("skill {skill} refused: {why}"));
+                    fail(bot, skill, target, format!("{code:#04x}"), now);
+                }
                 0x0C => {
                     let h = bot.combat.whole.get(&skill).copied();
                     bot.combat.whole.insert(skill, Hold { until: now + ALREADY_ON_HOLD, fails: h.map(|h| h.fails).unwrap_or(0), last: h.map(|h| h.last).unwrap_or(now) });
@@ -390,6 +395,9 @@ pub(crate) fn buffs(bot: &mut Bot, w: &World, refs: &RefView, now: Instant) -> B
         let group = group_of(refs, lid, group);
         if sk.ground {
             continue;
+        }
+        if gear::needs_other(sk) {
+            bot.note_unswappable(refs, lid);
         }
         let (endless, end, tokens) = group_on(w, refs, lid, group);
         let wanted = !endless && end.is_none_or(|e| e.saturating_duration_since(now) <= Duration::from_secs(refresh));

@@ -6,7 +6,8 @@ use nix_native::{
     bot::Bot,
     cmd,
     profile::Profile,
-    refs::{self, ItemRef, RefView, SkillRef},
+    gear::{self, Need},
+    refs::{self, ItemRef, Refs, Reqi, RefView, SkillRef},
     wire::Pos,
     world::{Slot, World},
 };
@@ -313,4 +314,202 @@ fn guard_does_nothing_when_the_right_weapon_is_worn() {
         assert!(f.iter().all(|fr| fr.0 != 0x706D && fr.0 != 0x0009), "{f:?}");
     }
     assert!(!bot.events.iter().any(|e| e.contains("weapon guard")), "{:?}", bot.events);
+}
+
+// ---- Cleric buffs: the server judges the skill's required items (reqi), not its weapon kinds ----
+
+const REQI_BUFF: u32 = 10400;
+const RING_BUFF: u32 = 10401; // needs armour only
+const HARP: u32 = 500; // kind 14, worn
+const ROD: u32 = 501; // the Cleric rod, kind 15
+const SWORD: u32 = 502; // kind 7
+
+/// A Cleric: a harp worn, a rod in the bag, a buff whose reqi names the rod.
+fn cleric() -> (World, RefView, Profile) {
+    let (mut w, mut refs, mut p) = setup(11);
+    for (id, kind, name) in [(HARP, 14, "Harp"), (ROD, 15, "Rod"), (SWORD, 7, "Sword")] {
+        refs.local.items.insert(id, ItemRef { type_flags: weapon(kind), name: name.into(), codename: "".into(), params: [0; 4], fields: Default::default() });
+    }
+    let skill = |name: &str, pairs: Vec<(u32, u32)>| SkillRef {
+        group: 700,
+        level: 1,
+        name: name.into(),
+        duration_ms: 60_000,
+        action_ms: 500,
+        weapon_kinds: [255, 255],
+        required_items: Some(Reqi { all: false, pairs }),
+        ..Default::default()
+    };
+    refs.local.skills.insert(REQI_BUFF, SkillRef { group: 673, ..skill("Bless", vec![(6, 15)]) });
+    refs.local.skills.insert(RING_BUFF, SkillRef { group: 674, ..skill("Plate", vec![(1, 0)]) });
+    w.bag.clear();
+    w.bag.insert(6, Slot { ref_id: HARP, qty: 1, ..Default::default() });
+    w.bag.insert(22, Slot { ref_id: ROD, qty: 1, ..Default::default() });
+    w.combat.learned = vec![REQI_BUFF, RING_BUFF];
+    p.buffs = vec![(REQI_BUFF, 673, 3)];
+    (w, refs, p)
+}
+
+#[test]
+fn a_skill_with_a_required_weapon_needs_that_kind_and_mismatches_a_harp() {
+    let (w, refs, _) = cleric();
+    let sk = refs.skill(REQI_BUFF).unwrap();
+    assert_eq!(gear::needs(sk), Some(vec![15]));
+    assert!(gear::mismatch(&w, &refs, sk));
+    assert_eq!(gear::mismatch_text(&w, &refs, sk).unwrap(), "needs a Cleric rod (kind 15), the worn weapon is a harp (kind 14)");
+    // With the rod worn it no longer mismatches.
+    let mut w = w;
+    w.bag.insert(6, Slot { ref_id: ROD, qty: 1, ..Default::default() });
+    assert!(!gear::mismatch(&w, &refs, sk));
+    assert!(gear::mismatch_text(&w, &refs, sk).is_none());
+}
+
+#[test]
+fn required_items_a_weapon_cannot_meet_keep_the_old_behaviour() {
+    let (w, refs, _) = cleric();
+    let armour = refs.skill(RING_BUFF).unwrap();
+    assert_eq!(gear::need(armour), Need::Other);
+    assert_eq!(gear::needs(armour), None);
+    assert!(!gear::mismatch(&w, &refs, armour));
+    // A weapon pair beside an armour pair could be met by the armour: no swap either.
+    let mixed = SkillRef { required_items: Some(Reqi { all: false, pairs: vec![(6, 15), (1, 0)] }), ..Default::default() };
+    assert_eq!(gear::need(&mixed), Need::Other);
+    // Under "all" two weapon kinds can never both be worn; one kind can.
+    let two = SkillRef { required_items: Some(Reqi { all: true, pairs: vec![(6, 15), (6, 14)] }), ..Default::default() };
+    assert_eq!(gear::need(&two), Need::Other);
+    let any_of = SkillRef { required_items: Some(Reqi { all: false, pairs: vec![(6, 15), (6, 14)] }), ..Default::default() };
+    assert_eq!(gear::needs(&any_of), Some(vec![15, 14]));
+    // Required items we cannot read count as items the weapon cycle cannot wear.
+    let unreadable = SkillRef { required_items: Some(Reqi::default()), ..Default::default() };
+    assert_eq!(gear::need(&unreadable), Need::Other);
+    assert_eq!(gear::need(&SkillRef { weapon_kinds: [255, 255], ..Default::default() }), Need::Any);
+}
+
+#[test]
+fn reqi_is_read_from_the_references_rows() {
+    let mut r = Refs::default();
+    r.add(&serde_json::json!({"refSkillSnapshot": [
+        {"id": 1, "ui": {"admit": {"weaponKinds": [255, 255], "reqi": {"all": true, "pairs": [[6, 15]]}}}},
+        {"id": 2, "ui": {"admit": {"weaponKinds": [11, 255]}}},
+    ]}));
+    assert_eq!(r.skills[&1].required_items, Some(Reqi { all: true, pairs: vec![(6, 15)] }));
+    assert_eq!(gear::needs(&r.skills[&1]), Some(vec![15]));
+    assert_eq!(r.skills[&2].required_items, None);
+    assert_eq!(gear::needs(&r.skills[&2]), Some(vec![11]));
+}
+
+#[test]
+fn pick_finds_the_rod_in_the_bag() {
+    let (w, refs, _) = cleric();
+    assert_eq!(gear::pick(&w, &refs, &[15]), Some(22));
+    assert_eq!(gear::pick(&w, &refs, &[11]), None);
+}
+
+#[test]
+fn a_required_weapon_buff_is_cast_through_the_weapon_cycle() {
+    let (mut w, refs, p) = cleric();
+    let mut bot = Bot::new(p, w.me.pos);
+    let mut t = Instant::now();
+    let mut moves = vec![];
+    let mut cast = false;
+    for _ in 0..30 {
+        t += Duration::from_millis(400);
+        for fr in bot.tick(&w, &refs, None, t) {
+            if fr.0 == 0x706D {
+                moves.push((fr.1[1], fr.1[2]));
+                server_move(&mut w, &fr);
+            } else if fr == cmd::skill(REQI_BUFF, None) {
+                assert_eq!(w.bag[&6].ref_id, ROD, "cast with the rod worn");
+                cast = true;
+                w.combat.last_cast_accept = Some((t, REQI_BUFF));
+            }
+        }
+    }
+    assert!(cast, "{:?}", bot.events);
+    assert_eq!(moves, vec![(22, 6), (22, 6)], "{:?}", bot.events);
+    assert_eq!(w.bag[&6].ref_id, HARP);
+}
+
+#[test]
+fn a_skipped_cycle_says_what_the_bag_holds() {
+    let (mut w, refs, p) = cleric();
+    w.bag.remove(&22);
+    w.bag.insert(23, Slot { ref_id: SWORD, qty: 1, ..Default::default() });
+    w.bag.insert(24, Slot { ref_id: 9999, qty: 1, ..Default::default() }); // no reference row
+    w.unread_slots.insert(25);
+    let mut bot = Bot::new(p, w.me.pos);
+    let f = bot.tick(&w, &refs, None, Instant::now());
+    assert!(f.iter().all(|fr| fr.0 != 0x72CD), "{f:?}");
+    let line = bot.events.iter().find(|e| e.contains("weapon cycle skipped")).unwrap_or_else(|| panic!("{:?}", bot.events));
+    assert!(line.contains("worn weapon: harp (kind 14)"), "{line}");
+    assert!(line.contains("bag weapons: slot 23 one-handed sword (kind 7)"), "{line}");
+    assert!(line.contains("unknown reference: slot 24 ref 9999"), "{line}");
+    assert!(line.contains("not readable: 25"), "{line}");
+}
+
+#[test]
+fn the_wrong_weapon_answer_is_named() {
+    let (w, refs, _) = cleric();
+    let text = gear::wrong_weapon_text(&w, &refs, refs.skill(REQI_BUFF));
+    assert_eq!(text, "wrong weapon (0x0d): needs Cleric rod (kind 15); worn: harp (kind 14)");
+    assert_eq!(gear::WRONG_WEAPON, 0x0d);
+}
+
+#[test]
+fn a_cast_refused_inside_the_cycle_holds_the_next_cycle_off() {
+    let (mut w, refs, p) = cleric();
+    let mut bot = Bot::new(p, w.me.pos);
+    let mut t = Instant::now();
+    let mut casts = 0;
+    // 200 ticks of 400 ms: 80 s, inside the 120 s hold.
+    for _ in 0..200 {
+        t += Duration::from_millis(400);
+        for fr in bot.tick(&w, &refs, None, t) {
+            if fr.0 == 0x706D {
+                server_move(&mut w, &fr);
+            } else if fr == cmd::skill(REQI_BUFF, None) {
+                casts += 1;
+                w.combat.last_cast_refusal = Some((t, gear::WRONG_WEAPON));
+            }
+        }
+    }
+    assert_eq!(casts, 1, "{:?}", bot.events);
+    assert_eq!(bot.events.iter().filter(|e| e.contains("weapon cycle for")).count(), 1, "{:?}", bot.events);
+    assert!(bot.events.iter().any(|e| e.contains("refused: wrong weapon (0x0d)")), "{:?}", bot.events);
+    assert_eq!(w.bag[&6].ref_id, HARP);
+}
+
+#[test]
+fn five_matching_weapon_pairs_under_all_are_not_swapped_for() {
+    let five = SkillRef { required_items: Some(Reqi { all: true, pairs: vec![(6, 15); 5] }), ..Default::default() };
+    assert_eq!(gear::need(&five), Need::Other);
+    let four = SkillRef { required_items: Some(Reqi { all: true, pairs: vec![(6, 15); 4] }), ..Default::default() };
+    assert_eq!(gear::needs(&four), Some(vec![15]));
+}
+
+#[test]
+fn a_combat_shield_that_left_the_bag_holds_the_next_cycle_off() {
+    let (mut w, refs, p) = setup(11);
+    w.bag.insert(6, Slot { ref_id: ONE_HAND_BUFF_WEAPON, qty: 1, ..Default::default() });
+    w.bag.remove(&21);
+    w.bag.insert(22, Slot { ref_id: COMBAT_WEAPON, qty: 1, ..Default::default() });
+    w.bag.insert(7, Slot { ref_id: SHIELD, qty: 1, ..Default::default() });
+    let mut bot = Bot::new(p, w.me.pos);
+    let mut t = Instant::now();
+    for _ in 0..200 {
+        t += Duration::from_millis(400);
+        for fr in bot.tick(&w, &refs, None, t) {
+            if fr.0 == 0x706D {
+                server_move(&mut w, &fr);
+                // The shield, taken off to slot 13, is gone before it can be worn again.
+                if fr.1[1] == 7 {
+                    w.bag.remove(&13);
+                }
+            } else if fr.0 == 0x72CD {
+                w.combat.last_cast_accept = Some((t, BUFF));
+            }
+        }
+    }
+    assert!(bot.events.iter().any(|e| e.contains("its shield is not in the bag")), "{:?}", bot.events);
+    assert_eq!(bot.events.iter().filter(|e| e.contains("weapon cycle for")).count(), 1, "{:?}", bot.events);
 }
