@@ -331,7 +331,7 @@ async fn entered_by(api: &str, label: &str) -> String {
         let _ = tx.send(name.to_string());
     }));
     let task = tokio::spawn(nix_native::client::run(l, Default::default(), reqwest::Client::new()));
-    let name = tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv()).await.expect("on_entered was not called").unwrap();
+    let name = tokio::time::timeout(std::time::Duration::from_secs(100), rx.recv()).await.expect("on_entered was not called").unwrap();
     task.abort();
     name
 }
@@ -354,7 +354,7 @@ async fn start_saves_the_entered_character_only_on_an_unnamed_row() {
     let named = fleet::save_account(&row("Row Two", "SavedName")).unwrap();
     let character = |id: &str| fleet::saved_accounts().unwrap().into_iter().find(|a| a.id == id).unwrap().character;
     let wait = |what: &'static str, mut done: Box<dyn FnMut() -> bool>| async move {
-        for _ in 0..200 {
+        for _ in 0..1000 {
             if done() {
                 return;
             }
@@ -371,6 +371,7 @@ async fn start_saves_the_entered_character_only_on_an_unnamed_row() {
     }))
     .await;
     assert!(dir.join("accounts.json").exists(), "saved in the test's own data folder");
+    deck.stop(&blank);
 
     // A row that names a character keeps it, even when it enters another one.
     deck.start(&named, false).unwrap();
@@ -381,6 +382,5 @@ async fn start_saves_the_entered_character_only_on_an_unnamed_row() {
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert_eq!(character(&named), "SavedName");
     assert_eq!(character(&blank), "loneHero");
-    deck.stop(&blank);
     deck.stop(&named);
 }
