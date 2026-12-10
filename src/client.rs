@@ -93,9 +93,10 @@ pub const UNCHECKED_FAIL_WINDOW: Duration = Duration::from_secs(30 * 60);
 /// The game server refused because it is down for the moment (maintenance, a restart, full), not
 /// because of this client: such a failure is retried and never counts against a new protocol
 /// (unchecked_failures_stop). A maintenance often comes with a new release protocol, and every
-/// login fails during it: counted, it stopped every character for good (2026-12-04).
+/// login fails during it: counted, it stopped every character for good (2026-12-04). So does a
+/// server list with no shard open yet (sign_in: "no open server"), the answer during a restart.
 pub fn server_unavailable(msg: &str) -> bool {
-    ["MAINTENANCE", "SHARD_OFFLINE", "SHARD_FULL"].iter().any(|c| msg.contains(c))
+    ["MAINTENANCE", "SHARD_OFFLINE", "SHARD_FULL", "no open server"].iter().any(|c| msg.contains(c))
 }
 
 /// Count a failed session at `now`; true when the character should stop.
