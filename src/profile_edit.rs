@@ -222,6 +222,9 @@ fn make_leveler(character: &str) -> Result<()> {
         // Party mobs give the most XP and gold (x9 gold heaps); the template may have them off.
         ("hunt.classes.party".into(), json!(true)),
         ("hunt.center".into(), json!({ "regionId": jangan.region, "x": jangan.x, "y": jangan.y, "z": jangan.z })),
+        // Leveling spots are wide spawn clusters: the template's small radius (a farming spot's)
+        // leaves most of a spot's monsters out.
+        ("hunt.radius".into(), json!(1000)),
         ("party.joinMain".into(), json!(false)),
         ("party.autoRecruit".into(), json!(false)),
         ("party.autoAcceptMatching".into(), json!(false)),
@@ -238,8 +241,12 @@ fn make_leveler(character: &str) -> Result<()> {
     }
     edit(character, &edits)?;
     // The pickup pet collects once it is out (leveling buys one at level 5); until then the
-    // character picks up what the pet would (loot.rs pet_or_character).
+    // character picks up what the pet would (loot.rs pet_or_character). The chase goes with the
+    // radius above (not a setting the deck edits, so set here).
     profile_rules::update(character, |record| {
+        if let Some(hunt) = record["profile"]["hunt"].as_object_mut() {
+            hunt.insert("chase".into(), json!(1000));
+        }
         if let Some(pickup) = record["profile"]["hunt"]["pickup"].as_object_mut() {
             pickup.insert("collector".into(), json!("pet"));
             pickup.insert("by".into(), json!({}));

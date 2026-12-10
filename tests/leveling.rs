@@ -232,8 +232,8 @@ fn the_crowding_penalty_stays_in_the_window_and_the_radius() {
     let spots = [best, low, under, above, far];
     let kb = key_of(best);
     let full = |k: &str| if k == kb { 99 } else { 0 };
-    // The empty spot in the window and the radius (CROWD_MAX others cost three levels), not the
-    // empty ones outside it.
+    // The empty spot in the window and the radius (CROWD_MAX others cost more than the window), not
+    // the empty ones outside it.
     assert_eq!(Spots::default().spot_with(&spots, 9, &home, &home, &home, &full).unwrap().spot, low);
     // Every spot in the window and the radius crowded: still one of them, never outside.
     let kl = key_of(low);
@@ -246,6 +246,17 @@ fn the_crowding_penalty_stays_in_the_window_and_the_radius() {
     let a = Spots::default().spot_with(&[best], 9, &home, &home, &home, &|_| leveling::CROWD_MAX).unwrap().score;
     let b = Spots::default().spot_with(&[best], 9, &home, &home, &home, &|_| 50).unwrap().score;
     assert_eq!(a, b);
+}
+
+#[test]
+fn two_groups_on_the_best_spot_send_the_next_one_across_the_window() {
+    let home = at(1_000.0);
+    let best = far_spot(900.0, 9, 12); // the top of the window (level 9: 5 to 9)
+    let bottom = far_spot(1_100.0, 5, 12); // the bottom of the window, four levels lower, empty
+    let kb = key_of(best);
+    // Two groups of 4 on the best spot cost more than the four levels across the window.
+    let eight = |k: &str| if k == kb { 8 } else { 0 };
+    assert_eq!(Spots::default().spot_with(&[best, bottom], 9, &home, &home, &home, &eight).unwrap().spot, bottom);
 }
 
 #[test]
