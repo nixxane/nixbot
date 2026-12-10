@@ -57,6 +57,9 @@ const PROGRESS: (&str, u16) = ("nav44", 0x6cd8);
 /// Three by three regions, a wall of closed tiles down the middle column, and twenty long steps
 /// across it: each check runs out of its time.
 const AT_ONCE: (&str, u16) = ("nav13", 0x5acd);
+/// Overlapping bounds (the real table's): the larger area has no nodes where the smaller one has.
+const OVERLAP_NEAR: &str = "nav01";
+const OVERLAP_FAR: &str = "nav02";
 /// How long a download takes here.
 const DOWNLOAD_TIME: Duration = Duration::from_millis(400);
 
@@ -116,6 +119,10 @@ async fn setup() -> &'static Setup {
                 w.region(r, &RegionSpec { blocked: Box::new(move |x, _| wall && x == 48), ..RegionSpec::open() }, true);
             }
         }
+        // nav01 and nav02 overlap west of Jangan: nav02 (the larger) has nodes only far south of
+        // them, nav01 a line from a Jangan character (0x609f) to the level 19 spot (0x61a0).
+        write(OVERLAP_NEAR, &[(306800, 184880, 0), (307800, 186200, 0), (308780, 187500, 0)], &[(0, 1), (1, 2)]);
+        write(OVERLAP_FAR, &[(303280, 195000, 0), (306530, 196000, 0)], &[(0, 1)]);
         route::set_assets(w.assets_with(DOWNLOAD_TIME, Arc::new(helper::Counter::default())).await);
         &*Box::leak(Box::new(Setup { world: std::sync::Mutex::new(w) }))
     })
@@ -278,6 +285,28 @@ async fn f_no_common_area_is_an_error() {
     let e = route_check::corridor(pos(RING.1, 200.0, 200.0), pos(REFUSED.1, 200.0, 200.0), None).await.err().expect("an error");
     assert!(e.contains("No route data covers both"), "{e}");
     assert!(route_check::corridor(pos(0x8001, 1.0, 1.0), pos(0x8001, 5.0, 5.0), None).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn g_of_two_areas_whose_bounds_cover_both_ends_the_one_whose_nodes_reach_them_is_used() {
+    let _one = SERIAL.lock().await;
+    setup().await;
+    set_env(None, None);
+    // A Jangan character and the level 19 spot at 24992:1580:1262 (leveling.json).
+    let (from, to) = (pos(0x609f, 1517.0, 558.0), pos(24992, 1580.0, 1262.0));
+    let names: Vec<&str> = route::common_areas(&from, &to).iter().map(|m| m.name).collect();
+    assert_eq!(names, vec![OVERLAP_FAR, OVERLAP_NEAR], "both cover the ends, the larger first");
+    let (plan, notes) = route::checked_now(from, to).await;
+    let plan = plan.unwrap_or_else(|e| panic!("{e} {notes:?}"));
+    assert_eq!(plan.area, OVERLAP_NEAR, "{notes:?}");
+    assert_eq!(plan.path.len(), 3);
+    // Both graphs in memory now: the walker's own plan and its area agree.
+    assert_eq!(route::common_area(&from, &to).map(|m| m.name), Some(OVERLAP_NEAR));
+    assert_eq!(route::plan(&from, &to).map(|p| p.area), Ok(OVERLAP_NEAR));
+    // Where neither reaches both ends, the larger is still the one asked (as before).
+    let south = Pos { region: 0x659f, x: 1000.0, y: 0.0, z: 1000.0 };
+    assert!(route::checked_now(from, south).await.0.is_err());
+    assert_eq!(route::common_area(&from, &south).map(|m| m.name), Some(OVERLAP_FAR));
 }
 
 #[tokio::test(flavor = "multi_thread")]
