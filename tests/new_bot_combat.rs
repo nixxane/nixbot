@@ -565,6 +565,40 @@ fn a_target_whose_hp_does_not_change_is_left_alone() {
 }
 
 #[test]
+fn a_target_given_up_on_again_is_left_alone_longer() {
+    // A monster behind a wall never loses HP: each give-up on the same one doubles its wait, so a
+    // handful of them is not taken in turn forever.
+    let (w, r, mut p) = setup();
+    p.target_timeout_s = 2;
+    let mut bot = Bot::new(p, w.me.pos);
+    let t0 = Instant::now();
+    let mut t = t0;
+    // Ticks until the target is dropped; the time of the drop.
+    let run_until_dropped = |bot: &mut Bot, t: &mut Instant| {
+        bot.tick(&w, &r, None, *t);
+        assert_eq!(bot.target, Some(A), "{:?}", bot.events);
+        while bot.target.is_some() {
+            *t += Duration::from_millis(500);
+            bot.tick(&w, &r, None, *t);
+        }
+        *t
+    };
+    let first = run_until_dropped(&mut bot, &mut t);
+    assert!(bot.events.iter().any(|e| e.contains("left alone for 60 s")), "{:?}", bot.events);
+    // Left alone for a minute, then taken again.
+    bot.tick(&w, &r, None, first + Duration::from_secs(59));
+    assert_eq!(bot.target, None);
+    t = first + Duration::from_secs(61);
+    let second = run_until_dropped(&mut bot, &mut t);
+    assert!(bot.events.iter().any(|e| e.contains("left alone for 120 s")), "{:?}", bot.events);
+    // The second time two minutes: not taken after one.
+    bot.tick(&w, &r, None, second + Duration::from_secs(90));
+    assert_eq!(bot.target, None, "{:?}", bot.events);
+    bot.tick(&w, &r, None, second + Duration::from_secs(121));
+    assert_eq!(bot.target, Some(A), "{:?}", bot.events);
+}
+
+#[test]
 fn unknown_hp_counts_as_unchanged() {
     let (mut w, r, mut p) = setup();
     p.target_timeout_s = 2;

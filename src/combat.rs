@@ -53,8 +53,13 @@ const ATTACKER_WINDOW: Duration = Duration::from_secs(6);
 const ATTACKER_REACH: f32 = 1.5;
 /// Kill-steal avoidance looks back this far (writer chooses within 5-15 s).
 const KS_WINDOW: Duration = Duration::from_secs(10);
-/// A target that cannot be damaged is left alone this long (writer chooses within 30-120 s).
+/// A target that cannot be damaged (or reached: one behind a wall never loses HP either) is left
+/// alone LEFT_ALONE the first time, doubling each time the same monster is given up on again, up to
+/// LEFT_ALONE_MAX. Writer chooses: a minute first (a monster only briefly out of reach soon comes
+/// back); long at most, as a monster stuck behind a wall stays there, and a crowd of characters
+/// otherwise takes a handful of them in turn forever (60 s ran out before the round of them did).
 const LEFT_ALONE: Duration = Duration::from_secs(60);
+const LEFT_ALONE_MAX: Duration = Duration::from_secs(20 * 60);
 /// A pickup begins only with nothing hitting the character this long (as walks in the kept code).
 const LOOT_QUIET: Duration = Duration::from_secs(5);
 
@@ -114,8 +119,8 @@ pub(crate) struct CombatState {
     refusal_used: Option<Instant>,
     /// The target's HP watch: target, HP last seen, since when unchanged.
     watch: Option<(u32, Option<u32>, Instant)>,
-    /// Targets that could not be damaged, left alone until.
-    left_alone: HashMap<u32, Instant>,
+    /// Targets that could not be damaged: left alone until, give-ups counted.
+    left_alone: HashMap<u32, Hold>,
     /// The last basic attack: target, when.
     basic: Option<(u32, Instant)>,
     /// The last imbue sent.
@@ -136,7 +141,8 @@ impl CombatState {
         self.whole.retain(|_, h| !stale(h));
         self.pairs.retain(|_, h| !stale(h));
         self.not_ready.retain(|_, t| now < *t);
-        self.left_alone.retain(|_, t| now < *t);
+        // A monster given up on keeps its count FORGET past its wait, so a second give-up doubles.
+        self.left_alone.retain(|_, h| now < h.until + FORGET);
     }
 
     /// The skill worked: every hold and count against it goes, on every target.
@@ -515,7 +521,7 @@ fn hitting(w: &World, g: u32, now: Instant) -> bool {
 }
 
 fn left_alone(bot: &Bot, g: u32, now: Instant) -> bool {
-    bot.combat.left_alone.get(&g).is_some_and(|t| now < *t)
+    bot.combat.left_alone.get(&g).is_some_and(|h| now < h.until)
 }
 
 /// The nearest living attacker within reach (whatever its class, level, area, flag or other hits).
@@ -578,13 +584,15 @@ fn pick_target(bot: &mut Bot, w: &World, refs: &RefView, carried: bool, now: Ins
         let limit = Duration::from_secs(bot.profile.target_timeout_s);
         // 0 is no "off": unchanged for 0 s already is the limit.
         if now.saturating_duration_since(since) >= limit {
+            let fails = bot.combat.left_alone.get(&g).map_or(0, |h| h.fails) + 1;
+            let wait = LEFT_ALONE.saturating_mul(1 << (fails - 1).min(16)).min(LEFT_ALONE_MAX);
             let name = bot.name(w, refs, g);
             bot.event(format!(
-                "target: {name} ({g:#x}) HP unchanged for {} s; it cannot be damaged, left alone for {} s",
+                "target: {name} ({g:#x}) HP unchanged for {} s; it cannot be damaged or reached, left alone for {} s",
                 bot.profile.target_timeout_s,
-                LEFT_ALONE.as_secs()
+                wait.as_secs()
             ));
-            bot.combat.left_alone.insert(g, now + LEFT_ALONE);
+            bot.combat.left_alone.insert(g, Hold { until: now + wait, fails, last: now });
             bot.target = None;
             bot.combat.watch = None;
         } else if bot.profile.priority_attackers && !hitting(w, g, now) {
