@@ -3354,7 +3354,8 @@ impl Bot {
         }
         match step {
             TripStep::Wait => None,
-            TripStep::Send(f) => Some(f),
+            // A stand-still move of the journey's gets this session's move id.
+            TripStep::Send(f) => self.round_frame(Some(f)),
             TripStep::Walk { to, label, stop } => match Walk::start(to, &w.me.pos, &label, now) {
                 Ok(walk) => {
                     self.event(format!("travel: walking to {label} ({} away)", w.me.pos.dist(&to).map(|d| d.round()).unwrap_or(0.0)));

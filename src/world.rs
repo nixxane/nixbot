@@ -507,6 +507,8 @@ impl World {
                     // was refused (code 2) on every try.
                     self.target = None;
                     self.target_caps = 0;
+                    // And the walk under way: advance() would drag the new position along it.
+                    self.me_segment = None;
                 }
                 self.combat.attackers.clear();
                 self.ents.clear();

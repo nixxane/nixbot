@@ -414,17 +414,21 @@ fn k_a_teleporter_never_in_view_fails_in_time() {
     let (mut trip, mut w, _, t0) = at_ferry(1_000_000);
     w.ents.clear();
     let mut t = t0;
+    let mut probes = 0;
     let why = loop {
         match trip.tick(&w, t) {
             TripStep::Wait => {}
             TripStep::Fail(why) => break why,
+            // One stand-still move, so a stale position is corrected by its receipt.
+            TripStep::Send(f) if f == cmd::move_to(0, w.me.pos) => probes += 1,
             other => panic!("{other:?}"),
         }
         t += Duration::from_millis(500);
-        assert!(t < t0 + Duration::from_secs(40), "it waits for ever");
+        assert!(t < t0 + Duration::from_secs(70), "it waits for ever");
     };
     let waited = t - t0;
-    assert!(waited >= Duration::from_secs(10) && waited <= Duration::from_secs(30), "{waited:?}");
+    assert_eq!(probes, 1);
+    assert!(waited >= Duration::from_secs(20) && waited <= Duration::from_secs(60), "{waited:?}");
     assert!(why.contains("not in view"), "{why}");
 }
 

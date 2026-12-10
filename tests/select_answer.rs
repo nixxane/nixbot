@@ -60,3 +60,17 @@ fn a_teleport_drops_the_selection() {
     w.apply(0x3369, &[0, 0], &r);
     assert_eq!((w.target, w.target_caps), (None, 0));
 }
+
+/// A teleport also ends the walk under way: kept, advance() dragged the position the server gave
+/// after an airship ride back along the walk to the departure dock, and the trip planned the ride
+/// just taken again ("the airship dock is not in view", every 25 s).
+#[test]
+fn a_teleport_drops_the_walk_under_way() {
+    let r = RefView::new(refs::empty());
+    let mut w = World::default();
+    let a = nix_native::wire::Pos { region: 0x5e79, x: 500.0, y: 0.0, z: 100.0 };
+    let b = nix_native::wire::Pos { x: 600.0, ..a };
+    w.me_segment = Some((a, b, std::time::Instant::now(), std::time::Duration::from_secs(10)));
+    w.apply(0x3369, &[0, 0], &r);
+    assert!(w.me_segment.is_none());
+}
