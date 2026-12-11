@@ -302,3 +302,84 @@ fn the_ledger_stays_with_its_character() {
     let mut started = nix_native::client::Live::default();
     assert!(!Arc::ptr_eq(&first, &started.mall_ledger("1", "Aspen")), "a new run");
 }
+
+/// The catalogue with a wallet of bought and earned silk (OpenSRO #4133).
+fn wallet(silk: u64, earned: Option<u64>) -> Vec<u8> {
+    let mut v: serde_json::Value = serde_json::from_slice(&catalogue(silk)).unwrap();
+    if let Some(e) = earned {
+        v["earnedSilk"] = serde_json::json!(e);
+    }
+    v.to_string().into_bytes()
+}
+
+#[test]
+fn earned_silk_pays_for_an_order() {
+    let r = RefView::new(refs::empty());
+    let set = settings();
+    let mut w = world();
+    w.apply(15, &wallet(12, Some(1040)), &r);
+    assert_eq!(w.mall.as_ref().map(|m| (m.silk, m.earned_silk)), Some((12, 1040)));
+    let mut b = Buyer::default();
+    assert_eq!(b.tick(&w, &r, &set, true, false, Instant::now()), Some((0x706D, BUY.to_vec())), "{:?}", b.log);
+}
+
+#[test]
+fn a_price_may_need_both_halves_of_the_wallet() {
+    let r = RefView::new(refs::empty());
+    let mut w = world();
+    // The scroll costs 90: 50 + 50 pays, 40 + 40 does not.
+    w.apply(15, &wallet(50, Some(50)), &r);
+    let mut b = Buyer::default();
+    assert_eq!(b.tick(&w, &r, &settings(), true, false, Instant::now()), Some((0x706D, BUY.to_vec())), "{:?}", b.log);
+    let mut w = world();
+    w.apply(15, &wallet(40, Some(40)), &r);
+    let mut b = Buyer::default();
+    assert_eq!(b.tick(&w, &r, &settings(), true, false, Instant::now()), None);
+    assert!(b.message().contains("Not enough silk"), "{}", b.message());
+}
+
+#[test]
+fn an_empty_wallet_is_not_enough() {
+    let r = RefView::new(refs::empty());
+    let mut w = world();
+    w.apply(15, &wallet(0, Some(0)), &r);
+    let mut b = Buyer::default();
+    assert_eq!(b.tick(&w, &r, &settings(), true, false, Instant::now()), None);
+    assert!(b.message().contains("Not enough silk"), "{}", b.message());
+}
+
+#[test]
+fn earned_silk_is_zero_when_absent_and_a_push_without_it_keeps_it() {
+    let r = RefView::new(refs::empty());
+    let mut w = world();
+    w.apply(15, &wallet(50, None), &r);
+    assert_eq!(w.mall.as_ref().unwrap().earned_silk, 0);
+    w.apply(17, br#"{"silk": 50, "giftSilk": 0, "points": 0, "earnedSilk": 700}"#, &r);
+    assert_eq!(w.mall.as_ref().unwrap().earned_silk, 700);
+    w.apply(17, br#"{"silk": 40, "giftSilk": 0, "points": 0}"#, &r);
+    let m = w.mall.as_ref().unwrap();
+    assert_eq!((m.silk, m.earned_silk), (40, 700));
+    w.apply(17, br#"{"silk": 40, "giftSilk": 0, "points": 0, "earnedSilk": 5}"#, &r);
+    assert_eq!(w.mall.as_ref().unwrap().earned_silk, 5);
+}
+
+#[test]
+fn the_budget_still_limits_with_an_ample_earned_wallet() {
+    let r = RefView::new(refs::empty());
+    let set = MallSettings { budget: 100, ..settings() };
+    let mut w = world();
+    w.apply(15, &wallet(0, Some(5000)), &r);
+    let mut b = Buyer::default();
+    let t0 = Instant::now();
+    assert!(b.tick(&w, &r, &set, true, false, t0).is_some());
+    w.apply(15, &serde_json::to_vec(&{
+        let mut v: serde_json::Value = serde_json::from_slice(&wallet(0, Some(4910))).unwrap();
+        v["items"] = serde_json::json!([]);
+        v
+    }).unwrap(), &r);
+    w.apply(0xB06D, &[1, 0x18, 7, 0, 1, 2, 3, 1, 20, 1, 0], &r);
+    assert_eq!(w.mall.as_ref().unwrap().earned_silk, 4910, "the delivery's earned silk");
+    b.tick(&w, &r, &set, true, false, t0 + Duration::from_secs(1));
+    assert_eq!(b.tick(&w, &r, &set, true, false, t0 + Duration::from_secs(5)), None, "90 + 90 > 100");
+    assert!(b.message().contains("budget"), "{}", b.message());
+}

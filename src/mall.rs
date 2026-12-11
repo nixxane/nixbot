@@ -61,6 +61,9 @@ pub struct Offer {
 pub struct MallState {
     pub offers: Vec<Offer>,
     pub silk: u64,
+    /// Beta silk earned per in-world hour, spent before bought silk (OpenSRO #4133). 0 when the
+    /// server doesn't send it.
+    pub earned_silk: u64,
     pub gift_silk: u64,
     pub points: u64,
     /// Moves with every answer: a catalogue, a confirmed delivery.
@@ -78,7 +81,14 @@ fn num(v: &Value) -> u64 {
 pub fn projection(w: &mut World, p: &[u8]) -> anyhow::Result<Option<Value>> {
     let v: Value = serde_json::from_slice(p)?;
     let revision = w.mall.as_ref().map(|m| m.revision).unwrap_or(0);
-    let mut state = MallState { silk: num(&v["silk"]), gift_silk: num(&v["giftSilk"]), points: num(&v["points"]), revision, ..Default::default() };
+    let mut state = MallState {
+        silk: num(&v["silk"]),
+        earned_silk: num(&v["earnedSilk"]),
+        gift_silk: num(&v["giftSilk"]),
+        points: num(&v["points"]),
+        revision,
+        ..Default::default()
+    };
     if let Some(e) = v["error"].as_str().filter(|e| !e.is_empty()) {
         state.error = Some(e.to_string());
         state.revision += 1;
@@ -151,11 +161,23 @@ pub fn receipt(w: &mut World, p: &[u8]) {
     w.mall = Some(next);
 }
 
+impl MallState {
+    /// What an order can be paid with: earned silk and bought silk together (OpenSRO's client,
+    /// item-mall.ts and mall.ts: `offer.silk <= silk + earnedSilk`; mall-wallet.ts spends earned silk first).
+    pub fn spendable_silk(&self) -> u64 {
+        self.silk.saturating_add(self.earned_silk)
+    }
+}
+
 /// Control frame 17: the wallet, while the mall is open.
 pub fn balance(w: &mut World, p: &[u8]) -> anyhow::Result<()> {
     let v: Value = serde_json::from_slice(p)?;
     if let Some(m) = w.mall.as_mut() {
         m.silk = num(&v["silk"]);
+        // item-mall mall.ts: a push without earnedSilk keeps the figure the client already has.
+        if !v["earnedSilk"].is_null() {
+            m.earned_silk = num(&v["earnedSilk"]);
+        }
         m.gift_silk = num(&v["giftSilk"]);
         m.points = num(&v["points"]);
     }
