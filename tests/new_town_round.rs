@@ -60,6 +60,8 @@ const HOTAN_VENDOR: u32 = 700_010;
 const MOON_BOUND: u32 = 900_106;
 /// A plain Cleric rod (weapon kind 15) and a worn plain sword for the buff weapon cycle tests.
 const ROD: u32 = 900_107;
+/// Another plain rod (a different item, so an item rule can name one of them).
+const ROD2: u32 = 900_108;
 
 fn jangan(x: f32, z: f32) -> Pos {
     Pos { region: 25000, x, y: 0.0, z }
@@ -113,6 +115,7 @@ fn refs() -> RefView {
     ring.fields.variance_int_max = Some(60);
     r.local.items.insert(RING, ring);
     r.local.items.insert(ROD, gear(6, 15, "Cleric rod", "ITEM_CH_ROD_01_A", 1));
+    r.local.items.insert(ROD2, gear(6, 15, "Other rod", "ITEM_CH_ROD_02_A", 1));
     r.local.items.insert(LOOT, gear(6, 3, "Loot blade", "ITEM_CH_BLADE_04_A", 20));
     // Bag filler the rules keep on hand without asking the loot rules: bolts.
     r.local.items.insert(FILLER, item(0x0E6C, "Bolt", "ITEM_ETC_AMMO_BOLT_01", 1000));
@@ -2175,7 +2178,7 @@ fn rod_sim(rods: &[u8], buffs: bool, tune: &dyn Fn(&mut TownSettings)) -> Sim {
         w.bag.insert(*k, Slot { ref_id: ROD, qty: 1, ..Default::default() });
     }
     let mut sim = Sim::new(w, s);
-    sim.run(200);
+    assert!(sim.run(200).is_some(), "the visit did not end: {:?}", sim.log);
     sim
 }
 
@@ -2189,6 +2192,7 @@ fn the_buff_weapon_is_not_sold() {
     data_dirs();
     let sim = rod_sim(&[20], true, &|_| {});
     assert_eq!(sim.count(&cmd::shop_sell(20, 1, SMITH)), 0, "{:?}", sim.sent);
+    assert_eq!(sim.w.bag[&20].ref_id, ROD, "the rod is still in the bag");
     assert!(sim.log.iter().filter(|l| l.contains("keeping Cleric rod for the buff weapon cycle")).count() == 1, "{:?}", sim.log);
     let sim = rod_sim(&[20], false, &|_| {});
     assert_eq!(sim.count(&cmd::shop_sell(20, 1, SMITH)), 1, "{:?}", sim.sent);
@@ -2214,7 +2218,7 @@ fn a_rod_is_sold_when_the_worn_weapon_fits_the_buff() {
     w.bag.insert(6, Slot { ref_id: ROD, qty: 1, ..Default::default() });
     w.bag.insert(20, Slot { ref_id: ROD, qty: 1, ..Default::default() });
     let mut sim = Sim::new(w, s);
-    sim.run(200);
+    assert!(sim.run(200).is_some(), "{:?}", sim.log);
     assert_eq!(sim.count(&cmd::shop_sell(20, 1, SMITH)), 1, "{:?}", sim.sent);
 }
 
@@ -2246,6 +2250,76 @@ fn an_explicit_item_rule_beats_the_buff_weapon_keeping() {
     w.bag.insert(20, Slot { ref_id: ROD, qty: 1, ..Default::default() });
     let mut sim = Sim::new(w, s);
     sim.acts.insert(ROD, ("id".into(), "sell".into()));
-    sim.run(200);
+    assert!(sim.run(200).is_some(), "{:?}", sim.log);
     assert_eq!(sim.count(&cmd::shop_sell(20, 1, SMITH)), 1, "{:?}", sim.sent);
+}
+
+/// A rod an item rule stores (or sells) is not the kept one: the plain rod above it is, so a rod stays in the bag.
+#[test]
+fn the_kept_rod_is_one_no_item_rule_sends_away() {
+    data_dirs();
+    for act in ["store", "sell"] {
+        let mut s = settings();
+        s.sell_bag = true;
+        s.buff_weapons = vec![vec![15]];
+        let mut w = world();
+        w.bag.insert(6, Slot { ref_id: PLAIN_SWORD, qty: 1, ..Default::default() });
+        w.bag.insert(20, Slot { ref_id: ROD, qty: 1, ..Default::default() });
+        w.bag.insert(21, Slot { ref_id: ROD2, qty: 1, ..Default::default() });
+        let mut sim = Sim::new(w, s);
+        sim.acts.insert(ROD, ("id".into(), act.into()));
+        assert!(sim.run(300).is_some(), "{:?}", sim.log);
+        assert_eq!(sim.count(&cmd::shop_sell(21, 1, SMITH)), 0, "{act}: {:?}", sim.sent);
+        assert_eq!(sim.w.bag[&21].ref_id, ROD2, "{act}: a rod must stay for the cycle");
+    }
+}
+
+/// The storage character's own warehouse trip stores everything it carries but keeps one rod, and says so once.
+#[test]
+fn the_storage_character_keeps_one_rod_and_says_so() {
+    data_dirs();
+    let mut s = settings();
+    s.buff_weapons = vec![vec![15]];
+    let mut w = world();
+    w.bag.insert(6, Slot { ref_id: PLAIN_SWORD, qty: 1, ..Default::default() });
+    w.bag.insert(20, Slot { ref_id: ROD, qty: 1, ..Default::default() });
+    w.bag.insert(21, Slot { ref_id: ROD, qty: 1, ..Default::default() });
+    let mut sim = Sim::new(w, s);
+    hp_shop(&mut sim);
+    sim.round.only = Some("storage");
+    sim.round.store_all = true;
+    assert!(sim.run(300).is_some(), "{:?}", sim.log);
+    assert!(sim.w.bag.contains_key(&20) && !sim.w.bag.contains_key(&21), "{:?}", sim.sent);
+    assert_eq!(sim.log.iter().filter(|l| l.contains("keeping Cleric rod for the buff weapon cycle")).count(), 1, "{:?}", sim.log);
+}
+
+/// What is kept back for the storage character leaves the kept rod out.
+#[test]
+fn the_kept_rod_is_not_handed_to_the_storage_character() {
+    data_dirs();
+    let mut s = settings();
+    s.buff_weapons = vec![vec![15]];
+    s.store_levels = vec![(1, 5)];
+    let mut w = world();
+    w.bag.insert(6, Slot { ref_id: PLAIN_SWORD, qty: 1, ..Default::default() });
+    w.bag.insert(20, Slot { ref_id: ROD, qty: 1, ..Default::default() });
+    w.bag.insert(21, Slot { ref_id: ROD, qty: 1, ..Default::default() });
+    let mut sim = Sim::new(w, s);
+    hp_shop(&mut sim);
+    sim.round.to_keeper = true;
+    assert!(sim.run(300).is_some(), "{:?}", sim.log);
+    let c = Ctx { w: &sim.w, refs: &sim.r, nav: None, s: &sim.s, rules: ItemRules { settings: &sim.s, by_item: &sim.acts }, now: sim.t };
+    let kept: Vec<u8> = sim.round.for_keeper(&c).iter().map(|h| h.slot).collect();
+    assert_eq!(kept, vec![21]);
+}
+
+/// The warehouse path says it kept the rod (a level range that would store it), once.
+#[test]
+fn the_warehouse_path_says_it_kept_the_rod() {
+    data_dirs();
+    let sim = rod_sim(&[20], true, &|s| {
+        s.sell_bag = false;
+        s.store_levels = vec![(1, 5)];
+    });
+    assert_eq!(sim.log.iter().filter(|l| l.contains("keeping Cleric rod for the buff weapon cycle")).count(), 1, "{:?}", sim.log);
 }

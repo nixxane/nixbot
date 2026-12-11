@@ -185,9 +185,14 @@ pub fn mismatch(w: &World, refs: &RefView, s: &SkillRef) -> bool {
 
 /// A bag weapon of one of these kinds (lowest slot).
 pub fn pick(w: &World, refs: &RefView, kinds: &[u8]) -> Option<u8> {
+    pick_where(w, refs, kinds, &|_| true)
+}
+
+/// `pick`, among the bag weapons whose reference `allow`s it (the town round leaves out what an item rule sells or stores).
+pub fn pick_where(w: &World, refs: &RefView, kinds: &[u8], allow: &dyn Fn(u32) -> bool) -> Option<u8> {
     w.bag.range(w.equipment_slots..).find_map(|(slot, s)| {
         let tf = refs.item(s.ref_id)?.type_flags;
-        (is_weapon(tf) && kinds.contains(&weapon_kind(tf))).then_some(*slot)
+        (is_weapon(tf) && kinds.contains(&weapon_kind(tf)) && allow(s.ref_id)).then_some(*slot)
     })
 }
 

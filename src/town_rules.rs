@@ -6,7 +6,6 @@
 //! does not change the answer.
 
 use crate::{
-    equip::PieceId,
     gear, loot, loot_rules,
     refs::{ItemRef, RefView},
     town::{self, Ctx, ItemRules},
@@ -53,32 +52,29 @@ pub(crate) fn on_hand(rules: &ItemRules, ref_id: u32, item: &ItemRef) -> bool {
 }
 
 /// The bag slots of the weapons the buff weapon cycle would wear: for each weapon kind set a buff needs and the worn
-/// weapon does not fit, the one `gear::pick` takes (the lowest slot). Only that one: the cycle needs a single weapon,
-/// and keeping every white rod picked up would fill the bag.
+/// weapon does not fit, the lowest-slot weapon of those kinds that no item rule sells or stores (what `gear::pick` takes
+/// once those are gone). Only that one: the cycle needs a single weapon, and keeping every white rod picked up would
+/// fill the bag.
 pub(crate) fn buff_slots(c: &Ctx) -> Vec<u8> {
     let worn = gear::tf_at(c.w, c.refs, gear::WEAPON_SLOT).map(|(_, tf)| tf).filter(|tf| gear::is_weapon(*tf));
+    let stays = |ref_id: u32| !matches!(c.rules.act(ref_id), Some("sell" | "store"));
     let mut out: Vec<u8> = vec![];
     for kinds in &c.s.buff_weapons {
         if worn.is_some_and(|tf| kinds.contains(&gear::weapon_kind(tf))) {
             continue;
         }
-        if let Some(slot) = gear::pick(c.w, c.refs, kinds).filter(|k| !out.contains(k)) {
+        if let Some(slot) = gear::pick_where(c.w, c.refs, kinds, &stays).filter(|k| !out.contains(k)) {
             out.push(slot);
         }
     }
     out
 }
 
-/// The bag item in this slot is kept for the buff weapon cycle: no town path sells, stores or wears it. Only the
-/// automatic rules give way: an item rule "sell" or "store" the player set for this very item wins ("keep" already
-/// keeps it).
+/// The bag item in this slot is kept for the buff weapon cycle: no town path sells or stores it. Only the automatic
+/// rules give way: an item rule the player set for this very item wins (sell and store are never the kept weapon, see
+/// `buff_slots`; "keep" already keeps it).
 pub(crate) fn buff_kept(c: &Ctx, slot: u8, ref_id: u32) -> bool {
-    !c.s.buff_weapons.is_empty() && c.rules.act(ref_id).is_none() && buff_slots(c).iter().any(|k| c.w.bag.get(k).is_some_and(|s| *k == slot && s.ref_id == ref_id))
-}
-
-/// The same for a piece seen without its slot (auto-equip's candidates): it is the piece of a kept slot.
-pub(crate) fn buff_kept_piece(c: &Ctx, p: &Slot) -> bool {
-    !c.s.buff_weapons.is_empty() && c.rules.act(p.ref_id).is_none() && buff_slots(c).iter().any(|k| c.w.bag.get(k).is_some_and(|s| PieceId::from(s) == PieceId::from(p)))
+    !c.s.buff_weapons.is_empty() && c.rules.act(ref_id).is_none() && buff_slots(c).iter().any(|k| *k == slot && c.w.bag.get(k).is_some_and(|s| s.ref_id == ref_id))
 }
 
 /// It goes to the storage. `from_bag`: it lies in the character's bag (else the pet's).

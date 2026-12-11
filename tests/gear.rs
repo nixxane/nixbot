@@ -515,7 +515,7 @@ fn a_combat_shield_that_left_the_bag_holds_the_next_cycle_off() {
 }
 
 /// The town round keeps the weapon the cycle would wear: the bot works out the kinds its buffs need from its own list
-/// (town_rules.rs `buff_kept`), only with buff swapping on, and not for a kind the worn weapon already fits.
+/// (town_rules.rs `buff_kept`), only with buff swapping on (`town_rules::buff_slots` leaves out a kind the worn weapon already fits).
 #[test]
 fn the_bot_tells_the_town_round_which_weapon_kinds_its_buffs_need() {
     let (w, refs, p) = setup(11);

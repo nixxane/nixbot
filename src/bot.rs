@@ -2428,11 +2428,8 @@ impl Bot {
     }
 
     /// The weapon kinds the buff weapon cycle needs, as `combat::buffs` would ask for them, for the town round to keep
-    /// the weapon (town_rules.rs `buff_kept`). Left as it was while a cycle is under way (the worn weapon is not the combat one).
+    /// the weapon (town_rules.rs `buff_kept`).
     pub(crate) fn refresh_buff_weapons(&mut self, w: &World, refs: &RefView) {
-        if self.swap.is_some() {
-            return;
-        }
         let mut kinds: Vec<Vec<u8>> = vec![];
         if self.profile.buff_swap {
             for (id, group, _) in &self.profile.buffs {
