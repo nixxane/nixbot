@@ -17,7 +17,7 @@ Files that contain ported code:
 | `src/clip.rs` | the movement clipper (terrain, object meshes, links, owner paths, contacts) |
 | `src/fleet.rs` | sending a chat message |
 | `src/gear.rs`, `src/refs.rs` | which weapon a skill's required items (reqi) ask for, and the wrong-weapon refusal code (`press-admission.ts`) |
-| `src/mall.rs` | the Item Mall's projection, receipt and balance |
+| `src/mall.rs` | the Item Mall's projection, receipt and balance, including earned silk (`earnedSilk`, spent with silk; `item-mall-catalog.ts`, `mall.ts`, `item-mall.ts`, `mall-wallet.ts`) |
 | `src/nav.rs` | decoding of meshes, grids, terrain and links; the building of a collision window; the one-sided wall test |
 | `src/party.rs` | party and party matching state and packets |
 | `src/world.rs` | object lists, chat, item use, impacts, movement receipts, item moves, pets, items, spawns, players |

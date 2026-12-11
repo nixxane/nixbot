@@ -659,7 +659,8 @@ impl Orders {
         if m.gift_silk < offer.gift_silk {
             return Look::Hard(format!("Not enough gift silk for {name}."));
         }
-        if m.silk < offer.silk {
+        // Earned silk pays too (OpenSRO item-mall.ts: price <= silk + earnedSilk).
+        if m.spendable_silk() < offer.silk {
             return Look::Hard(format!("Not enough silk for {name}."));
         }
         let unspent = set.budget.saturating_sub(l.spent);
