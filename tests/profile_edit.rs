@@ -107,47 +107,88 @@ fn account_skills_for_pickers_outside_the_deck() {
     let mut r = RefView::new(refs::empty());
     // As the references read a skill without admit.weaponKinds: any weapon (255).
     let any = || SkillRef { weapon_kinds: [255, 255], ..Default::default() };
-    let attack = |group, level, name: &str| SkillRef { group, level, name: name.into(), target_required: true, targets: 4, mp: 30, action_ms: 900, ..any() };
-    // An attack in two levels: the highest is offered, with its group (the bot casts the highest learned level of it).
+    let sk = |group, level, name: &str| SkillRef { group, level, name: name.into(), mp: 30, action_ms: 800, ..any() };
+    let attack = |group, level, name: &str| SkillRef { target_required: true, targets: 4, ..sk(group, level, name) };
+    // An attack in two levels: the highest is offered, with its group (the bot casts the highest
+    // learned level of it). A debuff on a monster lasts, and is an attack all the same.
     r.local.skills.insert(101, attack(50, 1, "SKILL_CH_SPEAR_SPIN_A_01"));
     r.local.skills.insert(103, attack(50, 3, "SKILL_CH_SPEAR_SPIN_A_03"));
-    // A buff that needs a bow (required items, primary weapon kind 6), one that needs a crossbow (weaponKinds), and one any weapon casts.
-    let buff = |group, name: &str| SkillRef { group, level: 2, name: name.into(), duration_ms: 60_000, mp: 40, action_ms: 500, ..any() };
-    r.local.skills.insert(201, SkillRef { required_items: Some(Reqi { all: false, pairs: vec![(6, 6)] }), ..buff(60, "SKILL_CH_BOW_BUFF_A_02") });
+    r.local.skills.insert(801, SkillRef { duration_ms: 10_000, ..attack(51, 1, "SKILL_EU_WARLOCK_CURSE_A_01") });
+    // A buff that needs a bow (required items, primary weapon kind 6), one that needs a crossbow
+    // (weaponKinds), one any weapon casts, and a heal that lasts (a party buff in the deck).
+    let buff = |group, name: &str| SkillRef { duration_ms: 60_000, ..sk(group, 2, name) };
+    let bow = Some(Reqi { all: false, pairs: vec![(6, 6)] });
+    r.local.skills.insert(201, SkillRef { required_items: bow, ..buff(60, "SKILL_CH_BOW_BUFF_A_02") });
     r.local.skills.insert(202, SkillRef { weapon_kinds: [12, 255], ..buff(61, "SKILL_EU_CROSSBOW_BUFF_A_02") });
     r.local.skills.insert(203, buff(62, "SKILL_EU_CLERIC_SHIELD_B_02"));
+    r.local.skills.insert(802, SkillRef { target_required: true, targets: 16 | 32, ..buff(63, "SKILL_EU_CLERIC_REGEN_A_02") });
     // The imbue leveling sets (training.rs), though it lasts like a buff.
-    r.local.skills.insert(301, SkillRef { group: 70, level: 4, name: "SKILL_CH_LIGHTNING_GIGONGTA_A_04".into(), duration_ms: 3000, mp: 5, action_ms: 0, ..any() });
-    // A heal on a party member, a group heal (no target), a resurrection (corpses) and a passive.
-    r.local.skills.insert(401, SkillRef { group: 80, level: 5, name: "SKILL_EU_CLERIC_HEAL_A_05".into(), target_required: true, targets: 1 | 16 | 32, mp: 60, action_ms: 800, ..any() });
-    r.local.skills.insert(402, SkillRef { group: 81, level: 1, name: "SKILL_EU_CLERIC_GROUPHEAL_A_01".into(), targets: 1 | 32, mp: 90, action_ms: 800, ..any() });
-    r.local.skills.insert(403, SkillRef { group: 82, level: 1, name: "SKILL_CH_WATER_RESURRECTION_A_01".into(), target_required: true, targets: 16 | 32 | 128, mp: 200, action_ms: 2000, ..any() });
+    r.local.skills.insert(301, SkillRef { duration_ms: 3000, action_ms: 0, ..sk(70, 4, "SKILL_CH_LIGHTNING_GIGONGTA_A_04") });
+    // A heal on a party member; a group heal and a teleport (no target: the references can't tell
+    // them apart, so neither is a heal, both are `area`); a resurrection (corpses); a passive.
+    let friend = |group, level, name: &str| SkillRef { target_required: true, targets: 1 | 16 | 32, ..sk(group, level, name) };
+    r.local.skills.insert(401, friend(80, 5, "SKILL_EU_CLERIC_HEAL_A_05"));
+    r.local.skills.insert(402, SkillRef { targets: 1 | 32, ..sk(81, 1, "SKILL_EU_CLERIC_GROUPHEAL_A_01") });
+    r.local.skills.insert(403, SkillRef { targets: 16 | 32 | 128, ..friend(82, 1, "SKILL_CH_WATER_RESURRECTION_A_01") });
+    r.local.skills.insert(803, SkillRef { cooldown_ms: 10_000, ..sk(84, 1, "SKILL_EU_WIZARD_TELEPORT_A_01") });
     r.local.skills.insert(501, SkillRef { group: 90, level: 7, name: "SKILL_CH_SPEAR_PASSIVE_A_07".into(), ..any() });
     // Not offered: the basic attack, and a skill the references don't know.
-    r.local.skills.insert(601, SkillRef { group: 99, level: 1, basic_attack: true, target_required: true, targets: 4, ..any() });
-    // Two skills without a group are two entries (the bot casts such an entry only as that skill).
-    r.local.skills.insert(701, SkillRef { group: 0, level: 1, name: "SKILL_X_ONE".into(), duration_ms: 1000, mp: 1, ..any() });
-    r.local.skills.insert(702, SkillRef { group: 0, level: 2, name: "SKILL_X_TWO".into(), duration_ms: 1000, mp: 1, ..any() });
+    r.local.skills.insert(601, SkillRef { basic_attack: true, ..attack(99, 1, "SKILL_BASIC") });
+    // Two skills without a group are two entries (the bot casts such an entry only as that skill);
+    // a heal without a group is none (a heal slot holding no group casts nothing: support.rs).
+    r.local.skills.insert(701, SkillRef { duration_ms: 1000, ..sk(0, 1, "SKILL_X_ONE") });
+    r.local.skills.insert(702, SkillRef { duration_ms: 1000, ..sk(0, 2, "SKILL_X_TWO") });
+    r.local.skills.insert(804, friend(0, 1, "SKILL_X_HEAL"));
 
-    let learned = learned_skills(&[101, 103, 201, 202, 203, 301, 401, 402, 403, 501, 601, 999_999, 702, 701], &r);
+    let learned = learned_skills(&[101, 103, 801, 201, 202, 203, 802, 301, 401, 402, 403, 803, 501, 601, 999_999, 702, 701, 804], &r);
     let deck = learned.iter().find(|s| s["group"] == 50).unwrap();
     assert_eq!((deck["attack"].as_bool(), deck["code"].as_str()), (Some(true), Some("SKILL_CH_SPEAR_SPIN_A_03")), "the deck's fields stay: {deck}");
     let list = account_skills(&learned);
     let ids: Vec<u64> = list.iter().map(|s| s["id"].as_u64().unwrap()).collect();
-    assert_eq!(ids, [103, 701, 702, 201, 202, 203, 401, 402, 301, 501, 403], "by kind, then group, level and id: {list:?}");
+    assert_eq!(ids, [103, 801, 701, 702, 201, 202, 203, 802, 401, 301, 501, 804, 402, 403, 803], "by kind, then group, level and id: {list:?}");
     let one = |id: u64| list.iter().find(|s| s["id"] == id).unwrap().clone();
-    assert_eq!(one(103), json!({ "id": 103, "group": 50, "level": 3, "name": "Spear Spin A 3", "kind": "attack", "weaponKinds": [] }));
-    assert_eq!(one(201), json!({ "id": 201, "group": 60, "level": 2, "name": "Bow Buff A 2", "kind": "buff", "weaponKinds": [6] }));
+    let e = |id, group, level, name, kind, friend, area, weapons: Value| {
+        json!({ "id": id, "group": group, "level": level, "name": name, "kind": kind, "friend": friend, "area": area, "weaponKinds": weapons })
+    };
+    assert_eq!(one(103), e(103, 50, 3, "Spear Spin A 3", "attack", false, false, json!([])));
+    assert_eq!(one(801), e(801, 51, 1, "Warlock Curse A 1", "attack", false, false, json!([])));
+    assert_eq!(one(201), e(201, 60, 2, "Bow Buff A 2", "buff", false, true, json!([6])));
     assert_eq!(one(202)["weaponKinds"], json!([12]));
     assert_eq!(one(203)["weaponKinds"], json!([]));
-    assert_eq!(one(301), json!({ "id": 301, "group": 70, "level": 4, "name": "Lightning Gigongta A 4", "kind": "imbue", "weaponKinds": [] }));
-    assert_eq!(one(401), json!({ "id": 401, "group": 80, "level": 5, "name": "Cleric Heal A 5", "kind": "heal", "weaponKinds": [] }));
-    assert_eq!(one(402)["kind"], "heal");
-    assert_eq!(one(403), json!({ "id": 403, "group": 82, "level": 1, "name": "Water Resurrection A 1", "kind": "other", "weaponKinds": [] }));
-    assert_eq!(one(501), json!({ "id": 501, "group": 90, "level": 7, "name": "Spear Passive A 7", "kind": "passive", "weaponKinds": [] }));
+    assert_eq!(one(802), e(802, 63, 2, "Cleric Regen A 2", "buff", true, false, json!([])));
+    assert_eq!(one(301), e(301, 70, 4, "Lightning Gigongta A 4", "imbue", false, true, json!([])));
+    assert_eq!(one(401), e(401, 80, 5, "Cleric Heal A 5", "heal", true, false, json!([])));
+    assert_eq!(one(402), e(402, 81, 1, "Cleric Groupheal A 1", "other", false, true, json!([])));
+    assert_eq!(one(403), e(403, 82, 1, "Water Resurrection A 1", "other", true, false, json!([])));
+    assert_eq!(one(803), e(803, 84, 1, "Wizard Teleport A 1", "other", false, true, json!([])));
+    assert_eq!(one(501), e(501, 90, 7, "Spear Passive A 7", "passive", false, true, json!([])));
+    assert_eq!(one(804), e(804, 0, 1, "X Heal", "other", true, false, json!([])));
     assert_eq!((one(701)["group"].as_u64(), one(702)["group"].as_u64()), (Some(0), Some(0)));
-    assert!(list.iter().all(|s| s.as_object().unwrap().len() == 6), "only the six fields: {list:?}");
+    assert!(list.iter().all(|s| s.as_object().unwrap().len() == 8), "only the eight fields: {list:?}");
     assert_eq!(account_skills(&learned_skills(&[], &r)), Vec::<Value>::new());
+}
+
+#[test]
+fn learned_skills_are_made_again_on_a_level_up_in_place_and_on_late_references() {
+    use nix_native::profile_edit::{learned_key, learned_skills};
+    use nix_native::refs::{self, RefView, SkillRef};
+    let mut r = RefView::new(refs::empty());
+    let sk = |level| SkillRef { group: 50, level, name: format!("SKILL_CH_SPEAR_SPIN_A_0{level}").into(), ..Default::default() };
+    r.local.skills.insert(101, sk(1));
+    r.local.skills.insert(102, sk(2));
+    let mut learned = vec![7, 101];
+    let key = learned_key(&learned, &r);
+    assert_eq!(learned_key(&learned, &r), key, "nothing changed, nothing to make");
+    // The game replaces the old level with the new one (world.rs): same length, the new id last.
+    learned.retain(|k| *k != 101);
+    learned.push(102);
+    assert_ne!(learned_key(&learned, &r), key, "a level up in place is seen");
+    let key = learned_key(&learned, &r);
+    // Skill 7 was learned before its reference row arrived: the new row is seen, and offered.
+    assert_eq!(learned_skills(&learned, &r).len(), 1);
+    r.local.skills.insert(7, SkillRef { group: 60, level: 1, name: "SKILL_CH_SPEAR_BUFF_A_01".into(), ..Default::default() });
+    assert_ne!(learned_key(&learned, &r), key, "late references are seen");
+    assert_eq!(learned_skills(&learned, &r).len(), 2);
 }
 
 #[test]

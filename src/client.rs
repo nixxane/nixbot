@@ -165,8 +165,7 @@ pub struct Live {
     pub stats_offset: crate::stats::Stats,
     /// The bag and pet as the Inventory tab shows them (stock::bag), refreshed on a change.
     pub inventory: Value,
-    /// What `skills` was made from: the learned list's length and last skill (a new level replaces
-    /// the old one in place, world.rs), and the skill reference rows then known.
+    /// What `skills` was made from (profile_edit::learned_key).
     skills_from: (usize, Option<u32>, usize),
     /// Memory parts of the session, for the fleet's status: reference rows its view reads besides
     /// the references file (counted in each part), and the largest frame received.
@@ -348,6 +347,10 @@ pub async fn run(login: Login, live: Shared, http: reqwest::Client) -> Result<()
             let mut l = live.lock().unwrap();
             l.stats_carried = l.stats_carried.plus(l.stats_session);
             l.stats_session = Default::default();
+            // Learned skills are the session's own: none while it reconnects, until the next
+            // session's world has them.
+            l.skills.clear();
+            l.skills_from = Default::default();
         }
         let Err(e) = r else { return Ok(()) };
         let (phase, bye, in_world_at) = {
@@ -936,7 +939,7 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
                             let _ = crate::stock::write(&name, &label, bag, storage);
                         });
                     }
-                    let skills_from = (world.combat.learned.len(), world.combat.learned.last().copied(), view.skill_rows());
+                    let skills_from = crate::profile_edit::learned_key(&world.combat.learned, &view);
                     if l.skills_from != skills_from {
                         l.skills_from = skills_from;
                         l.skills = crate::profile_edit::learned_skills(&world.combat.learned, &view);

@@ -14,7 +14,7 @@
 //! - `GET /api/account?id=<account id>[&chat=1]`: one character's detail, read only: `{id, row,
 //!   inventory, skills, chat}` (the full snapshot row with the bot's events and the monsters in view, the
 //!   Inventory tab's bag and pet, the learned skills for settings pickers (`account_skills`: `[{id, group,
-//!   level, name, kind, weaponKinds}]`, empty when not running), and with `chat=1` its chat as the deck's
+//!   level, name, kind, friend, area, weaponKinds}]`, empty when not running), and with `chat=1` its chat as the deck's
 //!   Chat tab shows it; reading the chat marks it read, as the tab does).
 //! - `GET /api/profile?id=<account id>`: that character's bot settings as the deck's settings panel
 //!   shows them (Fleet::profile_view), read only.
@@ -561,8 +561,9 @@ fn detail(web: &Web, snap: &Value, id: &str, chat: bool) -> Value {
 }
 
 /// `/api/account`'s `skills` (profile_edit::account_skills): the learned skills of the account's own
-/// running session, kept by the session when they change; empty when it is not running, not in the
-/// world yet or without skill references.
+/// session in the world, kept by the session when they change; empty when the account is not running,
+/// between sessions (a reconnect: client.rs clears them when a session ends), before the world has
+/// them, or without skill references.
 fn account_skills(web: &Web, id: &str) -> Value {
     if !web.fleet.is_running(id) {
         return json!([]);
