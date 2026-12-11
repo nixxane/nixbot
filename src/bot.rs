@@ -623,6 +623,7 @@ impl Bot {
                 }
             }
         }
+        self.refresh_buff_weapons(w, refs);
         let out = self.decide(w, refs, nav, now);
         for (op, p) in &out {
             let what = match op {
@@ -2424,6 +2425,23 @@ impl Bot {
             self.event(format!("party support: {}", cast.why));
         }
         Some(out)
+    }
+
+    /// The weapon kinds the buff weapon cycle needs, as `combat::buffs` would ask for them, for the town round to keep
+    /// the weapon (town_rules.rs `buff_kept`).
+    pub(crate) fn refresh_buff_weapons(&mut self, w: &World, refs: &RefView) {
+        let mut kinds: Vec<Vec<u8>> = vec![];
+        if self.profile.buff_swap {
+            for (id, group, _) in &self.profile.buffs {
+                let Some(sk) = self.learned(w, refs, *id, *group).and_then(|l| refs.skill(l)) else { continue };
+                if let Some(k) = gear::needs(sk).filter(|k| !sk.ground && !kinds.contains(k)) {
+                    kinds.push(k);
+                }
+            }
+        }
+        if self.profile.town.buff_weapons != kinds {
+            self.profile.town.buff_weapons = kinds;
+        }
     }
 
     pub(crate) fn buff(&mut self, w: &World, refs: &RefView, now: Instant) -> Option<Frame> {

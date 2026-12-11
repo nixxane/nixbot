@@ -134,6 +134,9 @@ pub struct TownSettings {
     /// Better carried gear is worn at the blacksmith; on by default
     /// for leveling characters (leveling.on when the setting is absent).
     pub auto_equip: bool,
+    /// The weapon kinds the buff weapon cycle needs (one set per buff skill that asks for a weapon), kept by the bot
+    /// from its buff list (`Bot::refresh_buff_weapons`). Empty when buff swapping is off. town_rules.rs `buff_kept`.
+    pub buff_weapons: Vec<Vec<u8>>,
 }
 
 /// Leveling: below this much gold, potions are neither a reason for a trip nor a stop in town.

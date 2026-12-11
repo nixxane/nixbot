@@ -513,3 +513,18 @@ fn a_combat_shield_that_left_the_bag_holds_the_next_cycle_off() {
     assert!(bot.events.iter().any(|e| e.contains("its shield is not in the bag")), "{:?}", bot.events);
     assert_eq!(bot.events.iter().filter(|e| e.contains("weapon cycle for")).count(), 1, "{:?}", bot.events);
 }
+
+/// The town round keeps the weapon the cycle would wear: the bot works out the kinds its buffs need from its own list
+/// (town_rules.rs `buff_kept`), only with buff swapping on (`town_rules::buff_slots` leaves out a kind the worn weapon already fits).
+#[test]
+fn the_bot_tells_the_town_round_which_weapon_kinds_its_buffs_need() {
+    let (w, refs, p) = setup(11);
+    let mut bot = Bot::new(p.clone(), w.me.pos);
+    bot.tick(&w, &refs, None, Instant::now());
+    assert_eq!(bot.profile.town.buff_weapons, vec![vec![11]]);
+    let mut off = p;
+    off.buff_swap = false;
+    let mut bot = Bot::new(off, w.me.pos);
+    bot.tick(&w, &refs, None, Instant::now());
+    assert!(bot.profile.town.buff_weapons.is_empty());
+}

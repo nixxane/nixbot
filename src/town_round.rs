@@ -9,6 +9,7 @@
 //! and opened again, and a command whose outcome is unknown is not sent again.
 
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
@@ -241,6 +242,8 @@ struct State {
     pre_close: Option<(u32, Option<Instant>)>,
     /// Pieces auto-equip took off in this visit: never put on again in it, so a visit ends.
     taken_off: HashSet<PieceId>,
+    /// Bag weapons a path left alone for the buff weapon cycle since the last tick (said once each, `State::say`).
+    buff_kept: RefCell<Vec<String>>,
 }
 
 impl State {
@@ -366,6 +369,7 @@ impl Round {
                     selected_any: false,
                     pre_close: c.w.target.filter(|g| c.w.ents.get(g).is_some_and(|e| e.kind == Kind::Npc)).map(|g| (g, None)),
                     taken_off: HashSet::new(),
+                    buff_kept: RefCell::new(vec![]),
                 }
             }
         };
@@ -379,6 +383,9 @@ impl Round {
         st.last_real = Some(c.now);
         let now = c.now.checked_sub(st.paused).unwrap_or(c.now);
         let out = if c.w.me.dead { None } else { self.step(&mut st, c, now, log) };
+        for name in st.buff_kept.take() {
+            st.say(log, format!("town: keeping {name} for the buff weapon cycle"));
+        }
         self.st = Some(st);
         out
     }
@@ -387,7 +394,7 @@ impl Round {
     pub fn for_keeper(&self, c: &Ctx) -> Vec<crate::exchange::Handover> {
         let from_pet = self.st.as_ref().map(|st| &st.from_pet);
         carried(c)
-            .filter(|(slot, s)| !self.gear.wants(s.ref_id) && self.tradeable(c, s.ref_id) && stored(c, from_pet.and_then(|p| p.get(slot)), s))
+            .filter(|(slot, s)| !self.gear.wants(s.ref_id) && self.tradeable(c, s.ref_id) && stored(self.st.as_ref(), c, *slot, from_pet.and_then(|p| p.get(slot)), s))
             .map(|(slot, s)| crate::exchange::Handover { slot, ref_id: s.ref_id, qty: s.qty.max(1), name: name_of(c, s.ref_id) })
             .collect()
     }
@@ -1017,7 +1024,7 @@ impl Round {
         }
         let (slot, s) = carried(c).find(|(_, s)| PieceId::from(*s) == *piece)?;
         let thing = Thing::Sell(slot, piece.ref_id);
-        if st.given_up.contains(&thing) {
+        if st.given_up.contains(&thing) || buff_skip(Some(st), c, slot, s) {
             return None;
         }
         let Some(npc) = gid else { return Some(Job::Visit) };
@@ -1071,7 +1078,7 @@ impl Round {
                 Some((_, Purpose::Store)) => false,
                 None => bag_selling && c.rules.sellable_bag(s.ref_id, item),
             };
-            if !ok {
+            if !ok || buff_skip(Some(st), c, slot, s) {
                 continue;
             }
             let Some(npc) = gid else { return Some(Job::Visit) };
@@ -1148,7 +1155,7 @@ impl Round {
         }
         for (slot, s) in carried(c) {
             let thing = Thing::Store(slot, s.ref_id);
-            let ok = if self.store_all { keeper_stores(c, slot, s) } else { stored(c, st.from_pet.get(&slot), s) };
+            let ok = if self.store_all { keeper_stores(Some(st), c, slot, s) } else { stored(Some(st), c, slot, st.from_pet.get(&slot), s) };
             if st.given_up.contains(&thing) || self.gear.wants(s.ref_id) || !ok {
                 continue;
             }
@@ -1224,29 +1231,40 @@ impl Round {
     }
 }
 
+/// The buff weapon cycle keeps this bag item: a path that would have sold or stored it leaves it, and the visit says so once.
+fn buff_skip(st: Option<&State>, c: &Ctx, slot: u8, s: &Slot) -> bool {
+    if !town_rules::buff_kept(c, slot, s.ref_id) {
+        return false;
+    }
+    if let (Some(st), Some(item)) = (st, c.refs.item(s.ref_id)) {
+        st.buff_kept.borrow_mut().push(item.name.to_string());
+    }
+    true
+}
 
 /// A bag item goes to the warehouse: the bag's rule, or the reason it was taken from the pet.
-fn stored(c: &Ctx, from_pet: Option<&(u32, Purpose)>, s: &Slot) -> bool {
+fn stored(st: Option<&State>, c: &Ctx, slot: u8, from_pet: Option<&(u32, Purpose)>, s: &Slot) -> bool {
     let Some(item) = c.refs.item(s.ref_id) else { return false };
-    match from_pet.filter(|(r, _)| *r == s.ref_id) {
+    let goes = match from_pet.filter(|(r, _)| *r == s.ref_id) {
         // Pet loot moved to be stored is stored whatever the bag's rule says.
         Some((_, Purpose::Store)) => true,
         Some((_, Purpose::Sell)) => false,
         None => town_rules::to_storage(&c.rules, s.ref_id, item, true) || c.rules.stone(s.ref_id, item),
-    }
+    };
+    goes && !buff_skip(st, c, slot, s)
 }
 
 /// The gold storage character's own warehouse rule: everything it carries except what a keep rule
 /// protects and the first stack of what it uses itself (town_rules::own_need); the rest came from
 /// depositors. No canTrade check: its own warehouse takes untradeable items too. Should the game
 /// refuse one, the round's usual rule gives it up for the visit, as any warehouse refusal.
-fn keeper_stores(c: &Ctx, slot: u8, s: &Slot) -> bool {
+fn keeper_stores(st: Option<&State>, c: &Ctx, slot: u8, s: &Slot) -> bool {
     let Some(item) = c.refs.item(s.ref_id) else { return false };
     if c.rules.kept(s.ref_id, item) {
         return false;
     }
     let first = !c.w.bag.range(c.w.equipment_slots..slot).any(|(_, x)| x.ref_id == s.ref_id);
-    !(first && town_rules::own_need(&c.rules, s.ref_id, item))
+    !(first && town_rules::own_need(&c.rules, s.ref_id, item)) && !buff_skip(st, c, slot, s)
 }
 
 fn open_frame(npc: &Npc, c: &Ctx, stage: u8) -> Frame {
