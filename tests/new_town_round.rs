@@ -58,6 +58,8 @@ const CURE_59: u32 = 59;
 const HOTAN_VENDOR: u32 = 700_010;
 /// A Moon piece the server never lets go across an exchange (CanTrade 0).
 const MOON_BOUND: u32 = 900_106;
+/// A plain Cleric rod (weapon kind 15) and a worn plain sword for the buff weapon cycle tests.
+const ROD: u32 = 900_107;
 
 fn jangan(x: f32, z: f32) -> Pos {
     Pos { region: 25000, x, y: 0.0, z }
@@ -110,6 +112,7 @@ fn refs() -> RefView {
     ring.fields.variance_int_min = Some(60);
     ring.fields.variance_int_max = Some(60);
     r.local.items.insert(RING, ring);
+    r.local.items.insert(ROD, gear(6, 15, "Cleric rod", "ITEM_CH_ROD_01_A", 1));
     r.local.items.insert(LOOT, gear(6, 3, "Loot blade", "ITEM_CH_BLADE_04_A", 20));
     // Bag filler the rules keep on hand without asking the loot rules: bolts.
     r.local.items.insert(FILLER, item(0x0E6C, "Bolt", "ITEM_ETC_AMMO_BOLT_01", 1000));
@@ -2156,4 +2159,93 @@ fn without_the_storage_character_the_warehouse_takes_them() {
     let mut sim = Sim::new(w, settings());
     assert_eq!(sim.run(300), Some(VisitEnd::Leave { poor: false }), "{:?}", sim.log);
     assert!(!sim.w.bag.contains_key(&20) && !sim.w.bag.contains_key(&21), "{:?}", sim.sent);
+}
+
+// ───────────── the buff weapon cycle's weapon is kept ─────────────
+
+/// A plain sword worn, the given bag slots hold plain rods; the buffs need a Cleric rod (kind 15).
+fn rod_sim(rods: &[u8], buffs: bool, tune: &dyn Fn(&mut TownSettings)) -> Sim {
+    let mut s = settings();
+    s.sell_bag = true;
+    s.buff_weapons = if buffs { vec![vec![15]] } else { vec![] };
+    tune(&mut s);
+    let mut w = world();
+    w.bag.insert(6, Slot { ref_id: PLAIN_SWORD, qty: 1, ..Default::default() });
+    for k in rods {
+        w.bag.insert(*k, Slot { ref_id: ROD, qty: 1, ..Default::default() });
+    }
+    let mut sim = Sim::new(w, s);
+    sim.run(200);
+    sim
+}
+
+fn stored_slot(sim: &Sim, slot: u8) -> bool {
+    sim.sent.iter().any(|(_, (op, p))| *op == 0x706D && p[0] == 2 && p[1] == slot)
+}
+
+/// A plain rod a buff needs is not sold; with no buff needing it, it is sold as before.
+#[test]
+fn the_buff_weapon_is_not_sold() {
+    data_dirs();
+    let sim = rod_sim(&[20], true, &|_| {});
+    assert_eq!(sim.count(&cmd::shop_sell(20, 1, SMITH)), 0, "{:?}", sim.sent);
+    assert!(sim.log.iter().filter(|l| l.contains("keeping Cleric rod for the buff weapon cycle")).count() == 1, "{:?}", sim.log);
+    let sim = rod_sim(&[20], false, &|_| {});
+    assert_eq!(sim.count(&cmd::shop_sell(20, 1, SMITH)), 1, "{:?}", sim.sent);
+}
+
+/// Only the rod the cycle would wear is kept; another one is sold.
+#[test]
+fn only_the_picked_buff_weapon_is_kept() {
+    data_dirs();
+    let sim = rod_sim(&[20, 21], true, &|_| {});
+    assert_eq!(sim.count(&cmd::shop_sell(20, 1, SMITH)), 0, "{:?}", sim.sent);
+    assert_eq!(sim.count(&cmd::shop_sell(21, 1, SMITH)), 1, "{:?}", sim.sent);
+}
+
+/// The worn weapon already casts the buff: nothing is kept for the cycle.
+#[test]
+fn a_rod_is_sold_when_the_worn_weapon_fits_the_buff() {
+    data_dirs();
+    let mut s = settings();
+    s.sell_bag = true;
+    s.buff_weapons = vec![vec![15]];
+    let mut w = world();
+    w.bag.insert(6, Slot { ref_id: ROD, qty: 1, ..Default::default() });
+    w.bag.insert(20, Slot { ref_id: ROD, qty: 1, ..Default::default() });
+    let mut sim = Sim::new(w, s);
+    sim.run(200);
+    assert_eq!(sim.count(&cmd::shop_sell(20, 1, SMITH)), 1, "{:?}", sim.sent);
+}
+
+/// The warehouse does not take it either (a level range that would store it).
+#[test]
+fn the_buff_weapon_is_not_stored() {
+    data_dirs();
+    let sim = rod_sim(&[20], true, &|s| {
+        s.sell_bag = false;
+        s.store_levels = vec![(1, 5)];
+    });
+    assert!(!stored_slot(&sim, 20), "{:?}", sim.sent);
+    let sim = rod_sim(&[20], false, &|s| {
+        s.sell_bag = false;
+        s.store_levels = vec![(1, 5)];
+    });
+    assert!(stored_slot(&sim, 20), "{:?}", sim.sent);
+}
+
+/// An item rule the player set for this very item wins over the automatic keeping.
+#[test]
+fn an_explicit_item_rule_beats_the_buff_weapon_keeping() {
+    data_dirs();
+    let mut s = settings();
+    s.sell_bag = true;
+    s.buff_weapons = vec![vec![15]];
+    let mut w = world();
+    w.bag.insert(6, Slot { ref_id: PLAIN_SWORD, qty: 1, ..Default::default() });
+    w.bag.insert(20, Slot { ref_id: ROD, qty: 1, ..Default::default() });
+    let mut sim = Sim::new(w, s);
+    sim.acts.insert(ROD, ("id".into(), "sell".into()));
+    sim.run(200);
+    assert_eq!(sim.count(&cmd::shop_sell(20, 1, SMITH)), 1, "{:?}", sim.sent);
 }

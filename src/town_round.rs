@@ -378,6 +378,9 @@ impl Round {
         }
         st.last_real = Some(c.now);
         let now = c.now.checked_sub(st.paused).unwrap_or(c.now);
+        if !c.w.me.dead {
+            note_buff_keeps(&mut st, c, log);
+        }
         let out = if c.w.me.dead { None } else { self.step(&mut st, c, now, log) };
         self.st = Some(st);
         out
@@ -387,7 +390,7 @@ impl Round {
     pub fn for_keeper(&self, c: &Ctx) -> Vec<crate::exchange::Handover> {
         let from_pet = self.st.as_ref().map(|st| &st.from_pet);
         carried(c)
-            .filter(|(slot, s)| !self.gear.wants(s.ref_id) && self.tradeable(c, s.ref_id) && stored(c, from_pet.and_then(|p| p.get(slot)), s))
+            .filter(|(slot, s)| !self.gear.wants(s.ref_id) && self.tradeable(c, s.ref_id) && stored(c, *slot, from_pet.and_then(|p| p.get(slot)), s))
             .map(|(slot, s)| crate::exchange::Handover { slot, ref_id: s.ref_id, qty: s.qty.max(1), name: name_of(c, s.ref_id) })
             .collect()
     }
@@ -1016,6 +1019,9 @@ impl Round {
             return None;
         }
         let (slot, s) = carried(c).find(|(_, s)| PieceId::from(*s) == *piece)?;
+        if town_rules::buff_kept(c, slot, s.ref_id) {
+            return None;
+        }
         let thing = Thing::Sell(slot, piece.ref_id);
         if st.given_up.contains(&thing) {
             return None;
@@ -1042,6 +1048,7 @@ impl Round {
                 || st.given_up.contains(&Thing::Swap(id))
                 || c.refs.item(p.ref_id).is_none_or(|i| c.rules.kept(p.ref_id, i))
                 || self.gear.wants(p.ref_id)
+                || town_rules::buff_kept_piece(c, p)
                 || self.gear.buys.iter().any(|g| g.socket == socket && self.gear_to_do(st, c, g))
         };
         let sw = equip::next_swap(c.w, c.refs, &leave_alone)?;
@@ -1061,7 +1068,7 @@ impl Round {
         let bag_selling = c.s.sell_bag || c.s.leveling;
         for (slot, s) in carried(c) {
             let thing = Thing::Sell(slot, s.ref_id);
-            if st.given_up.contains(&thing) || self.gear.wants(s.ref_id) {
+            if st.given_up.contains(&thing) || self.gear.wants(s.ref_id) || town_rules::buff_kept(c, slot, s.ref_id) {
                 continue;
             }
             let Some(item) = c.refs.item(s.ref_id) else { continue };
@@ -1148,7 +1155,7 @@ impl Round {
         }
         for (slot, s) in carried(c) {
             let thing = Thing::Store(slot, s.ref_id);
-            let ok = if self.store_all { keeper_stores(c, slot, s) } else { stored(c, st.from_pet.get(&slot), s) };
+            let ok = if self.store_all { keeper_stores(c, slot, s) } else { stored(c, slot, st.from_pet.get(&slot), s) };
             if st.given_up.contains(&thing) || self.gear.wants(s.ref_id) || !ok {
                 continue;
             }
@@ -1225,9 +1232,29 @@ impl Round {
 }
 
 
+/// Once per item and visit: a bag weapon the round would have sold or stored is kept for the buff weapon cycle.
+fn note_buff_keeps(st: &mut State, c: &Ctx, log: &mut Vec<String>) {
+    for slot in town_rules::buff_slots(c) {
+        let Some(s) = c.w.bag.get(&slot) else { continue };
+        let Some(item) = c.refs.item(s.ref_id) else { continue };
+        if !town_rules::buff_kept(c, slot, s.ref_id) {
+            continue;
+        }
+        let would_go = ((c.s.sell_bag || c.s.leveling) && c.rules.sellable_bag(s.ref_id, item))
+            || town_rules::to_storage(&c.rules, s.ref_id, item, true)
+            || c.rules.stone(s.ref_id, item);
+        if would_go {
+            st.say(log, format!("town: keeping {} for the buff weapon cycle", item.name));
+        }
+    }
+}
+
 /// A bag item goes to the warehouse: the bag's rule, or the reason it was taken from the pet.
-fn stored(c: &Ctx, from_pet: Option<&(u32, Purpose)>, s: &Slot) -> bool {
+fn stored(c: &Ctx, slot: u8, from_pet: Option<&(u32, Purpose)>, s: &Slot) -> bool {
     let Some(item) = c.refs.item(s.ref_id) else { return false };
+    if town_rules::buff_kept(c, slot, s.ref_id) {
+        return false;
+    }
     match from_pet.filter(|(r, _)| *r == s.ref_id) {
         // Pet loot moved to be stored is stored whatever the bag's rule says.
         Some((_, Purpose::Store)) => true,
@@ -1242,7 +1269,7 @@ fn stored(c: &Ctx, from_pet: Option<&(u32, Purpose)>, s: &Slot) -> bool {
 /// refuse one, the round's usual rule gives it up for the visit, as any warehouse refusal.
 fn keeper_stores(c: &Ctx, slot: u8, s: &Slot) -> bool {
     let Some(item) = c.refs.item(s.ref_id) else { return false };
-    if c.rules.kept(s.ref_id, item) {
+    if c.rules.kept(s.ref_id, item) || town_rules::buff_kept(c, slot, s.ref_id) {
         return false;
     }
     let first = !c.w.bag.range(c.w.equipment_slots..slot).any(|(_, x)| x.ref_id == s.ref_id);
