@@ -9,12 +9,13 @@
 //!   Deck) adds per character its `view`: the snapshot row NIX Deck shows for its own characters
 //!   (fleet::remote_row, without the map's monsters and the bot's events), and `alertSettings`
 //!   (as `/api/alert-settings`); `goldStorage.settings` is gold-storage.json whole. `&detail=<account id>`
-//!   adds `detail`, that character's `/api/account` answer, so NIX Deck needs one call per poll;
+//!   adds `detail`, that character's `/api/account` answer (without `skills`), so NIX Deck needs one call per poll;
 //!   `&chat=1` its chat too.
 //! - `GET /api/account?id=<account id>[&chat=1]`: one character's detail, read only: `{id, row,
-//!   inventory, chat}` (the full snapshot row with the bot's events and the monsters in view, the
-//!   Inventory tab's bag and pet, and with `chat=1` its chat as the deck's Chat tab shows it;
-//!   reading the chat marks it read, as the tab does).
+//!   inventory, skills, chat}` (the full snapshot row with the bot's events and the monsters in view, the
+//!   Inventory tab's bag and pet, the learned skills for settings pickers (`account_skills`: `[{id, group,
+//!   level, name, kind, friend, area, weaponKinds}]`, empty when not running), and with `chat=1` its chat as the deck's
+//!   Chat tab shows it; reading the chat marks it read, as the tab does).
 //! - `GET /api/profile?id=<account id>`: that character's bot settings as the deck's settings panel
 //!   shows them (Fleet::profile_view), read only.
 //! - `GET /api/stock`: every character's storage, bag and pet here (the deck's Storage tab).
@@ -349,7 +350,9 @@ async fn route(web: &Arc<Web>, req: &Request, peer: SocketAddr) -> (u16, &'stati
         }
         ("GET", "/api/account") => {
             let Some(id) = req.param("id").filter(|id| web.has(id)) else { return err(404, "no such character") };
-            json_reply(200, detail(web, &web.fleet.snapshot(), &id, req.param("chat").as_deref() == Some("1")))
+            let mut d = detail(web, &web.fleet.snapshot(), &id, req.param("chat").as_deref() == Some("1"));
+            d["skills"] = account_skills(web, &id);
+            json_reply(200, d)
         }
         ("GET", "/api/profile") => {
             let Some(id) = req.param("id").filter(|id| web.has(id)) else { return err(404, "no such character") };
@@ -555,6 +558,20 @@ fn detail(web: &Web, snap: &Value, id: &str, chat: bool) -> Value {
         d["chat"] = web.fleet.chat(id, 300);
     }
     d
+}
+
+/// `/api/account`'s `skills` (profile_edit::account_skills): the learned skills of the account's own
+/// session in the world, kept by the session when they change; empty when the account is not running,
+/// between sessions (a reconnect: client.rs clears them when a session ends), before the world has
+/// them, or without skill references.
+fn account_skills(web: &Web, id: &str) -> Value {
+    if !web.fleet.is_running(id) {
+        return json!([]);
+    }
+    match web.fleet.skills(id) {
+        Value::Array(learned) => Value::Array(nix_native::profile_edit::account_skills(&learned)),
+        _ => json!([]),
+    }
 }
 
 /// The status file's content, plus gold per hour, the fleet's totals and, with `view`, each

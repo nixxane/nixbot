@@ -126,6 +126,7 @@ fn control_page_and_api() {
     assert_eq!(d["id"], "aaaaaaaaaaaa", "{body}");
     assert_eq!(d["row"]["label"], "farmA");
     assert!(d["inventory"].is_null() && d["chat"]["lines"].is_array(), "{d}");
+    assert!(d.get("skills").is_none(), "the status poll's detail does not carry the skills: {d}");
     assert!(!body.contains("pw-a") && !body.contains("login-a"), "never shows a login: {body}");
     let (_, _, body) = get(port, "/api/status?detail=nobody", &host, Some(token));
     assert!(serde_json::from_str::<Value>(&body).unwrap().get("detail").is_none(), "only this runner's characters: {body}");
@@ -134,6 +135,7 @@ fn control_page_and_api() {
     let d: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(d["row"]["character"], "CharB");
     assert!(d.get("chat").is_none(), "no chat unless asked (reading it marks it read): {d}");
+    assert_eq!(d["skills"], json!([]), "no learned skills while it is not running: {d}");
     assert_eq!(get(port, "/api/account?id=nobody", &host, Some(token)).0, 404);
     assert_eq!(post_to(port, "/api/account", "{}", Some(token)).0, 405);
     // Settings: read only, as the deck's panel shows them; none saved is a clear 404.
