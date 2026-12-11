@@ -81,7 +81,14 @@ fn num(v: &Value) -> u64 {
 pub fn projection(w: &mut World, p: &[u8]) -> anyhow::Result<Option<Value>> {
     let v: Value = serde_json::from_slice(p)?;
     let revision = w.mall.as_ref().map(|m| m.revision).unwrap_or(0);
-    let mut state = MallState { silk: num(&v["silk"]), earned_silk: num(&v["earnedSilk"]), gift_silk: num(&v["giftSilk"]), points: num(&v["points"]), revision, ..Default::default() };
+    let mut state = MallState {
+        silk: num(&v["silk"]),
+        earned_silk: num(&v["earnedSilk"]),
+        gift_silk: num(&v["giftSilk"]),
+        points: num(&v["points"]),
+        revision,
+        ..Default::default()
+    };
     if let Some(e) = v["error"].as_str().filter(|e| !e.is_empty()) {
         state.error = Some(e.to_string());
         state.revision += 1;
@@ -155,8 +162,8 @@ pub fn receipt(w: &mut World, p: &[u8]) {
 }
 
 impl MallState {
-    /// What an order can be paid with: earned silk first, then bought silk (OpenSRO's client,
-    /// item-mall.ts and mall-wallet.ts: `offer.silk <= silk + earnedSilk`).
+    /// What an order can be paid with: earned silk and bought silk together (OpenSRO's client,
+    /// item-mall.ts and mall.ts: `offer.silk <= silk + earnedSilk`; mall-wallet.ts spends earned silk first).
     pub fn spendable_silk(&self) -> u64 {
         self.silk.saturating_add(self.earned_silk)
     }
