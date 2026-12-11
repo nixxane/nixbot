@@ -911,6 +911,7 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
                     s["party"] = crate::party::summary(&world, bot.as_ref().map(|b| &b.party));
                     if let Some(m) = world.mall.as_ref().filter(|m| m.error.is_none()) {
                         s["silk"] = json!(m.silk);
+                        s["earnedSilk"] = json!(m.earned_silk);
                     }
                     l.world = Some(s);
                     // What the character holds: the Inventory tab now, the stock file on a change (5 s apart).

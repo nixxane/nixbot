@@ -230,7 +230,7 @@ fn regular_without_a_reverse_scroll_buys_one_or_walks_for_want_of_silk() {
     let sent = run(&mut bot, &mut w, &r, &mut t, |_, s| s.iter().any(|f| f.0 == 0x706D));
     assert!(matches!(bot.mode, Mode::MallReverse { .. }), "{:?} {:?}", bot.mode, bot.events);
     assert!(sent.iter().any(|f| f.0 == 0x706D), "{sent:?} {:?}", bot.events);
-    assert!(bot.events.iter().any(|e| e.ends_with("item mall: 412 silk, 0 gift silk")), "{:?}", bot.events);
+    assert!(bot.events.iter().any(|e| e.ends_with("item mall: 412 silk, 0 earned silk, 0 gift silk")), "{:?}", bot.events);
     // No silk: the walk, once, with the reason.
     let mut w = world(hotan(1138.0, 153.0), 60);
     w.mall = Some(mall(0));

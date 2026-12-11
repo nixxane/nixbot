@@ -708,7 +708,7 @@ impl Bot {
         if !self.silk_logged {
             if let Some(m) = w.mall.as_ref().filter(|m| m.error.is_none()) {
                 self.silk_logged = true;
-                self.event(format!("item mall: {} silk, {} gift silk", m.silk, m.gift_silk));
+                self.event(format!("item mall: {} silk, {} earned silk, {} gift silk", m.silk, m.earned_silk, m.gift_silk));
             }
         }
         // Leveling's regular way back (leveling.regularFrom): said once when it starts.
