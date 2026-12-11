@@ -324,6 +324,21 @@ fn earned_silk_pays_for_an_order() {
 }
 
 #[test]
+fn a_price_may_need_both_halves_of_the_wallet() {
+    let r = RefView::new(refs::empty());
+    let mut w = world();
+    // The scroll costs 90: 50 + 50 pays, 40 + 40 does not.
+    w.apply(15, &wallet(50, Some(50)), &r);
+    let mut b = Buyer::default();
+    assert_eq!(b.tick(&w, &r, &settings(), true, false, Instant::now()), Some((0x706D, BUY.to_vec())), "{:?}", b.log);
+    let mut w = world();
+    w.apply(15, &wallet(40, Some(40)), &r);
+    let mut b = Buyer::default();
+    assert_eq!(b.tick(&w, &r, &settings(), true, false, Instant::now()), None);
+    assert!(b.message().contains("Not enough silk"), "{}", b.message());
+}
+
+#[test]
 fn an_empty_wallet_is_not_enough() {
     let r = RefView::new(refs::empty());
     let mut w = world();
@@ -363,6 +378,7 @@ fn the_budget_still_limits_with_an_ample_earned_wallet() {
         v
     }).unwrap(), &r);
     w.apply(0xB06D, &[1, 0x18, 7, 0, 1, 2, 3, 1, 20, 1, 0], &r);
+    assert_eq!(w.mall.as_ref().unwrap().earned_silk, 4910, "the delivery's earned silk");
     b.tick(&w, &r, &set, true, false, t0 + Duration::from_secs(1));
     assert_eq!(b.tick(&w, &r, &set, true, false, t0 + Duration::from_secs(5)), None, "90 + 90 > 100");
     assert!(b.message().contains("budget"), "{}", b.message());
