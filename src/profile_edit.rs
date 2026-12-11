@@ -131,33 +131,86 @@ pub fn pretty(codename: &str) -> String {
         .join(" ")
 }
 
-/// The learned skills a picker offers: per group the highest learned level, with what it is for
-/// (attack: needs a monster target; buff: lasts on the caster).
+/// The learned skills a picker offers: per group the highest learned level (as `Bot::learned` casts
+/// a profile entry with a group), with what it is for (attack: needs a monster target; buff: lasts
+/// on the caster) and its `kind` and `weaponKinds` (`skill_kind`, `gear::needs`). A skill without a
+/// group (0) is an entry of its own: the bot casts such an entry only as that exact skill.
 pub fn learned_skills(learned: &[u32], refs: &crate::refs::RefView) -> Vec<Value> {
-    let mut best: std::collections::HashMap<u32, (u32, u32)> = std::collections::HashMap::new();
+    let mut best: std::collections::HashMap<(u32, u32), (u32, u32)> = std::collections::HashMap::new();
     for &id in learned {
         let Some(s) = refs.skill(id) else { continue };
         if s.basic_attack {
             continue;
         }
-        let e = best.entry(s.group).or_insert((s.level, id));
+        let e = best.entry((s.group, if s.group == 0 { id } else { 0 })).or_insert((s.level, id));
         if s.level > e.0 {
             *e = (s.level, id);
         }
     }
     let mut out: Vec<Value> = best
         .into_iter()
-        .filter_map(|(group, (level, id))| {
+        .filter_map(|((group, _), (level, id))| {
             let s = refs.skill(id)?;
             let attack = s.target_required && !s.target_self && s.targets & 4 != 0;
             let buff = !attack && s.duration_ms > 0;
             // Castable on a party member (ally 16, party 32), and without a target, for the heal pickers.
             let friend = !s.ground && s.target_required && s.targets & (16 | 32) != 0;
             let area = !s.ground && !s.target_required;
-            Some(json!({ "id": id, "group": group, "level": level, "name": pretty(&s.name), "code": &*s.name, "attack": attack, "buff": buff, "friend": friend, "area": area, "mp": s.mp }))
+            Some(json!({
+                "id": id, "group": group, "level": level, "name": pretty(&s.name), "code": &*s.name, "attack": attack, "buff": buff, "friend": friend, "area": area,
+                "mp": s.mp, "kind": skill_kind(s), "weaponKinds": crate::gear::needs(s).unwrap_or_default(),
+            }))
         })
         .collect();
     out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    out
+}
+
+/// What a learned skill is for, in the words of the settings a picker fills, from the bot's own
+/// reading of the skill references (the first rule that fits):
+/// - `imbue`: the weapon imbue zero-setup leveling sets as `macro.imbue` (training.rs, its family by
+///   codename). The references carry no imbue mark, so other imbues read as buffs (they last).
+/// - `attack`: needs a monster target (target required, not on oneself, monster bit 4), as the
+///   deck's rotation picker and leveling's attack families take it.
+/// - `buff`: lasts a while (an effect duration), as buff upkeep (combat.rs) and the deck's buff
+///   pickers take it; one castable on a party member is a party buff there.
+/// - `passive`: nothing to press: no target, no ground spot, no MP, no action time, no cooldown.
+/// - `heal`: cast at once on a party member (ally 16, party 32), or with no target and without the
+///   monster bit (a group heal), as the deck's heal pickers offer them; a skill for corpses (128,
+///   resurrection: party raise) is not one.
+/// - `other`: anything else.
+pub fn skill_kind(s: &crate::refs::SkillRef) -> &'static str {
+    if crate::refs::family(&s.name).0 == crate::training::NUKER.imbue {
+        "imbue"
+    } else if s.target_required && !s.target_self && s.targets & 4 != 0 {
+        "attack"
+    } else if s.duration_ms > 0 {
+        "buff"
+    } else if !s.target_required && !s.ground && s.mp == 0 && s.mp_percent == 0 && s.action_ms == 0 && s.cooldown_ms == 0 {
+        "passive"
+    } else if !s.ground && s.targets & 128 == 0 && ((s.target_required && s.targets & (16 | 32) != 0) || (!s.target_required && s.targets & 4 == 0)) {
+        "heal"
+    } else {
+        "other"
+    }
+}
+
+/// The order of `skill_kind`'s kinds in `account_skills`.
+const KINDS: [&str; 6] = ["attack", "buff", "heal", "imbue", "passive", "other"];
+
+/// nix-fleet's `/api/account` `skills`: the learned skills (`learned_skills`) as a picker outside the
+/// deck stores them: {id, group, level, name, kind, weaponKinds}, by kind, then group, level and id.
+/// `id` and `group` are what a profile entry holds (`macro.rotations`, `macro.buffs`, `macro.imbue`,
+/// `party.support.*`): the bot casts the highest learned level of the group, so the entry keeps
+/// working after the skill levels up. `weaponKinds` is empty when any weapon will do (or the skill
+/// asks for items a weapon change cannot give).
+pub fn account_skills(learned: &[Value]) -> Vec<Value> {
+    let rank = |s: &Value| (KINDS.iter().position(|k| s["kind"] == *k).unwrap_or(KINDS.len()), s["group"].as_u64(), s["level"].as_u64(), s["id"].as_u64());
+    let mut out: Vec<Value> = learned
+        .iter()
+        .map(|s| json!({ "id": s["id"], "group": s["group"], "level": s["level"], "name": s["name"], "kind": s["kind"], "weaponKinds": s["weaponKinds"] }))
+        .collect();
+    out.sort_by_key(rank);
     out
 }
 

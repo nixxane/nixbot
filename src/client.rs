@@ -165,7 +165,9 @@ pub struct Live {
     pub stats_offset: crate::stats::Stats,
     /// The bag and pet as the Inventory tab shows them (stock::bag), refreshed on a change.
     pub inventory: Value,
-    skills_from: usize,
+    /// What `skills` was made from: the learned list's length and last skill (a new level replaces
+    /// the old one in place, world.rs), and the skill reference rows then known.
+    skills_from: (usize, Option<u32>, usize),
     /// Memory parts of the session, for the fleet's status: reference rows its view reads besides
     /// the references file (counted in each part), and the largest frame received.
     pub ref_rows: usize,
@@ -934,8 +936,9 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
                             let _ = crate::stock::write(&name, &label, bag, storage);
                         });
                     }
-                    if l.skills_from != world.combat.learned.len() {
-                        l.skills_from = world.combat.learned.len();
+                    let skills_from = (world.combat.learned.len(), world.combat.learned.last().copied(), view.skill_rows());
+                    if l.skills_from != skills_from {
+                        l.skills_from = skills_from;
                         l.skills = crate::profile_edit::learned_skills(&world.combat.learned, &view);
                     }
                 }
