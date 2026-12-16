@@ -187,6 +187,15 @@ pub fn reaches(graph: &Graph, from: &Pos, to: &Pos) -> bool {
     graph.snap(a.0, a.1, from.y, ROUTE_SNAP).is_some() && graph.snap(b.0, b.1, to.y, ROUTE_SNAP).is_some()
 }
 
+/// Some area covers both ends and, as far as the graphs in memory tell, ties both to its nodes:
+/// false only where every area that covers both is in memory and none reaches both ends (an area
+/// not loaded yet counts as reaching, as before it is read). South-west of Jangan the bounds of
+/// nav01 cover the level 19-24 spots across the river, but its nodes stop at the river: the game's
+/// own navigation has no walk across there (its ferries cross), so such a pair is no walk.
+pub fn joins(from: &Pos, to: &Pos) -> bool {
+    common_areas(from, to).iter().any(|m| loaded(m.name).is_none_or(|g| reaches(&g, from, to)))
+}
+
 /// One area that covers both ends: of those in memory, the first whose graph reaches both ends;
 /// else the larger. Bounds overlap without the nodes doing so: west of Jangan nav02's bounds
 /// (the larger) cover the level 11-19 spots of nav01, but nav02's nodes there start some 2000
