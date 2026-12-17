@@ -80,6 +80,8 @@ pub struct Profile {
     /// goldStorage.on (native, exchange.rs): this character is the gold storage character: it stands
     /// in town and takes the other characters' gold by exchange; it never hunts.
     pub storage_on: bool,
+    /// The profile's lure settings (lure.rs): pull monsters to the party instead of hunting.
+    pub lure: crate::lure::LureSettings,
 }
 
 impl Default for Profile {
@@ -128,6 +130,7 @@ impl Default for Profile {
             mall: Default::default(),
             pet_attack: Default::default(),
             storage_on: false,
+            lure: Default::default(),
         }
     }
 }
@@ -225,5 +228,6 @@ pub fn load(character: &str) -> Profile {
     p.mall = crate::mall::MallSettings::from_profile(pr);
     p.pet_attack = crate::pet_attack::PetAttackSettings::from_profile(pr);
     p.storage_on = pr["goldStorage"]["on"].as_bool().unwrap_or(false);
+    p.lure = crate::lure::LureSettings::from_profile(pr);
     p
 }

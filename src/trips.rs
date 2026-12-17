@@ -53,7 +53,7 @@ const NEAR_SHARE_GROUP: f32 = 0.25;
 const NEAR_MIN: f32 = 30.0;
 /// Well outside: farther from the center than twice the radius and at least FAR_MARGIN beyond it
 /// (writer chooses: a fight at the edge, up to the chase distance, does not count).
-const FAR_MARGIN: f32 = 400.0;
+pub(crate) const FAR_MARGIN: f32 = 400.0;
 /// A straight step is at most this long (nixxane's).
 const STEP: f32 = 400.0;
 /// A straight step, and the same route point again, only after SAME_AGAIN; a new turn of the route

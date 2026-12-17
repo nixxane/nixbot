@@ -262,6 +262,8 @@ pub struct Bot {
     pub(crate) keeper_carried: Vec<(u8, u32, u32)>,
     pub(crate) keeper_seen: Option<(bool, u64)>,
     pub storage_mode: bool,
+    /// The lure (lure.rs): where it is in its round of pull points.
+    pub lure: crate::lure::Lure,
 }
 
 /// Other characters of this process on a spot (leveling.rs others), for Spots::spot_with; the
@@ -507,6 +509,7 @@ impl Bot {
             keeper_carried: vec![],
             keeper_seen: None,
             storage_mode: false,
+            lure: Default::default(),
             last_home: None,
             warned_no_potions: false,
             swap: None,
@@ -1486,6 +1489,12 @@ impl Bot {
             return out;
         }
         let carried = self.group.as_ref().is_some_and(|v| v.carried());
+
+        // Lure (lure.rs): a tank pulls monsters to the party, in place of the fight and the walk home.
+        if crate::lure::active(self) {
+            out.extend(crate::lure::tick(self, w, refs, nav, now));
+            return out;
+        }
 
         match combat::fight(self, w, refs, carried, now) {
             Fight::Busy(f) => out.extend(f),
