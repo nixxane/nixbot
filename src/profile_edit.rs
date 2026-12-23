@@ -187,8 +187,8 @@ pub fn learned_key(learned: &[u32], refs: &crate::refs::RefView) -> (usize, Opti
 
 /// What a learned skill is for, in the words of the settings a picker fills, from the bot's own
 /// reading of the skill references (the first rule that fits):
-/// - `imbue`: the weapon imbue zero-setup leveling sets as `macro.imbue` (training.rs, its family by
-///   codename). The references carry no imbue mark, so other imbues read as buffs (they last).
+/// - `imbue`: a weapon imbue, by codename family: every element's imbue is a `*_GIGONGTA` family
+///   (fire, lightning, cold), not only the one zero-setup leveling sets as `macro.imbue`.
 /// - `attack`: needs a monster target (target required, not on oneself, monster bit 4), as the
 ///   deck's rotation picker and leveling's attack families take it. A debuff on a monster is one.
 /// - `buff`: lasts a while (an effect duration), as buff upkeep (combat.rs) and the deck's buff
@@ -201,7 +201,7 @@ pub fn learned_key(learned: &[u32], refs: &crate::refs::RefView) -> (usize, Opti
 ///   the group heal slots.
 /// - `other`: anything else.
 pub fn skill_kind(s: &crate::refs::SkillRef) -> &'static str {
-    if crate::refs::family(&s.name).0 == crate::training::NUKER.imbue {
+    if crate::refs::family(&s.name).0.ends_with("_GIGONGTA") {
         "imbue"
     } else if s.target_required && !s.target_self && s.targets & 4 != 0 {
         "attack"
@@ -541,4 +541,49 @@ pub fn view(record: &Value, skill_name: &dyn Fn(u32) -> Option<String>) -> Value
             (c.to_string(), Value::Array(list))
         }).collect::<Map<String, Value>>(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::skill_kind;
+    use crate::refs::SkillRef;
+
+    fn skill(name: &str) -> SkillRef {
+        SkillRef {
+            group: 1,
+            level: 1,
+            name: name.into(),
+            token: false,
+            status: false,
+            target_required: false,
+            target_self: true,
+            ground: false,
+            basic_attack: false,
+            cooldown_ms: 0,
+            cooldown_group: 0,
+            action_ms: 0,
+            mp: 0,
+            mp_percent: 0,
+            duration_ms: 60_000,
+            weapon_kinds: [255, 255],
+            required_items: None,
+            targets: 1,
+            range: 0,
+            mastery_level: 0,
+            masteries: [(0, 0); 2],
+            prerequisites: [(0, 0); 3],
+            sp_cost: 0,
+            trainable: true,
+            req_str: 0,
+            req_int: 0,
+        }
+    }
+
+    #[test]
+    fn every_element_imbue_reads_as_imbue() {
+        for name in ["SKILL_CH_FIRE_GIGONGTA_A_09", "SKILL_CH_LIGHTNING_GIGONGTA_B_08", "SKILL_CH_COLD_GIGONGTA_A_01"] {
+            assert_eq!(skill_kind(&skill(name)), "imbue", "{name}");
+        }
+        assert_eq!(skill_kind(&skill("SKILL_CH_FIRE_GONGUP_A_01")), "buff");
+    }
 }
