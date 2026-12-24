@@ -208,7 +208,7 @@
   <aside id="accounts"></aside>
   <section>
     <div id="detail" class="detail none"></div>
-    <div class="log"><h2 id="logtitle">Select a character to see its log</h2><pre id="log"></pre><div id="settings" class="settings" hidden></div><div id="statsview" class="settings" hidden></div><div id="invview" class="settings" hidden></div><div id="chatview" class="chatview" hidden><div class="tools"><select id="chatshow"><option value="important">Important</option><option value="all">Everything</option></select><span class="hint" id="chatinfo" style="font-size:11px;color:var(--muted);align-self:center"></span></div><div class="chatlines" id="chatlines"></div><form class="chatsend" id="chatform" autocomplete="off"><select id="chatch"><option value="2">PM</option><option value="4">Party</option><option value="5">Guild</option><option value="11">Union</option></select><input type="text" id="chatto" placeholder="to (name)" maxlength="64" style="width:130px"><input type="text" id="chattext" placeholder="message (max 100)" maxlength="100"><button class="primary" id="chatsendbtn">Send</button></form></div><div id="mapview" class="mapview" hidden><canvas id="mapcanvas" aria-label="Map of every character"></canvas><div class="maptools"><button data-map="fit" title="Every character in view">Fit all</button><button data-map="sel" title="The selected character and its spot">Selected</button><button data-map="in" aria-label="Zoom in">+</button><button data-map="out" aria-label="Zoom out">−</button></div><div id="mappick" class="mappick" hidden></div></div><div id="stockview" class="settings" hidden><div class="tools"><input type="search" id="stocksearch" placeholder="Search items, e.g. Girin, +7, Sun" style="width:280px"><select id="stockwhere"><option value="">Everywhere</option><option value="Storage">Storage</option><option value="Bag">Bag</option><option value="Pet">Pet</option><option value="Worn">Worn</option></select><span class="hint" id="stockinfo" style="font-size:11px;color:var(--muted);align-self:center"></span></div><div id="stocktable"></div></div></div>
+    <div class="log"><h2 id="logtitle">Select a character to see its log</h2><pre id="log"></pre><div id="settings" class="settings" hidden></div><div id="statsview" class="settings" hidden></div><div id="invview" class="settings" hidden></div><div id="chatview" class="chatview" hidden><div class="tools"><select id="chatshow"><option value="important">Important</option><option value="all">Everything</option><option value="1">All</option></select><span class="hint" id="chatinfo" style="font-size:11px;color:var(--muted);align-self:center"></span></div><div class="chatlines" id="chatlines"></div><form class="chatsend" id="chatform" autocomplete="off"><select id="chatch" title="All: everyone near the character, or everyone on the server where the game sends it to all"><option value="1">All</option><option value="2" selected>PM</option><option value="4">Party</option><option value="5">Guild</option><option value="11">Union</option></select><input type="text" id="chatto" placeholder="to (name)" maxlength="64" style="width:130px"><input type="text" id="chattext" placeholder="message (max 100)" maxlength="100"><button class="primary" id="chatsendbtn">Send</button></form></div><div id="mapview" class="mapview" hidden><canvas id="mapcanvas" aria-label="Map of every character"></canvas><div class="maptools"><button data-map="fit" title="Every character in view">Fit all</button><button data-map="sel" title="The selected character and its spot">Selected</button><button data-map="in" aria-label="Zoom in">+</button><button data-map="out" aria-label="Zoom out">−</button></div><div id="mappick" class="mappick" hidden></div></div><div id="stockview" class="settings" hidden><div class="tools"><input type="search" id="stocksearch" placeholder="Search items, e.g. Girin, +7, Sun" style="width:280px"><select id="stockwhere"><option value="">Everywhere</option><option value="Storage">Storage</option><option value="Bag">Bag</option><option value="Pet">Pet</option><option value="Worn">Worn</option></select><span class="hint" id="stockinfo" style="font-size:11px;color:var(--muted);align-self:center"></span></div><div id="stocktable"></div></div></div>
   </section>
 </main>
 <div id="modal" class="modal" hidden><div class="box" id="modalbox"></div></div>
@@ -249,7 +249,8 @@ const PREVIEW_SKILLS = [
   { id: 10235, group: 692, level: 8, name: "Group Recovery 8", attack: false, buff: false, area: true }];
 const previewName = id => PREVIEW_SKILLS.find(s => s.id === id)?.name || "";
 const previewChat = [
-  { seq: 1, at: Date.now() - 900000, channel: 1, channelName: "General", name: "Seller99", text: "WTS +7 blade, PM me", outgoing: false },
+  { seq: 1, at: Date.now() - 900000, channel: 1, channelName: "All", name: "Seller99", text: "WTS +7 blade, PM me", outgoing: false },
+  { seq: 6, at: Date.now() - 800000, channel: 6, channelName: "Global", name: "Tobin", text: "anyone for a party?", outgoing: false },
   { seq: 2, at: Date.now() - 600000, channel: 4, channelName: "Party", name: "Hanlo", text: "res me pls", outgoing: false },
   { seq: 3, at: Date.now() - 300000, channel: 2, channelName: "PM", name: "Bob", text: "hi, are you a bot?", outgoing: false },
   { seq: 4, at: Date.now() - 120000, channel: 3, channelName: "GM", name: "[GM]Sam", text: "Hello, please answer.", outgoing: false },
@@ -363,7 +364,7 @@ async function previewInvoke(cmd, args) {
   }
   if (cmd === "send_chat") {
     if (!args.text.trim()) throw "Write 1 to 100 characters";
-    previewChat.push({ seq: previewChat.length + 1, at: Date.now(), channel: args.channel, channelName: { 2: "PM", 4: "Party", 5: "Guild", 11: "Union" }[args.channel], name: args.channel === 2 ? args.target : "Mireva", text: args.text, outgoing: true });
+    previewChat.push({ seq: previewChat.length + 1, at: Date.now(), channel: args.channel, channelName: { 1: "All", 2: "PM", 4: "Party", 5: "Guild", 11: "Union" }[args.channel], name: args.channel === 2 ? args.target : "Mireva", text: args.text, outgoing: true });
     return;
   }
   if (cmd === "game_login") { const all = await previewInvoke("game_logins"); return all.filter(l => l.id === args.id || l.labels.includes(snap.accounts.find(a => a.id === args.id)?.label)); }
@@ -727,7 +728,8 @@ $("stockwhere").addEventListener("change", drawStock);
 
 // ───────────── Chat: the selected character's conversation ─────────────
 // In memory for the run, as NIX Deck keeps it. Important: PM, GM, party, guild, union and the game's
-// own answers; Everything adds general, global, notices and stalls. Clicking a line answers it.
+// own answers; Everything adds All, global, notices and stalls. Clicking a line answers it.
+// All: what is said without a channel. The server sends it on as 1 (to those near) or 6 (to everyone).
 const IMPORTANT = new Set([0, 2, 3, 4, 5, 11]);
 let chatState = { id: null, at: 0, view: null, prefilled: null };
 async function loadChat(id) {
@@ -742,25 +744,32 @@ async function loadChat(id) {
   drawChat();
 }
 function drawChat() {
-  const v = chatState.view, all = $("chatshow").value === "all", box = $("chatlines");
-  const lines = (v?.lines || []).filter(l => all || IMPORTANT.has(l.channel));
+  const v = chatState.view, show = $("chatshow").value, all = show === "all", said = show === "1", box = $("chatlines");
+  const lines = (v?.lines || []).filter(l => said ? l.channel === 1 || l.channel === 6 : all || IMPORTANT.has(l.channel));
   const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
   const time = ms => ms ? new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
   box.innerHTML = lines.map(l => `<div class="ch${l.channel}${l.outgoing ? " out" : ""}" data-ch="${l.channel}" data-name="${esc(l.name)}" title="${l.channel === 2 || l.channel === 3 ? "Click to answer " + esc(l.name) : ""}"><span class="t">${time(l.at)}</span> <span class="c">${esc(l.channelName)}</span> <span class="n">${l.outgoing ? (l.channel === 2 ? "to " + esc(l.name) : "you") : esc(l.name)}</span>${l.name || l.outgoing ? ": " : ""}${esc(l.text)}</div>`).join("") ||
-    `<div class="empty">${v?.remote && !lines.length && serverNote(snap.accounts.find(x => x.id === chatState.id) || {}) ? esc(serverNote(snap.accounts.find(x => x.id === chatState.id))) : v?.inWorld === false ? "The character is not in the world." : all ? "Nothing said yet this run." : "No PM, GM, party or guild line yet this run. Everything shows general chat too."}</div>`;
+    `<div class="empty">${v?.remote && !lines.length && serverNote(snap.accounts.find(x => x.id === chatState.id) || {}) ? esc(serverNote(snap.accounts.find(x => x.id === chatState.id))) : v?.inWorld === false ? "The character is not in the world." : all || said ? "Nothing said yet this run." : "No PM, GM, party or guild line yet this run. Choose All for what everyone says."}</div>`;
   if (stick) box.scrollTop = box.scrollHeight;
   $("chatinfo").textContent = `${lines.length} lines${v?.queued ? ` · ${v.queued} on the way` : ""} · kept in memory for this run${v?.remote ? ` · read only: it runs on ${v.remote} (every 8 s)` : ""}`;
   $("chatto").disabled = $("chatch").value !== "2";
   // A character on the server: its chat shows, but nothing is sent from here.
   $("chatform").hidden = !!v?.remote;
 }
-$("chatshow").addEventListener("change", drawChat);
+// Showing All also writes to it, and leaving it goes back to PM: an answer meant for one player must
+// not go to everyone.
+$("chatshow").addEventListener("change", () => {
+  if ($("chatshow").value === "1") $("chatch").value = "1";
+  else if ($("chatch").value === "1") $("chatch").value = "2";
+  drawChat();
+});
 $("chatch").addEventListener("change", drawChat);
 $("chatlines").addEventListener("click", e => {
   const d = e.target.closest("[data-ch]");
   if (!d) return;
   const ch = Number(d.dataset.ch);
   if (ch === 2 || ch === 3) { $("chatch").value = "2"; if (d.dataset.name) $("chatto").value = d.dataset.name; }
+  else if (ch === 1 || ch === 6) $("chatch").value = "1";
   else if ([4, 5, 11].includes(ch)) $("chatch").value = String(ch);
   drawChat();
   $("chattext").focus();

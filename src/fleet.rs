@@ -1302,10 +1302,10 @@ impl Fleet {
         json!({ "lines": lines, "lastWhisperer": l.chat.last_whisperer, "queued": l.chat.outbox.len(), "inWorld": l.phase == "world" })
     }
 
-    /// Send a PM (with its target), a party, guild or union message, as the game's chat box does.
+    /// Send a line to All, a PM (with its target), a party, guild or union message, as the game's chat box does.
     pub fn send_chat(&self, id: &str, channel: u8, target: &str, text: &str) -> Result<()> {
         let (target, text) = (target.trim(), text.trim());
-        if ![2, 4, 5, 11].contains(&channel) {
+        if ![1, 2, 4, 5, 11].contains(&channel) {
             bail!("That channel cannot be written from the deck");
         }
         if text.is_empty() || text.encode_utf16().count() > crate::world::CHAT_TEXT_LIMIT || text.contains('\0') {
