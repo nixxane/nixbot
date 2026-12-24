@@ -148,3 +148,30 @@ fn accounts_and_settings_files() {
     assert!(fleet::saved_accounts().unwrap().iter().all(|a| a.id != id));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The switch per character: on for every row that says nothing, kept by an edit, a drag and in the
+/// snapshot, and on again for new characters made on the same login.
+#[test]
+fn a_character_can_be_left_out_of_start_all() {
+    let dir = test_data::own("auto-start");
+    let add = |label: &str| fleet::save_account(&fleet::AccountInput { label: label.into(), character: label.into(), login: "me@example.test".into(), password: "pw1".into(), ..Default::default() }).unwrap();
+    let (a, b) = (add("One"), add("Two"));
+    let auto = |id: &str| fleet::saved_accounts().unwrap().into_iter().find(|x| x.id == id).unwrap().auto_start;
+    assert!(!std::fs::read_to_string(dir.join("accounts.json")).unwrap().contains("AutoStart"), "older files say nothing");
+    assert!(auto(&a) && auto(&b));
+
+    fleet::set_auto_start(&a, false).unwrap();
+    assert!(!auto(&a) && auto(&b));
+    fleet::save_account(&fleet::AccountInput { id: Some(a.clone()), label: "One".into(), character: "One".into(), ..Default::default() }).unwrap();
+    fleet::reorder(&[b.clone(), a.clone()], &a, "Farm").unwrap();
+    assert!(!auto(&a) && auto(&b));
+    let snap = fleet::Fleet::new("https://example.invalid").unwrap().snapshot();
+    let shown = |id: &str| snap["accounts"].as_array().unwrap().iter().find(|x| x["id"] == id).unwrap()["autoStart"].clone();
+    assert_eq!((shown(&a), shown(&b)), (json!(false), json!(true)));
+    let new = fleet::add_character_rows(&a, &["Three".into()], "").unwrap();
+    assert!(auto(&new[0]) && !auto(&a));
+
+    fleet::set_auto_start(&a, true).unwrap();
+    assert!(auto(&a));
+    assert!(fleet::set_auto_start("nosuchrow00", false).is_err());
+}
