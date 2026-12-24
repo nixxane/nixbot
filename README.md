@@ -89,6 +89,27 @@ cargo build --release --workspace --target x86_64-apple-darwin
 The programs are in `target/release` (or `target/<target>/release` with `--target`). `cargo build --release` without
 `--workspace` builds everything but the window.
 
+## Item filter, party and experience
+
+- **Item filter** tab: what is picked up and by whom, the last 200 drops with what became of each and why, and rules
+  for single items (always or never pick up; store, sell or keep in town) with a search over every item of the game.
+  Quick buttons set the usual groups. The item list comes from the game's published files and needs no character in
+  the world.
+- The selected character shows its **experience in percent** of the level and the percent gained per hour of hunting
+  (both also in **Stats**, with the hours to the next level), and its **party** with each member's level, HP and MP.
+- The **Inventory** tab and the bot settings have a search. A character without settings can get new ones there.
+
+Drops are not sent by a server (VPS): for characters there the tab shows the settings only.
+
+## Start and outages
+
+All of this is off until switched on under **About & Updates**, and kept in `start.json` in the data folder:
+
+- open NIX Deck with Windows (the user's Run entry; not with `NIXDECK_DATA_DIR` set), and start every character with a
+  saved login when it opens;
+- after an internet outage of 10 minutes, start the characters again that gave up reconnecting: then, 5 minutes later,
+  15 minutes later, and every 30 minutes until all are back. Characters you stopped stay out.
+
 ## Where the data is
 
 | | Windows | Linux, macOS |

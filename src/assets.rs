@@ -1,8 +1,8 @@
 //! The game's published asset packs (packs.ts, index/index.ts): one manifest names every member's
 //! pack, offset and length; packs are `SROPACK2` files (8-byte magic, u32 header length, JSON
 //! header, then members). A member is read by HTTP range, gunzipped when stored compressed, checked
-//! against the manifest's SHA-256, and kept on disk by its hash. Only `/assets/world/` is indexed
-//! (navigation needs nothing else), which keeps the index small.
+//! against the manifest's SHA-256, and kept on disk by its hash. Only what is read here is indexed
+//! (`/assets/world/`, minimap, icons, a few tables), which keeps the index small.
 
 use std::{
     collections::HashMap,
@@ -67,8 +67,11 @@ fn gunzip(b: &[u8]) -> Result<Vec<u8>> {
 
 /// The game's minimap tiles (`<rx>x<rz>.texture`, or `.png` in older builds), for the deck's Map.
 pub const MINIMAP: &str = "/assets/images/media_extracted/minimap/";
-/// Item icons (`<icon path>.png`, the refs' `.ddj` names), for the fleet page's storage view.
-pub const ITEM_ICONS: &str = "/assets/images/media_extracted/icon/item/";
+/// The game's icons (`<icon path>.texture`, or `.png` in older builds; the `.ddj` names of the refs and
+/// the skill table): items for the fleet page's storage view, skills for the deck's skill lists.
+pub const ICONS: &str = "/assets/images/media_extracted/icon/";
+/// The deck's own tables: experience per level, the item list and its names, the skill table (`.json.gz` members).
+const TABLES: [&str; 4] = [crate::levels::PATH, crate::catalog::ITEMS, crate::catalog::NAMES, crate::catalog::SKILLS];
 
 impl Assets {
     /// Loads the manifest (25 MB) from the game's origin, e.g. `https://opensro.online`.
@@ -81,7 +84,7 @@ impl Assets {
         let mut index = HashMap::new();
         for a in m.assets {
             let lower = a.path.to_lowercase();
-            if !a.path.starts_with("/assets/world/") && !lower.starts_with(MINIMAP) && !lower.starts_with(ITEM_ICONS) {
+            if !a.path.starts_with("/assets/world/") && !lower.starts_with(MINIMAP) && !lower.starts_with(ICONS) && !TABLES.contains(&a.path.trim_end_matches(".gz")) {
                 continue;
             }
             let pack = packs.entry(a.pack_path.clone()).or_insert_with(|| a.pack_path.as_str().into()).clone();

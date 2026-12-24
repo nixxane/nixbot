@@ -37,6 +37,12 @@ session messages (`engine/runtime/simulation/host.ts`, `engine/contracts/simulat
 Protocol facts (packet layouts, opcodes, limits, server rules) in `src/chargen.rs`, `src/cmd.rs`, `src/pet_attack.rs`, `src/exchange.rs`,
 `src/groups.rs`, `src/training.rs` and other files were also read from OpenSRO's sources; the comments name them.
 
+## bot-lean
+
+`src/catalog.rs` (which name an item without one of its own takes) follows `lean-wardrobe.js`, and the item filter of
+`app/ui/index.html` follows the settings and wording of `lean-ui.js` and `lean-loot.js`, of
+https://github.com/nixxane/opensro-bot-lean, copyright nixxane, GPL-2.0-or-later (used here under version 3 or later).
+
 ## Game data
 
 `src/teleports.txt`, `src/towns.json` and `src/leveling.json` hold facts about the game world (places, prices,

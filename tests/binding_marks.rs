@@ -28,6 +28,8 @@ fn sword(raw: u32) -> Vec<u8> {
     b
 }
 
+const SOCKETS: u32 = 1 << 27;
+
 #[test]
 fn a_marked_reference_reads_as_the_same_item() {
     let r = refs();
@@ -48,7 +50,26 @@ fn a_marked_reference_reads_as_the_same_item() {
         assert_eq!((s.plus, s.durability, s.variance), (plain.plus, plain.durability, plain.variance));
         assert_eq!(rd.u16().unwrap(), 0xABCD, "marks {marks:#x}: the next field reads right after the body");
     }
-    assert_eq!([MARK_BOUND, MARK_ACCOUNT, MARK_FOREIGN, MARK_RESALE].iter().fold(0, |a, m| a | m), !REF_MASK);
+    assert_eq!([MARK_BOUND, MARK_ACCOUNT, MARK_FOREIGN, MARK_RESALE].iter().fold(0, |a, m| a | m), !REF_MASK & !SOCKETS);
+}
+
+/// opensro item/wire/itemsockets.go: a flag in the reference, and the list after the body.
+#[test]
+fn a_socketed_item_reads_past_its_sockets() {
+    let r = refs();
+    let mut b = sword(SWORD | SOCKETS | MARK_BOUND);
+    let next = b.split_off(b.len() - 2);
+    b.push(2);
+    for (index, stone, level) in [(0u8, 0u32, 0u8), (2, 777, 3)] {
+        b.push(index);
+        b.extend(stone.to_le_bytes());
+        b.push(level);
+    }
+    b.extend(next);
+    let mut rd = Rd::new(&b);
+    let s = item_body(&mut rd, &r).unwrap().unwrap();
+    assert_eq!((s.ref_id, s.marks), (SWORD, MARK_BOUND), "the socket flag is no mark: the shop and stacks compare marks");
+    assert_eq!(rd.u16().unwrap(), 0xABCD, "the next field reads right after the sockets");
 }
 
 #[test]

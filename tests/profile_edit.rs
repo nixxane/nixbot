@@ -92,12 +92,29 @@ fn learned_skills_one_per_group_with_their_use() {
     r.local.skills.insert(2, sk(10, 3, "SKILL_CH_SPEAR_SPIN_A_03", true, 0));
     r.local.skills.insert(3, sk(20, 2, "SKILL_EU_CLERIC_SHIELD_B_02", false, 60_000));
     r.local.skills.insert(4, SkillRef { group: 30, level: 1, basic_attack: true, ..Default::default() });
-    let list = nix_native::profile_edit::learned_skills(&[1, 2, 3, 4], &r);
-    assert_eq!(list.len(), 2, "one per group, no basic attack: {list:?}");
+    // A bard's dance: on until ended, no duration.
+    r.local.skills.insert(5, SkillRef { status: true, mp: 63, ..sk(40, 1, "SKILL_EU_BARD_DANCEA_CASTER_A_01", false, 0) });
+    let list = nix_native::profile_edit::learned_skills(&[1, 2, 3, 4, 5], &r);
+    assert_eq!(list.iter().find(|s| s["group"] == 40).unwrap()["buff"], true);
+    assert_eq!(list.len(), 3, "one per group, no basic attack: {list:?}");
     let spin = list.iter().find(|s| s["group"] == 10).unwrap();
     assert_eq!((spin["id"].as_u64(), spin["attack"].as_bool(), spin["name"].as_str()), (Some(2), Some(true), Some("Spear Spin A 3")));
     let shield = list.iter().find(|s| s["group"] == 20).unwrap();
     assert_eq!((shield["buff"].as_bool(), shield["name"].as_str()), (Some(true), Some("Cleric Shield B 2")));
+}
+
+#[test]
+fn the_imbue_is_shown_set_and_taken_off() {
+    use nix_native::profile_edit::{apply_edits, view};
+    let names = |id: u32| (id == 301).then(|| "SKILL_CH_LIGHTNING_GIGONGTA_A_04".to_string());
+    let imbue = |p: &Value| view(&json!({ "profile": p }), &names)["imbue"].clone();
+    let mut p = json!({});
+    assert_eq!(imbue(&p), json!({ "id": 0, "group": 0, "name": "" }));
+    apply_edits(&mut p, &[("macro.imbue".into(), json!({ "id": 301, "group": 70 })), ("macro.imbueBeforeAttack".into(), json!(true))]).unwrap();
+    assert_eq!(imbue(&p), json!({ "id": 301, "group": 70, "name": "Lightning Gigongta A 4" }));
+    // None is id 0.
+    apply_edits(&mut p, &[("macro.imbue".into(), json!({ "id": 0, "group": 0 }))]).unwrap();
+    assert_eq!(imbue(&p), json!({ "id": 0, "group": 0, "name": "" }));
 }
 
 #[test]

@@ -42,6 +42,12 @@ pub const ADOPT_BOARD_FRESH: Duration = BOARD_REST;
 pub const INVITE_WAIT: Duration = Duration::from_secs(5);
 /// Between two answers (writer's choice in 1-2 s: a person clicking question boxes).
 pub const ANSWER_GAP: Duration = Duration::from_millis(1500);
+/// An invitation reaches this far (own; the server's limit is 600, party/register.go playerHitRange).
+pub const INVITE_REACH: f32 = 500.0;
+/// Between two invitations (own): one question box at a time.
+pub const INVITE_GAP: Duration = Duration::from_secs(5);
+/// The same player is not asked again before this (own): they may have said no.
+pub const INVITE_AGAIN: Duration = Duration::from_secs(60);
 /// The lowest level that may list a party without leading one already.
 const LIST_LEVEL: u32 = 5;
 
@@ -135,6 +141,8 @@ pub struct Membership {
     /// The invitation consented to (`Social::invitation_seq`) and until when its party is waited for.
     invitation_seq: u32,
     invite_until: Option<Instant>,
+    /// Players asked into the party, and when.
+    invited: Vec<(String, Instant)>,
     /// The last listing attempt sent.
     registered_at: Option<Instant>,
     /// What our listing says (purpose, levels, title), as last sent: a leveling group's range moves
@@ -207,10 +215,10 @@ impl Membership {
         if let Some(main) = joining {
             return self.join(v, main, applications, message);
         }
-        if !set.auto_recruit && !set.auto_accept {
+        if !set.auto_recruit && !set.auto_accept && !set.invite {
             self.stay();
             if named.is_some() {
-                *message = "named as the main, but neither listing nor accepting is on: nothing to do".into();
+                *message = "named as the main, but neither listing, accepting nor inviting is on: nothing to do".into();
             } else {
                 message.clear();
             }
@@ -379,6 +387,28 @@ impl Membership {
 
     // ───────────────────────────── leading ─────────────────────────────
 
+    /// The invitation to send now: a player named in the settings, alive, near and not yet a member.
+    fn invite(&mut self, v: &View, in_party: bool, options: u8) -> Option<(String, Frame)> {
+        let (w, now) = (v.w, v.now);
+        self.invited.retain(|(_, t)| now.saturating_duration_since(*t) < INVITE_AGAIN);
+        if w.me.dead || w.me.level < LIST_LEVEL || self.invited.iter().any(|(_, t)| now.saturating_duration_since(*t) < INVITE_GAP) {
+            return None;
+        }
+        let me = w.me.name.as_str();
+        let (name, gid) = v.set.invite_names.iter().find_map(|n| {
+            if same(n, me) || self.invited.iter().any(|(i, _)| same(i, n)) || w.social.members.iter().any(|m| same(&m.name, n)) {
+                return None;
+            }
+            w.ents
+                .iter()
+                .find(|(_, e)| e.kind == Kind::Player && !e.dead && e.name.as_deref().is_some_and(|x| same(x, n)) && e.pos.dist(&w.me.pos).is_some_and(|d| d <= INVITE_REACH))
+                .map(|(gid, e)| (e.name.as_deref().unwrap_or_default().to_string(), *gid))
+        })?;
+        self.invited.push((name.clone(), now));
+        let f = if in_party { party::invite_join(gid) } else { party::invite_form(gid, options) };
+        Some((name, f))
+    }
+
     fn lead(&mut self, v: &View, message: &mut String) -> Option<Frame> {
         let (w, set, now) = (v.w, v.set, v.now);
         let s = &w.social;
@@ -386,7 +416,7 @@ impl Membership {
         let in_party = s.members.iter().any(|m| !same(&m.name, me));
         let i_lead = s.leader != 0 && (s.self_id == Some(s.leader) || s.members.iter().any(|m| m.id == s.leader && same(&m.name, me)));
         if in_party {
-            if set.auto_recruit && s.leader != 0 && !i_lead {
+            if (set.auto_recruit || set.invite) && s.leader != 0 && !i_lead {
                 let l = s.members.iter().find(|m| m.id == s.leader).map(|m| m.name.as_str()).unwrap_or("someone else");
                 *message = format!("in a party led by {l} while listing; leaving it");
                 return self.leave(now);
@@ -468,8 +498,16 @@ impl Membership {
             }
         }
 
+        // The players named, as they come near.
+        if set.invite && !waiting && may_lead && room {
+            if let Some((name, f)) = self.invite(v, in_party, options) {
+                *message = format!("inviting {name} into the party");
+                return Some(f);
+            }
+        }
+
         if !set.auto_recruit {
-            notes.push("accepting applications; listing is off".into());
+            notes.push(if set.auto_accept { "accepting applications; listing is off".into() } else { "leading; inviting by name".into() });
             *message = notes.join("; ");
             return None;
         }

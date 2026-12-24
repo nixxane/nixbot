@@ -696,6 +696,12 @@ impl Orders {
         self.refused_until.get(&good).filter(|t| now < **t).map(|_| Block::Refused)
     }
 
+    /// The silk this run has spent, an order on its way included.
+    pub fn spent(&self) -> u64 {
+        let l = lock(&self.ledger);
+        l.spent.saturating_add(l.open.as_ref().map_or(0, |o| o.price))
+    }
+
     /// The one-line state.
     pub fn status(&self) -> &str {
         &self.status

@@ -1474,3 +1474,53 @@ fn burst_applications_are_queued_and_answered_in_order() {
     assert_eq!(p.tick(&w, &r, &set, ms(t0, 1600)), Some(party::answer(11, 99, 1)));
     assert_eq!(p.tick(&w, &r, &set, ms(t0, 3500)), None);
 }
+
+// ───────────────────────────── inviting by name ─────────────────────────────
+
+fn inviter() -> PartySettings {
+    PartySettings::from_profile(&serde_json::json!({ "party": { "invite": true, "inviteNames": "Birch, ASPEN", "expShare": true } }))
+}
+
+#[test]
+fn a_leader_invites_the_players_named_when_they_are_near() {
+    let (mut w, r, set, t0) = (world(), refs(), inviter(), Instant::now());
+    let mut p = Party::default();
+    assert_eq!(p.tick(&w, &r, &set, t0), None, "nobody in view");
+    w.ents.insert(STRANGER, player("Stranger"));
+    assert_eq!(p.tick(&w, &r, &set, t0), None, "only the players named");
+    let mut far = player("Aspen");
+    far.pos = at(100.0 + party_logic::INVITE_REACH + 50.0);
+    w.ents.insert(ASPEN, far);
+    assert_eq!(p.tick(&w, &r, &set, t0), None, "too far away");
+    w.ents.insert(ASPEN, player("Aspen"));
+    let mut want = ASPEN.to_le_bytes().to_vec();
+    want.push(1);
+    assert_eq!(p.tick(&w, &r, &set, t0), Some((0x70D5, want)), "in no party: form one, with the experience share");
+    assert_eq!(p.tick(&w, &r, &set, ms(t0, 30_000)), None, "the same player is not asked again soon");
+    // They joined: the next one is asked into the party we lead.
+    party::apply(&mut w, 0xB0D5, &[&[1], &ME.to_le_bytes()[..]].concat()).unwrap();
+    party::apply(&mut w, 0x35D6, &party_info(Some(ME), 1, &[(ME, "Cedar"), (ASPEN, "Aspen")])).unwrap();
+    w.ents.insert(BIRCH, player("Birch"));
+    assert_eq!(p.tick(&w, &r, &set, ms(t0, 31_000)), Some((0x751A, BIRCH.to_le_bytes().to_vec())));
+    assert_eq!(p.tick(&w, &r, &set, ms(t0, 80_000)), None);
+    // Birch did not answer: asked again after INVITE_AGAIN; Aspen, a member, never.
+    assert_eq!(p.tick(&w, &r, &set, ms(t0, 92_000)), Some((0x751A, BIRCH.to_le_bytes().to_vec())));
+}
+
+#[test]
+fn the_invited_may_also_join_by_the_board_and_strangers_may_not() {
+    let set = inviter();
+    assert_eq!(set.accept_names, ["birch", "aspen"]);
+    let off = PartySettings::from_profile(&serde_json::json!({ "party": { "inviteNames": "Birch" } }));
+    assert!(!off.invite && off.invite_names.is_empty() && off.accept_names.is_empty(), "the names count only with the switch on");
+}
+
+#[test]
+fn an_inviting_leader_leaves_a_party_someone_else_leads() {
+    let (mut w, r, set, t0) = (world(), refs(), inviter(), Instant::now());
+    let mut p = Party::default();
+    party::apply(&mut w, 0xB0D5, &[&[1], &ME.to_le_bytes()[..]].concat()).unwrap();
+    party::apply(&mut w, 0x35D6, &party_info(Some(STRANGER), 1, &[(STRANGER, "Stranger"), (ME, "Cedar")])).unwrap();
+    assert_eq!(p.tick(&w, &r, &set, t0), None);
+    assert_eq!(op(&p.tick(&w, &r, &set, t0 + party_logic::WRONG_FOR)), Some(0x704F));
+}

@@ -98,6 +98,50 @@ fn accounts_and_settings_files() {
     profile_edit::import("twinChar", &with_home, "home.json").unwrap();
     assert_eq!(profile_edit::load_record("twinChar").unwrap()["profile"]["leveling"]["home"], json!("KT"), "an import keeps it too");
 
+    // "Create new settings": for a character without any, never over the ones there.
+    profile_edit::new_plain("brandNew").unwrap();
+    let p = nix_native::profile::load("brandNew");
+    assert!(p.found && p.pickup.enabled && p.pickup.sox_only && p.pickup.collector_pet && p.pickup.pet_or_character && p.town.enabled && !p.leveling.on && p.on_death == "revive");
+    assert_eq!((p.hp_pct, p.mp_pct, p.classes.get("normal"), p.classes.get("unique"), p.pickup.kinds.get("gold")), (Some(60), Some(40), Some(&true), Some(&false), Some(&true)));
+    assert_eq!(p.town.supplies.iter().map(|s| (s.kind, s.low, s.target)).collect::<Vec<_>>(), [("hp", 30, 300), ("mp", 30, 300)]);
+    assert!(profile_edit::new_plain("brandNew").is_err() && profile_edit::new_plain("altChar").is_err());
+
+    // The imbue chosen in the settings is the one the bot loads; id 0 is none.
+    let imbue = |id: u32, group: u32| {
+        profile_edit::edit("altChar", &[("macro.imbue".into(), json!({ "id": id, "group": group })), ("macro.imbueBeforeAttack".into(), json!(true))]).unwrap();
+        let p = nix_native::profile::load("altChar");
+        (p.imbue, p.imbue_before_attack)
+    };
+    assert_eq!(imbue(3392, 334), (Some((3392, 334)), true));
+    assert_eq!(imbue(0, 0), (None, true));
+
+    // What the target is to keep stays its own; the rest copies.
+    let full = |spot: f64, skill: u32, leader: bool, heal: u32, hp: u32| {
+        json!({ "app": "sro-bot-lean", "version": "1.2.227", "profile": {
+            "hunt": { "center": { "regionId": 1, "x": spot, "y": 0.0, "z": 0.0 } }, "macro": { "buffs": [{ "id": skill, "group": 1 }] },
+            "party": { "autoRecruit": leader, "support": { "heal": { "id": heal } } }, "potion": { "hp": { "pct": hp } } } })
+        .to_string()
+    };
+    let part = |keep: &[&str]| {
+        profile_edit::import("keepFrom", &full(1.0, 11, true, 111, 70), "a.json").unwrap();
+        profile_edit::import("keepTo", &full(2.0, 22, false, 222, 30), "b.json").unwrap();
+        profile_edit::copy_keeping("keepFrom", "keepTo", &keep.iter().map(|k| k.to_string()).collect::<Vec<_>>()).unwrap();
+        let p = profile_edit::load_record("keepTo").unwrap()["profile"].clone();
+        assert_eq!(p["potion"]["hp"]["pct"], 70, "always copied");
+        (p["hunt"]["center"]["x"].as_f64().unwrap(), p["macro"]["buffs"][0]["id"].as_u64().unwrap(), p["party"]["autoRecruit"].as_bool().unwrap(), p["party"]["support"]["heal"]["id"].as_u64().unwrap())
+    };
+    assert_eq!(part(&[]), (1.0, 11, true, 111));
+    assert_eq!(part(&["spot"]), (2.0, 11, true, 111));
+    assert_eq!(part(&["skills"]), (1.0, 22, true, 222));
+    assert_eq!(part(&["party"]), (1.0, 11, false, 111));
+    assert_eq!(part(&["spot", "skills", "party"]), (2.0, 22, false, 222));
+    assert!(profile_edit::copy_keeping("keepFrom", "keepTo", &["all".to_string()]).is_err());
+    // A character without settings does not become a leader when its part in the party is to stay.
+    profile_edit::copy_keeping("keepFrom", "keepNew", &["party".to_string()]).unwrap();
+    let p = profile_edit::load_record("keepNew").unwrap()["profile"].clone();
+    assert!(p["party"]["autoRecruit"].is_null());
+    assert_eq!((p["party"]["support"]["heal"]["id"].as_u64(), p["macro"]["buffs"][0]["id"].as_u64()), (Some(111), Some(11)));
+
     // So is the last return-scroll point (leveling.recall): never the source's, the target's kept.
     let source_recall = json!({ "regionId": 23664, "x": 200.0, "y": 0.0, "z": 900.0 });
     profile_edit::edit("altChar", &[("leveling.recall".into(), source_recall.clone()), ("leveling.regularFrom".into(), json!(55))]).unwrap();

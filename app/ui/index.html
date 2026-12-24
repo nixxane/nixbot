@@ -14,7 +14,7 @@
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body { background: var(--bg); color: var(--text); font: 13px/1.4 "gg sans", "Noto Sans", "Segoe UI", system-ui, sans-serif; display: grid; grid-template-rows: auto 1fr; overflow: hidden; }
-  header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); }
   header h1 { font-size: 16px; margin: 0; font-weight: 700; }
   header h1 span { color: var(--accent); }
   .stat { color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -180,15 +180,73 @@
   table.stats tr.mine td { background: var(--select); }
   table.stats .rs { padding: 0 4px; background: none; color: var(--muted); }
   table.stats .rs:hover { color: var(--text); background: none; }
+  .nohit { display: none !important; }
+  .best, .stronger { margin-left: 8px; font-size: 11px; font-weight: 600; white-space: nowrap; color: var(--warn); }
+  .stronger { color: var(--muted); font-weight: 400; }
+  .sicon { display: inline-block; width: 24px; height: 24px; flex: none; vertical-align: middle; margin-right: 8px; border-radius: 3px; background: var(--raised); object-fit: contain; }
+  .f label.withicon { display: flex; align-items: center; }
+  /* A list of skills shows the icons in it too, where the web view can (Chromium 135 on); else it is a plain list. */
+  @supports (appearance: base-select) {
+    select.skills, select.skills::picker(select) { appearance: base-select; }
+    select.skills { font-weight: 400; display: inline-flex; align-items: center; min-height: 32px; }
+    .f select.skills { max-width: min(420px, 75%); }
+    select.skills > button { display: contents; }
+    select.skills selectedcontent { display: flex; align-items: center; min-width: 0; white-space: nowrap; overflow: hidden; }
+    select.skills::picker(select) { background: #1e1f22; color: var(--text); border: 1px solid var(--border); border-radius: 6px; max-height: 420px; padding: 4px; }
+    select.skills option { display: flex; align-items: center; padding: 3px 8px; border-radius: 4px; }
+    select.skills option.weaker { padding-left: 26px; color: var(--muted); }
+    select.skills option:hover, select.skills option:focus { background: var(--hover); }
+    select.skills option .sicon, select.skills selectedcontent .sicon { width: 22px; height: 22px; }
+  }
+  .quick { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .quick button { text-align: left; }
+  .quick button small { display: block; font-size: 11px; font-weight: 400; color: var(--muted); }
+  .quick button.quickon { background: var(--good); color: #fff; }
+  .quick button.quickon small { color: #fff; }
+  .quick .warntext { flex-basis: 100%; font-size: 12px; }
+  .newset { display: grid; gap: 12px; padding: 8px 0; }
+  .newset > div { display: flex; align-items: center; gap: 12px; }
+  .newset button { flex: none; min-width: 230px; }
+  .newset .hint { color: var(--muted); font-size: 12px; }
+  .warnings { border: 1px solid var(--warn); border-radius: 8px; padding: 8px 12px; margin: 0 0 10px; font-size: 13px; }
+  .warnings > b { color: var(--warn); }
+  .warnings > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 3px 0; }
+  .warnings button { flex: none; }
+  .warntext { color: var(--warn); }
+  .shown { outline: 2px solid var(--warn); outline-offset: 2px; border-radius: 4px; }
+  #mallinfo { display: block; line-height: 1.6; }
+  .setsearch { position: sticky; top: -10px; z-index: 2; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; background: var(--bg, #111214); margin-top: -10px; padding: 10px 0 8px; }
+  .setsearch input { flex: 0 1 340px; min-width: 0; background: #1e1f22; color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 6px 9px; font: inherit; font-size: 12.5px; }
+  .setsearch span { color: var(--muted); font-size: 11px; }
   fieldset.wide { grid-column: span 2; }
   .f select { max-width: 260px; }
+  .tools .hint { font-size: 11px; color: var(--muted); align-self: center; }
+  .chk { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
+  fieldset.block { margin-top: 12px; }
+  fieldset.plain { border: 0; padding: 0; }
+  .scroll { max-height: 320px; overflow: auto; }
+  #itemsearch { width: 260px; }
+  .seg { display: inline-flex; gap: 2px; }
+  .seg button { padding: 1px 8px; font-size: 11px; color: var(--muted); }
+  .seg button.on { color: #fff; background: var(--accent); }
+  .seg button.yes { background: #1a7a43; } .seg button.no { background: #a12d30; }
+  .partyrow { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
+  .member { background: var(--stripe); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px 5px; min-width: 118px; }
+  .member.dead { border-color: var(--bad); }
+  .member .mb { height: 4px; margin-top: 3px; background: var(--raised); border-radius: 2px; overflow: hidden; }
+  .member .mb i { display: block; height: 100%; }
+  .chatview select, .chatsend input[type=text] { background: var(--raised); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 5px 8px; font: inherit; font-size: 12px; }
+  .bar.xp { width: 190px; color: var(--text); }
+  .tools[hidden] { display: none; }
+  .tools { flex-wrap: wrap; }
+  #filterview .tools input[type=text], #filterview .tools select, #filterview td select, #invtools input, #invtools select { background: var(--raised); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 4px 8px; font: inherit; font-size: 12px; }
   @media (max-width: 700px) { main { grid-template-columns: 1fr; } aside { display: none; } }
 </style>
 </head>
 <body>
 <header>
   <h1><span>NIX</span> Deck</h1>
-  <div class="stat"><b id="inworld">0</b> in world · gold <b id="goldsum">–</b> · memory <b id="mem">–</b></div>
+  <div class="stat"><b id="inworld">0</b> in world · gold <b id="goldsum">–</b> · memory <b id="mem">–</b> · <span title="CPU load: this program, and everything running on the PC">CPU <b id="cpu">–</b> (PC <b id="cpupc">–</b>)</span><span id="outage" class="c-fail"></span></div>
   <div class="stat" id="updline" hidden></div>
   <div class="spacer"></div>
   <button class="primary" data-addacct>+ Add account</button>
@@ -208,7 +266,10 @@
   <aside id="accounts"></aside>
   <section>
     <div id="detail" class="detail none"></div>
-    <div class="log"><h2 id="logtitle">Select a character to see its log</h2><pre id="log"></pre><div id="settings" class="settings" hidden></div><div id="statsview" class="settings" hidden></div><div id="invview" class="settings" hidden></div><div id="chatview" class="chatview" hidden><div class="tools"><select id="chatshow"><option value="important">Important</option><option value="all">Everything</option></select><span class="hint" id="chatinfo" style="font-size:11px;color:var(--muted);align-self:center"></span></div><div class="chatlines" id="chatlines"></div><form class="chatsend" id="chatform" autocomplete="off"><select id="chatch"><option value="2">PM</option><option value="4">Party</option><option value="5">Guild</option><option value="11">Union</option></select><input type="text" id="chatto" placeholder="to (name)" maxlength="64" style="width:130px"><input type="text" id="chattext" placeholder="message (max 100)" maxlength="100"><button class="primary" id="chatsendbtn">Send</button></form></div><div id="mapview" class="mapview" hidden><canvas id="mapcanvas" aria-label="Map of every character"></canvas><div class="maptools"><button data-map="fit" title="Every character in view">Fit all</button><button data-map="sel" title="The selected character and its spot">Selected</button><button data-map="in" aria-label="Zoom in">+</button><button data-map="out" aria-label="Zoom out">−</button></div><div id="mappick" class="mappick" hidden></div></div><div id="stockview" class="settings" hidden><div class="tools"><input type="search" id="stocksearch" placeholder="Search items, e.g. Girin, +7, Sun" style="width:280px"><select id="stockwhere"><option value="">Everywhere</option><option value="Storage">Storage</option><option value="Bag">Bag</option><option value="Pet">Pet</option><option value="Worn">Worn</option></select><span class="hint" id="stockinfo" style="font-size:11px;color:var(--muted);align-self:center"></span></div><div id="stocktable"></div></div></div>
+    <div class="log"><h2 id="logtitle">Select a character to see its log</h2><pre id="log"></pre><div id="settings" class="settings" hidden></div><div id="statsview" class="settings" hidden></div><div id="invview" class="settings" hidden><div class="tools"><b id="invhead"></b></div><div class="tools" id="invtools"><input type="text" id="invsearch" placeholder="Search the inventory" aria-label="Search the inventory"><select id="invwhere" aria-label="Where"><option value="">Everywhere</option><option>Worn</option><option>Bag</option><option>Pet</option></select><span class="hint" id="invinfo"></span></div><div id="invtable"></div></div><div id="filterview" class="settings" hidden><div id="filtertop"></div>
+      <fieldset class="block"><legend>Drops seen</legend><div class="tools"><select id="dropshow" aria-label="Which drops"><option value="">All drops</option><option value="left">Not picked up</option><option value="picked">Picked up</option></select><input type="text" id="dropsearch" placeholder="Search drops" aria-label="Search drops"><span class="hint" id="dropinfo"></span></div><div id="droptable" class="scroll"></div></fieldset>
+      <fieldset class="block"><legend>Rules for single items</legend><div class="tools" id="itemtools"><input type="text" id="itemsearch" placeholder="Search every item (name, code, number)" aria-label="Search items"><select id="itemkind" aria-label="Kind"><option value="">Every kind</option></select><select id="itemrace" aria-label="Race"><option value="">Any race</option><option value="CH">Chinese</option><option value="EU">European</option></select><select id="itemdegree" aria-label="Degree"><option value="0">Any degree</option></select><select id="itemseal" aria-label="Seal"><option value="">Any seal</option><option value="any">Every SoX</option><option value="1">Star</option><option value="2">Moon</option><option value="3">Sun</option></select><label class="chk"><input type="checkbox" id="itemruled"> Only with a rule</label><span class="hint" id="iteminfo"></span></div>
+      <div class="tools" id="itembulk"><span class="hint">All items found:</span><button data-bulk="yes">Always pick up</button><button data-bulk="no">Never pick up</button><button data-bulk="auto" title="Removes the pick-up rule: the switches above decide again">Pick up: auto</button><button data-bulk="clear">Clear rules</button></div><div class="hint" style="font-size:11px;color:var(--muted);margin:0 0 8px"><b>Always</b> and <b>Never</b> are your rule for this one item. <b>Auto</b> means no rule: the switches above decide, and yes / no is what they say now.</div><div id="itemtable"></div></fieldset></div><div id="chatview" class="chatview" hidden><div class="tools"><select id="chatshow"><option value="important">Important</option><option value="all">Everything</option><option value="2">PM</option><option value="4">Party</option><option value="5">Guild</option><option value="11">Union</option><option value="3">GM</option></select><span class="hint" id="chatinfo" style="font-size:11px;color:var(--muted);align-self:center"></span></div><div class="chatlines" id="chatlines"></div><form class="chatsend" id="chatform" autocomplete="off"><select id="chatch"><option value="2">PM</option><option value="4">Party</option><option value="5">Guild</option><option value="11">Union</option></select><input type="text" id="chatto" placeholder="to (name)" maxlength="64" style="width:130px"><input type="text" id="chattext" placeholder="message (max 100)" maxlength="100"><button class="primary" id="chatsendbtn">Send</button></form></div><div id="mapview" class="mapview" hidden><canvas id="mapcanvas" aria-label="Map of every character"></canvas><div class="maptools"><button data-map="fit" title="Every character in view">Fit all</button><button data-map="sel" title="The selected character and its spot">Selected</button><button data-map="in" aria-label="Zoom in">+</button><button data-map="out" aria-label="Zoom out">−</button></div><div id="mappick" class="mappick" hidden></div></div><div id="stockview" class="settings" hidden><div class="tools"><input type="search" id="stocksearch" placeholder="Search items, e.g. Girin, +7, Sun" style="width:280px"><select id="stockwhere"><option value="">Everywhere</option><option value="Storage">Storage</option><option value="Bag">Bag</option><option value="Pet">Pet</option><option value="Worn">Worn</option></select><span class="hint" id="stockinfo" style="font-size:11px;color:var(--muted);align-self:center"></span></div><div id="stocktable"></div></div></div>
   </section>
 </main>
 <div id="modal" class="modal" hidden><div class="box" id="modalbox"></div></div>
@@ -241,9 +302,15 @@ function previewGameFiles(cmd) {
 const PREVIEW_SKILLS = [
   { id: 19696, group: 776, level: 4, name: "Spear Spin D 4", attack: true, buff: false },
   { id: 19781, group: 786, level: 3, name: "Heavenly Spear D 3", attack: true, buff: false },
+  { id: 19601, group: 775, level: 9, name: "Spear Spin C 9", attack: true, buff: false },
+  { id: 8790, group: 787, level: 2, name: "Spear Chain E 1s 2", attack: true, buff: false },
+  { id: 8780, group: 528, level: 9, name: "Spear Chain D 1s 9", attack: true, buff: false },
   { id: 8769, group: 527, level: 9, name: "Spear Thrust C 9", attack: true, buff: false },
   { id: 10376, group: 672, level: 5, name: "Spear Spin C", attack: false, buff: true },
   { id: 10400, group: 680, level: 3, name: "Fire Shield C 3", attack: false, buff: true },
+  { id: 3392, group: 334, level: 1, name: "Lightning Gigongta D 1", attack: false, buff: true, kind: "imbue" },
+  { id: 3301, group: 254, level: 9, name: "Lightning Gigongta A 9", attack: false, buff: true, kind: "imbue" },
+  { id: 3302, group: 255, level: 5, name: "Fire Gigongta B 5", attack: false, buff: true, kind: "imbue" },
   { id: 3409, group: 335, level: 7, name: "Ghost Spear Emperor 7", attack: false, buff: true },
   { id: 10200, group: 690, level: 8, name: "Healing Touch 8", attack: false, buff: false, friend: true },
   { id: 10235, group: 692, level: 8, name: "Group Recovery 8", attack: false, buff: false, area: true }];
@@ -330,11 +397,18 @@ async function previewInvoke(cmd, args) {
   }
   if (cmd === "server_log") return { id: args.id, lines: ["16:01:02.120 E town: starting the round", "16:01:09.441 E hunting again"] };
   if (cmd === "server_action") { const r = previewVps.get(args.id); if (r) r.phase = args.action === "stop" ? "stopped" : "starting"; return { ok: true, queued: 1 }; }
-  if (cmd === "skills") return args.id === "1" ? PREVIEW_SKILLS : [];
+  if (cmd === "skill_icons") return Object.fromEntries(args.ids.map(id => [id, "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="hsl(${id * 47 % 360} 60% 45%)"/></svg>`)]));
+  if (cmd === "skills") return args.id === "1" ? structuredClone(PREVIEW_SKILLS) : [];
   if (cmd === "inventory") return args.id === "1" ? { equipment: 13, slots: 109, gold: "37434442", items: [
       { slot: 1, name: "Blue Girin Horn Lamellar", quantity: 1, plus: 7, quality: "sun" }, { slot: 6, name: "Heavenly Spear", quantity: 1, plus: 5, quality: "moon" },
       { slot: 13, name: "HP Recovery Potion (X-Large)", quantity: 212, plus: 0, quality: "" }, { slot: 14, name: "Reverse Return Scroll", quantity: 41, plus: 0, quality: "" }],
     pet: { name: "Pickup pet", slots: 56, items: [{ slot: 0, name: "Lynx Gale Glove", quantity: 1, plus: 0, quality: "" }] } } : null;
+  if (cmd === "drops") { const now = Date.now(); return args.id !== "1" ? [] : [
+      { id: 1, name: "Gold", kind: "gold", seal: 0, gold: 4210, at: now, state: "waiting", why: "kind" }, { id: 501, name: "Lynx Gale Glove", kind: "equipment", seal: 0, gold: 0, at: now - 4000, state: "left", why: "sox" },
+      { id: 502, name: "Heavenly Spear", kind: "equipment", seal: 2, gold: 0, at: now - 9000, state: "picked", why: "sox" }, { id: 4, name: "HP recovery herb", kind: "potions", seal: 0, gold: 0, at: now - 15000, state: "left", why: "kind" },
+      { id: 3675, name: "Elixir(weapon)", kind: "elixirs", seal: 0, gold: 0, at: now - 20000, state: "gone", why: "kind" }]; }
+  if (cmd === "item_catalog") { await new Promise(r => setTimeout(r, 200)); return [[1, "Gold", "ITEM_ETC_GOLD_01", "gold", 0, 0], [3675, "Elixir(weapon)", "ITEM_ETC_ARCHEMY_REINFORCE_RECIPE_WEAPON_A", "elixirs", 0, 0], [4, "HP recovery herb", "ITEM_ETC_HP_POTION_01", "potions", 0, 0],
+      [501, "Lynx Gale Glove", "ITEM_CH_M_LIGHT_08_AA_A", "equipment", 0, 8], [502, "Heavenly Spear", "ITEM_CH_SPEAR_09_B_RARE", "equipment", 2, 9], ...Array.from({ length: 250 }, (_, n) => [6000 + n, `Test blade ${n}`, `ITEM_EU_SWORD_0${n % 9 + 1}_A`, "equipment", 0, n % 9 + 1])]; }
   if (cmd === "stock") return { characters: [{ character: "Mireva" }, { character: "Tobin" }], rows: [
       { character: "Mireva", where: "Storage", slot: 3, name: "Blue Girin Horn Lamellar", quantity: 1, plus: 7, quality: "sun", at: Date.now() - 3600000 },
       { character: "Tobin", where: "Pet", slot: 0, name: "Lynx Gale Glove", quantity: 1, plus: 0, quality: "", at: Date.now() - 60000 },
@@ -394,7 +468,8 @@ async function previewInvoke(cmd, args) {
   if (cmd === "deposit_now") { if (!previewGold.storage) throw "Set the storage character first (Gold storage)."; return args.ids.map(id => snap.accounts.find(a => a.id === id)).filter(a => a?.running).map(a => a.me?.name || a.character); }
   if (cmd === "alert_settings") return structuredClone(previewAlerts);
   if (cmd === "update_info") return { version: "0.1.0", releaseBuild: true, line: "0.1.0 · up to date", check: true, auto: true };
-  if (cmd === "save_update_settings") return;
+  if (cmd === "save_update_settings" || cmd === "save_start_settings") return;
+  if (cmd === "start_settings") return { withWindows: false, startAll: false, canRegister: true, outage: { on: false, after: 10, second: 5, third: 15, every: 30 } };
   if (cmd === "tipjar_shown") return;
   if (cmd === "bug_report") { await new Promise(r => setTimeout(r, 300)); return "nixbot 0.1.2 · windows x86_64 · release build\nupdates: check yes, install by itself yes · own server set up: no · secrets kept in: Windows (DPAPI)\n\n== characters ==\n" + snap.accounts.map(a => `- ${a.character || a.label}: settings: yes · ${a.running ? "world hunting" : "stopped"} · lv ${a.me?.level ?? "?"} · no party · deaths 0 · reconnects 0`).join("\n") + "\n\n== Kestrel ==\nlive: {…}\nsettings: {…}\nlog (2026-12-08):\n10:01:04.000 E walked to the spot"; }
   if (cmd === "send_bug_report") { await new Promise(r => setTimeout(r, 500)); if (/fail/.test(args.description)) throw "Too many reports from here: try again in an hour."; return; }
@@ -405,14 +480,17 @@ async function previewInvoke(cmd, args) {
   if (cmd === "test_alert") { if (!/^https:\/\/(\w+\.)?discord(app)?\.com\/api\/webhooks\//.test(args.webhook)) throw "That is not a Discord webhook URL."; return; }
   if (cmd === "remove_account") { snap.accounts = snap.accounts.filter(a => a.id !== args.id); return; }
   if (cmd === "profile_copy") return args.to.length;
+  if (cmd === "profile_new") return previewInvoke("profile_view", args);
   if (cmd === "profile_import") { if (!args.text.includes("sro-bot-lean")) throw "This is not a bot-lean backup (Export full backup)"; return structuredClone(previewView); }
   if (cmd === "profile_view") {
-    previewView ??= { character: "Mireva", editedAt: null,
+    previewView ??= { character: "Mireva", editedAt: null, itemRules: { 3675: { pick: "yes", act: "store" } },
+      pickup: { enabled: true, soxOnly: true, skipStar: false, afterKillOnly: true, collector: "pet", include: "", exclude: "arrow", radius: 300,
+        kinds: { gold: "pet", potions: "off", equipment: "pet", elixirs: "pet", powders: "pet", magicStones: "pet", attrStones: "pet", alchemy: "off", others: "off" } },
       hunt: { center: { regionId: 23664, x: 200, y: 0, z: 901 }, radius: 600, onDeath: "revive", travel: true, classes: { normal: true, champion: true, giant: false, party: true, elite: false, unique: false, titan: false } },
       potion: { enabled: true, hp: { on: true, pct: 70 }, mp: { on: true, pct: 70 }, vigor: { on: true, hpPct: 30, mpPct: 15 }, cure: { on: true } },
       town: { enabled: true, storeSox: true, sellBag: true, sellStar: false, petFull: true, petFree: 1, broken: true, wear: { on: false, pct: 15 }, noXp: { on: false, minutes: 10 }, every: { on: false, minutes: 60 }, keep: "", storeLevels: "",
         supplies: { hp: { on: true, low: 20, target: 300 }, mp: { on: true, low: 20, target: 300 }, vigor: { on: false, low: 20, target: 0 }, cure: { on: false, low: 20, target: 0 } } },
-      party: { joinMain: true, mainName: "Hanlo", autoRecruit: false, autoAcceptMatching: false, title: "", min: 1, max: 90, purpose: 0, acceptNames: "", acceptRes: true, autoRes: true, resRadius: 600, expShare: true, itemShare: true },
+      party: { joinMain: true, mainName: "Hanlo", autoRecruit: false, autoAcceptMatching: false, title: "", min: 1, max: 90, purpose: 0, acceptNames: "", invite: false, inviteNames: "", levelGroups: true, acceptRes: true, autoRes: true, resRadius: 600, expShare: true, itemShare: true },
       leveling: { on: false, spots: true, gear: true, accessories: true, sellOld: true, move: true, skills: true, reserve: 5000, home: "" },
       support: { enabled: false, range: 30, heal: { id: 0, group: 0, pct: 60, self: false, name: "" }, group: { id: 0, group: 0, pct: 60, count: 2, name: "" },
         mpHeal: { id: 0, group: 0, pct: 60, self: false, name: "" }, mpGroup: { id: 0, group: 0, pct: 60, count: 2, name: "" }, buffs: [] },
@@ -430,10 +508,14 @@ async function previewInvoke(cmd, args) {
       if (rc) { previewView.rotations[rc[1]] = value.map(e => ({ ...e, name: previewName(e.id) })); continue; }
       const m = path.match(/^macro\.buffs\.(\d+)\.enabled$/);
       if (m) { previewView.buffs.find(b => b.group === Number(m[1])).enabled = value; continue; }
+      if (path === "macro.imbue") { previewView.imbue = { ...value, name: previewName(value.id) }; continue; }
       if (path === "party.support.buffs") { previewView.support.buffs = value.map(e => ({ ...e, name: previewName(e.id) })); continue; }
       const sp = path.match(/^party\.support\.(\w+)\.id$/);
       if (sp) previewView.support[sp[1]].name = previewName(value);
-      const key = path.replace(/^party\.support\./, "support.").replace(/^potion\.restock\.town\./, "town.").replace(/^potion\.restock\.(hp|mp|vigor|cure)\./, "town.supplies.$1.");
+      if (path === "items.rules") { previewView.itemRules = value; continue; }
+      const kind = path.match(/^hunt\.pickup\.(by\.)?(gold|potions|equipment|elixirs|powders|magicStones|attrStones|alchemy|others)$/);
+      if (kind) { previewView.pickup.kinds[kind[2]] = value === false ? "off" : value === true ? "pet" : value; continue; }
+      const key = path.replace(/^hunt\.pickup\./, "pickup.").replace(/^party\.support\./, "support.").replace(/^potion\.restock\.town\./, "town.").replace(/^potion\.restock\.(hp|mp|vigor|cure)\./, "town.supplies.$1.");
       const keys = key.split("."), last = keys.pop();
       keys.reduce((n, k) => n[k] ??= {}, previewView)[last] = value;
     }
@@ -490,6 +572,26 @@ function partyCell(p) {
   const down = p.down ? ` <span class="down">· ${p.down} down</span>` : "";
   return `<td class="party" title="${esc(tip)}">${p.lead ? '<span class="lead">★</span> ' : ""}${esc(p.leader || "?")} <span class="muted">${p.size}/${p.cap}</span>${down}</td>`;
 }
+// Experience in percent of the level, two decimals (cut, so 99.999 does not read as a full level).
+const two = p => (Math.floor(p * 100 + 1e-9) / 100).toFixed(2) + "%";
+const xpPct = me => Number(me?.expNeed) > 0 && me.exp != null ? Math.max(0, Number(me.exp)) / Number(me.expNeed) * 100 : null;
+// Percent of the present level gained per hour of hunting, at the session's pace.
+const xpPctHour = a => Number(a.me?.expNeed) > 0 && a.stats?.ms >= 60000 ? rate(a.stats.xp, a.stats.ms) / Number(a.me.expNeed) * 100 : null;
+// Hours of hunting to the next level at the session's pace: what is missing over the XP per hour.
+const hoursToLevel = a => { const h = rate(a.stats?.xp || 0, a.stats?.ms || 0); return Number(a.me?.expNeed) > 0 && a.me.exp != null && h > 0 ? Math.max(0, Number(a.me.expNeed) - Number(a.me.exp)) / h : null; };
+function xpBar(a) {
+  const pct = xpPct(a.me), hour = xpPctHour(a);
+  if (pct == null) return "";
+  return `<div class="b">XP <div class="bar xp" title="${fmt(a.me.exp)} of ${fmt(a.me.expNeed)} XP"><i style="width:${Math.min(100, pct)}%;background:#8a6d1f"></i><span>${two(pct)}${hour == null ? "" : ` · ${two(hour)}/h`}</span></div></div>`;
+}
+// The party of the selected character, always in sight: each member's level, HP and MP (the game sends steps of 10%).
+function partyRow(p) {
+  if (!p) return "";
+  if (!p.inParty) return `<div class="partyrow muted">Party: ${esc(p.status || "none")}</div>`;
+  const line = (n, color) => n == null ? "" : `<div class="mb"><i style="width:${Math.min(100, n * 10)}%;background:${color}"></i></div>`;
+  return `<div class="partyrow"><span class="muted">Party ${p.size}/${p.cap}</span>${(p.members || []).map(m =>
+    `<div class="member ${m.hp ? "" : "dead"}" title="${esc(`${m.name} · level ${m.level || "?"} · ${m.hp ? "HP " + m.hp * 10 + "%" : "down"}${m.mp == null ? "" : " · MP " + m.mp * 10 + "%"}`)}">${m.leader ? '<span class="lead" title="Leader">★</span> ' : ""}<b>${esc(m.name)}</b> <span class="muted">lv ${m.level || "?"}</span>${m.hp ? "" : ' <span class="down">down</span>'}${line(m.hp, "var(--hp)")}${line(m.mp, "var(--mp)")}</div>`).join("")}</div>`;
+}
 const uptime = s => s == null ? "–" : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h ${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}m`;
 const count = (status, re) => (String(status || "").match(re) || [])[1] ?? "";
 
@@ -509,11 +611,16 @@ function showTipJar() {
 
 function render() {
   showTipJar();
+  const out = snap.outage, mins = n => `${Math.max(1, Math.round(n / 60))} min`;
+  $("outage").textContent = !out ? "" : ` · ${out.online ? "Internet is back, waiting for characters" : `No internet for ${mins(out.forSecs)}`} · start in ${mins(out.nextSecs)}`;
   $("inworld").textContent = (snap.inWorld ?? 0) + snap.accounts.filter(a => a.vps?.inWorld).length;
   // Nothing can be saved: say so at once, rather than as each save fails.
   $("dataerror").hidden = !snap.dataError;
   if (snap.dataError) $("dataerror").innerHTML = `<b>NIX Deck cannot save its files</b> (accounts, settings, alerts, stock, map tiles): ${esc(snap.dataError)}.`;
   // 0: this system did not say (sys.rs memory), not an empty process.
+  // Whole percent; a load under one still shows as such.
+  const load = n => n == null ? "–" : n > 0 && n < 1 ? "<1%" : `${Math.round(n)}%`;
+  $("cpu").textContent = load(snap.cpu?.own); $("cpupc").textContent = load(snap.cpu?.pc);
   $("mem").textContent = snap.memory?.privateMB > 0 ? `${snap.memory.privateMB} MB` : "–";
   const goldSum = snap.accounts.reduce((t, a) => t + (Number(a.me?.gold) || 0), 0);
   $("goldsum").textContent = goldSum ? short(goldSum) : "–";
@@ -564,7 +671,7 @@ function render() {
     const gph = a.stats?.ms >= 60000 ? short(a.stats.gold * 3600000 / a.stats.ms) + "/h" : "";
     const level = a.me?.level;
     return `<div class="acct ${a.id === selected ? "sel" : ""}" data-sel="${esc(a.id)}" data-drag="${esc(a.id)}" draggable="true"><span class="grip" title="Drag to change the order (Start all goes top to bottom) or the group">⠿</span><span class="dot ${cls}"></span>
-      <span class="name"><b>${esc(name)}</b> <small>${level ? "lv " + level : esc(a.label !== name ? a.label : "")}</small><span class="phase c-${cls}">${esc(text)}</span></span>
+      <span class="name"><b>${esc(name)}</b> <small>${level ? "lv " + level + (xpPct(a.me) == null ? "" : " · " + two(xpPct(a.me))) : esc(a.label !== name ? a.label : "")}</small><span class="phase c-${cls}">${esc(text)}</span></span>
       ${a.chatUnread ? `<span class="badge ${a.chatUnreadGm ? "gm" : ""}" title="${a.chatUnreadGm ? "A GM spoke · " : ""}${a.chatUnread} unread in Chat">${a.chatUnreadGm ? "GM " : ""}${a.chatUnread}</span>` : ""}
       <span class="gold">${gph}</span><button class="edit" data-edit="${esc(a.id)}" title="Edit account">✎</button>${btn}${web}</div>`;
   }).join("");
@@ -589,8 +696,8 @@ function render() {
     $("detail").className = "detail";
     $("detail").innerHTML = `<div class="who"><b>${esc(me.name || sel.character || sel.label)}</b><span class="muted">${me.level ? "level " + me.level : ""}${sel.group ? " · " + esc(sel.group) : ""}</span>
       <div class="status"><span class="c-${cls}">${esc(text)}</span>${detail ? ` <span class="muted">· ${esc(detail)}</span>` : ""}${sel.error ? ` <span class="err">${esc(sel.error)}</span>` : ""}</div></div>
-      ${me.hp ? `<div class="bars"><div class="b">HP ${bar(me.hp, "var(--hp)")}</div><div class="b">MP ${bar(me.mp, "var(--mp)")}</div></div>` : ""}
-      <div class="acts" style="${me.hp ? "" : "margin-left:auto"}">${acts}</div>`;
+      ${me.hp ? `<div class="bars"><div class="b">HP ${bar(me.hp, "var(--hp)")}</div><div class="b">MP ${bar(me.mp, "var(--mp)")}</div>${xpBar(sel)}</div>` : ""}
+      <div class="acts" style="${me.hp ? "" : "margin-left:auto"}">${acts}</div>${partyRow(sel.party)}`;
   } else {
     $("detail").className = "detail none";
     $("detail").innerHTML = snap.accounts.length ? "Pick a character on the left." : "No characters yet: add a game account to start.";
@@ -598,7 +705,7 @@ function render() {
   // The selected character's log.
   const a = snap.accounts.find(x => x.id === selected);
   if (a) {
-    $("logtitle").innerHTML = `<span class="tabs"><button class="${tab === "log" ? "on" : ""}" data-tab="log">Log</button><button class="${tab === "settings" ? "on" : ""}" data-tab="settings">Bot settings</button><button class="${tab === "stats" ? "on" : ""}" data-tab="stats">Stats</button><button class="${tab === "inventory" ? "on" : ""}" data-tab="inventory">Inventory</button><button class="${tab === "chat" ? "on" : ""}" data-tab="chat">Chat${a.chatUnread ? `<span class="badge ${a.chatUnreadGm ? "gm" : ""}">${a.chatUnread}</span>` : ""}</button><button class="${tab === "storage" ? "on" : ""}" data-tab="storage">Storage</button><button class="${tab === "map" ? "on" : ""}" data-tab="map">Map</button>
+    $("logtitle").innerHTML = `<span class="tabs"><button class="${tab === "log" ? "on" : ""}" data-tab="log">Log</button><button class="${tab === "settings" ? "on" : ""}" data-tab="settings">Bot settings</button><button class="${tab === "filter" ? "on" : ""}" data-tab="filter">Item filter</button><button class="${tab === "stats" ? "on" : ""}" data-tab="stats">Stats</button><button class="${tab === "inventory" ? "on" : ""}" data-tab="inventory">Inventory</button><button class="${tab === "chat" ? "on" : ""}" data-tab="chat">Chat${a.chatUnread ? `<span class="badge ${a.chatUnreadGm ? "gm" : ""}">${a.chatUnread}</span>` : ""}</button><button class="${tab === "storage" ? "on" : ""}" data-tab="storage">Storage</button><button class="${tab === "map" ? "on" : ""}" data-tab="map">Map</button>
       </span>${a.remote && !a.running
         ? `<button data-vpslog="${esc(a.id)}" title="Today's log on ${esc(a.remote)}: its last 400 lines, newest first">${vpsLog.id === a.id ? "Bot events" : "Server log"}</button>`
         : `<button data-log="${esc(a.id)}" title="Today's full log: events, every HP change and command">Open log file</button>`}`;
@@ -606,7 +713,7 @@ function render() {
     $("log").innerHTML = (a.error ? `<span class="err">${esc(a.error)}</span>\n` : "") + (lines.length ? esc(lines.join("\n")) : `<span class="muted">${esc(serverNote(a) || "Nothing yet.")}</span>`);
   } else {
     // No character selected: the character's own tabs wait (Stats: the whole table).
-    if (tab === "settings" || tab === "inventory" || tab === "chat") tab = "log";
+    if (tab === "settings" || tab === "filter" || tab === "inventory" || tab === "chat") tab = "log";
     if (tab === "stats") tab = "allstats";
     $("logtitle").innerHTML = `<span class="tabs"><button class="${tab === "log" ? "on" : ""}" data-tab="log">Log</button><button class="${tab === "stats" ? "on" : ""}" data-tab="stats">Stats</button><button class="${tab === "storage" ? "on" : ""}" data-tab="storage">Storage</button><button class="${tab === "map" ? "on" : ""}" data-tab="map">Map</button>
       <span>&nbsp;Select a character to see its log and settings</span></span>`;
@@ -614,6 +721,7 @@ function render() {
   }
   $("log").hidden = tab !== "log";
   $("settings").hidden = tab !== "settings";
+  $("filterview").hidden = tab !== "filter";
   $("statsview").hidden = tab !== "stats" && tab !== "allstats";
   $("invview").hidden = tab !== "inventory";
   $("stockview").hidden = tab !== "storage";
@@ -621,12 +729,13 @@ function render() {
   $("chatview").hidden = tab !== "chat";
   if (tab === "stats" || tab === "allstats") drawStats(tab === "stats" ? a : null);
   if (tab === "inventory" && a) loadInventory(a.id);
+  if (tab === "filter" && a) { loadDrops(a.id); loadItems(); }
   if (tab === "storage") loadStock();
   if (tab === "map") drawMap();
   if (tab === "chat" && a) loadChat(a.id);
   // The form is drawn on load and after a save, never by the snapshot (it would steal the focus).
   // Also after Move to VPS or Bring back: the settings then come from elsewhere.
-  if (tab === "settings" && a && (settings.id !== a.id || settings.remote !== (a.remote || ""))) loadSettings(a.id);
+  if ((tab === "settings" || tab === "filter") && a && (settings.id !== a.id || settings.remote !== (a.remote || ""))) loadSettings(a.id);
   // A character on the server just picked (or its Chat tab opened): its detail now, not in 8 s.
   const onServer = a && a.remote && !a.running ? a.id : null;
   if (vpsLog.id && vpsLog.id !== onServer) vpsLog = { id: null, lines: [] };
@@ -648,6 +757,9 @@ const STAT_COLS = [
   ["XP/h", r => r.rate ? r.rate.xp : rate(r.s.xp, r.s.ms), r => r.rate ? fmt(Math.round(r.rate.xp)) : perHour(r.s.xp, r.s.ms)],
   ["Gold", r => r.s.gold, r => fmt(r.s.gold)],
   ["Gold/h", r => r.rate ? r.rate.gold : rate(r.s.gold, r.s.ms), r => r.rate ? fmt(Math.round(r.rate.gold)) : perHour(r.s.gold, r.s.ms)],
+  ["Level %", r => r.pct ?? -1, r => r.pct == null ? "–" : two(r.pct)],
+  ["Level %/h", r => r.pctHour ?? -1, r => r.pctHour == null ? "–" : two(r.pctHour)],
+  ["Level up in (h)", r => r.toLevel ?? Infinity, r => r.toLevel == null ? "–" : fmtHours(r.toLevel)],
   // Gold handed to the storage character (negative on the storage character: received); not in Gold.
   ["To bank", r => r.s.bank || 0, r => fmt(r.s.bank || 0)],
   ["Deaths", r => r.s.deaths, r => fmt(r.s.deaths)],
@@ -657,22 +769,24 @@ const STAT_COLS = [
   ["Moon", r => r.s.moon || 0, r => fmt(r.s.moon || 0)],
   ["Sun", r => r.s.sun || 0, r => fmt(r.s.sun || 0)],
 ];
+const fmtHours = h => (Math.floor(h * 100 + 1e-9) / 100).toFixed(2);
 const rate = (n, ms) => ms >= 60000 ? n * 3600000 / ms : 0;
 let statSort = { col: -1, desc: true };
 function drawStats(one) {
   const pick = one ? [one] : snap.accounts.filter(a => a.stats && (a.stats.ms > 0 || a.stats.kills > 0));
   // A character on the server: its counters there, read only (no ↺).
-  const rows = pick.filter(a => a.stats).map(a => ({ id: a.id, name: a.me?.name || a.character || a.label, group: (a.group || "").trim(), s: a.stats, vps: !!a.remote && !a.running }));
+  const rows = pick.filter(a => a.stats).map(a => ({ id: a.id, name: a.me?.name || a.character || a.label, group: (a.group || "").trim(), s: a.stats, pct: xpPct(a.me), pctHour: xpPctHour(a), toLevel: hoursToLevel(a), vps: !!a.remote && !a.running }));
   if (statSort.col >= 0) {
     const v = STAT_COLS[statSort.col][1];
-    rows.sort((x, y) => { const p = v(x), q = v(y); const c = typeof p === "string" ? p.localeCompare(q) : p - q; return statSort.desc ? -c : c; });
+    rows.sort((x, y) => { const p = v(x), q = v(y); const c = typeof p === "string" ? p.localeCompare(q) : p === q ? 0 : p - q; return statSort.desc ? -c : c; });
   }
   const keys = ["ms", "xp", "gold", "kills", "deaths", "potions", "items", "sox", "moon", "sun", "bank"];
   const all = { name: "All characters", group: "", s: rows.reduce((t, r) => Object.fromEntries(keys.map(k => [k, (t[k] || 0) + (r.s[k] || 0)])), {}) };
   // The fleet's rates are the characters' rates added up (total ÷ total hours would be per
   // character-hour, not per hour).
   all.rate = Object.fromEntries(["kills", "xp", "gold"].map(k => [k, rows.reduce((t, r) => t + rate(r.s[k] || 0, r.s.ms), 0)]));
-  const cols = one ? STAT_COLS.filter(c => c[0] !== "Group") : STAT_COLS;
+  // Group: only when an account has one.
+  const cols = one || !rows.some(r => r.group) ? STAT_COLS.filter(c => c[0] !== "Group") : STAT_COLS;
   const tr = (r, cls, reset) => `<tr class="${cls}">${cols.map((c, i) => `<td class="${i ? "num" : ""}">${esc(c[2](r))}</td>`).join("")}<td>${reset ? `<button class="rs" data-resetone="${esc(r.id)}" title="${esc(r.name)}'s counters from zero">↺</button>` : ""}</td></tr>`;
   const body = rows.length ? rows.map(r => tr(r, r.id === selected && !one ? "mine" : "", !r.vps)).join("") + (!one && rows.length > 1 ? tr(all, "total", false) : "")
     : `<tr><td colspan="${cols.length + 1}" class="empty">${one ? `${esc(one.label)} has not hunted since the deck started.` : "No hunting yet: stats appear once a bot is hunting."}</td></tr>`;
@@ -692,15 +806,22 @@ async function loadInventory(id) {
   drawInventory();
 }
 function drawInventory() {
-  const a = snap.accounts.find(x => x.id === inv.id), v = inv.view;
-  if (!a || !v || !v.items) { $("invview").innerHTML = `<div class="f hint">${!a ? "Select a character." : serverNote(a) ? esc(a.label) + ": " + esc(serverNote(a)) : esc(a.label) + ": the inventory shows once the character is in the world."}</div>`; return; }
+  const a = snap.accounts.find(x => x.id === inv.id), v = inv.view, none = !a || !v || !v.items;
+  $("invtools").hidden = none;
+  if (none) { $("invhead").textContent = ""; put("invtable", `<div class="f hint">${!a ? "Select a character." : serverNote(a) ? esc(a.label) + ": " + esc(serverNote(a)) : esc(a.label) + ": the inventory shows once the character is in the world."}</div>`); return; }
   const eq = v.equipment ?? 13, bagUsed = v.items.filter(i => i.slot >= eq).length;
   const pet = v.pet;
-  const head = `${esc(a.label)}${a.remote && !a.running ? " (on " + esc(a.remote) + ")" : ""} · bag ${bagUsed}/${Math.max(0, (v.slots || 0) - eq)}${pet ? ` · pet ${pet.items.length}/${pet.slots}` : ""} · gold ${fmt(Number(v.gold))}`;
-  const row = (where, i) => `<tr><td>${esc(i.name)}</td><td>${where}</td><td class="num">${i.slot}</td><td class="num">${i.quantity > 1 ? fmt(i.quantity) : ""}</td><td class="num">${i.plus > 0 ? "+" + i.plus : ""}</td><td>${SEAL[i.quality] || ""}</td></tr>`;
-  const rows = v.items.map(i => row(i.slot < eq ? "Worn" : "Bag", i)).join("") + (pet ? pet.items.map(i => row("Pet", i)).join("") : "");
-  $("invview").innerHTML = `<div class="tools"><b>${head}</b></div><table class="stats"><thead><tr><th>Item</th><th>Where</th><th class="num">Slot</th><th class="num">Qty</th><th class="num">Plus</th><th>Seal</th></tr></thead><tbody>${rows}</tbody></table>`;
+  $("invhead").textContent = `${a.label}${a.remote && !a.running ? " (on " + a.remote + ")" : ""} · bag ${bagUsed}/${Math.max(0, (v.slots || 0) - eq)}${pet ? ` · pet ${pet.items.length}/${pet.slots}` : ""} · gold ${fmt(Number(v.gold))}`;
+  const all = [...v.items.map(i => ["Worn", "Bag"][Number(i.slot >= eq)]).map((w, n) => [w, v.items[n]]), ...(pet ? pet.items.map(i => ["Pet", i]) : [])];
+  const where = $("invwhere").value, words = wordsOf("invsearch");
+  const rows = all.filter(([w, i]) => (!where || w === where) && hasWords(`${i.name} ${w} ${i.plus > 0 ? "+" + i.plus : ""} ${SEAL[i.quality] || ""}`, words));
+  $("invinfo").textContent = `${rows.length} of ${all.length} items${words.length ? " · " + fmt(rows.reduce((t, [, i]) => t + (i.quantity || 1), 0)) + " pieces" : ""}`;
+  put("invtable", `<table class="stats"><thead><tr><th>Item</th><th>Where</th><th class="num">Slot</th><th class="num">Qty</th><th class="num">Plus</th><th>Seal</th></tr></thead><tbody>${
+    rows.map(([w, i]) => `<tr><td>${esc(i.name)}</td><td>${w}</td><td class="num">${i.slot}</td><td class="num">${i.quantity > 1 ? fmt(i.quantity) : ""}</td><td class="num">${i.plus > 0 ? "+" + i.plus : ""}</td><td>${SEAL[i.quality] || ""}</td></tr>`).join("")
+    || `<tr><td colspan="6" class="empty">Nothing matches.</td></tr>`}</tbody></table>`);
 }
+$("invsearch").addEventListener("input", drawInventory);
+$("invwhere").addEventListener("change", drawInventory);
 async function loadStock(force) {
   // One ask at a time (the server's part can take a few seconds over ssh), then every 10 s.
   if (stock.busy || (!force && stock.data && Date.now() - stock.at < 10000)) return;
@@ -742,19 +863,24 @@ async function loadChat(id) {
   drawChat();
 }
 function drawChat() {
-  const v = chatState.view, all = $("chatshow").value === "all", box = $("chatlines");
-  const lines = (v?.lines || []).filter(l => all || IMPORTANT.has(l.channel));
+  const v = chatState.view, show = $("chatshow").value, all = show === "all", only = Number(show) || 0, box = $("chatlines");
+  const lines = (v?.lines || []).filter(l => only ? l.channel === only : all || IMPORTANT.has(l.channel));
   const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
   const time = ms => ms ? new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
   box.innerHTML = lines.map(l => `<div class="ch${l.channel}${l.outgoing ? " out" : ""}" data-ch="${l.channel}" data-name="${esc(l.name)}" title="${l.channel === 2 || l.channel === 3 ? "Click to answer " + esc(l.name) : ""}"><span class="t">${time(l.at)}</span> <span class="c">${esc(l.channelName)}</span> <span class="n">${l.outgoing ? (l.channel === 2 ? "to " + esc(l.name) : "you") : esc(l.name)}</span>${l.name || l.outgoing ? ": " : ""}${esc(l.text)}</div>`).join("") ||
-    `<div class="empty">${v?.remote && !lines.length && serverNote(snap.accounts.find(x => x.id === chatState.id) || {}) ? esc(serverNote(snap.accounts.find(x => x.id === chatState.id))) : v?.inWorld === false ? "The character is not in the world." : all ? "Nothing said yet this run." : "No PM, GM, party or guild line yet this run. Everything shows general chat too."}</div>`;
+    `<div class="empty">${v?.remote && !lines.length && serverNote(snap.accounts.find(x => x.id === chatState.id) || {}) ? esc(serverNote(snap.accounts.find(x => x.id === chatState.id))) : v?.inWorld === false ? "The character is not in the world." : all ? "Nothing said yet this run." : only ? `No ${$("chatshow").selectedOptions[0].textContent} line yet this run.` : "No PM, GM, party or guild line yet this run. Everything shows general chat too."}</div>`;
   if (stick) box.scrollTop = box.scrollHeight;
   $("chatinfo").textContent = `${lines.length} lines${v?.queued ? ` · ${v.queued} on the way` : ""} · kept in memory for this run${v?.remote ? ` · read only: it runs on ${v.remote} (every 8 s)` : ""}`;
   $("chatto").disabled = $("chatch").value !== "2";
   // A character on the server: its chat shows, but nothing is sent from here.
   $("chatform").hidden = !!v?.remote;
 }
-$("chatshow").addEventListener("change", drawChat);
+// Showing one channel also writes to it (a GM is answered by PM).
+$("chatshow").addEventListener("change", () => {
+  const only = Number($("chatshow").value);
+  if (only) $("chatch").value = String(only === 3 ? 2 : only);
+  drawChat();
+});
 $("chatch").addEventListener("change", drawChat);
 $("chatlines").addEventListener("click", e => {
   const d = e.target.closest("[data-ch]");
@@ -1059,13 +1185,20 @@ function fields(v) {
       ["text", "potion.restock.town.storeLevels", "town.storeLevels", "Store item levels (e.g. 8, 9)", { max: 200 }]]],
     ["Supplies", [...supply("hp"), ...supply("mp"), ...supply("vigor"), ...supply("cure")]],
     ["Party", [
-      ["bool", "party.joinMain", "party.joinMain", "Join the main's party"], ["text", "party.mainName", "party.mainName", "Main (leader) name", { max: 32 }],
-      ["bool", "party.autoRecruit", "party.autoRecruit", "Lead: list the party on the board"], ["bool", "party.autoAcceptMatching", "party.autoAcceptMatching", "Lead: accept applicants"],
-      ["text", "party.title", "party.title", "Listing title", { max: 50 }],
-      ["int", "party.min", "party.min", "Level from", { min: 1, max: 100 }], ["int", "party.max", "party.max", "Level to", { min: 1, max: 100 }],
-      ["select", "party.purpose", "party.purpose", "Purpose", { options: [[0, "Hunting"], [1, "Quest"], [2, "Trade"], [3, "Thief"]], number: true }],
-      ["text", "party.acceptNames", "party.acceptNames", "Accept only (names, comma separated)", { max: 512 }],
-      ["bool", "party.expShare", "party.expShare", "EXP share"], ["bool", "party.itemShare", "party.itemShare", "Item share"],
+      ["partyrole", "party.role", "", "This character"],
+      ...(partyRole(v) === "member" ? [["text", "party.mainName", "party.mainName", "Joins only the party of (leader's character name)", { max: 32 }]] : []),
+      ...(partyRole(v) === "leader" ? [
+        ["text", "party.inviteNames", "party.inviteNames", "Invites these characters (names, comma separated)", { max: 512 }],
+        ["partyjoin"],
+        ["bool", "party.invite", "party.invite", "Invite them when they are near"],
+        ["bool", "party.autoRecruit", "party.autoRecruit", "List the party on the board (they can join from far away)"],
+        ["bool", "party.autoAcceptMatching", "party.autoAcceptMatching", "Accept who applies on the board"],
+        ["text", "party.acceptNames", "party.acceptNames", "Accept these too (both lists empty: anyone)", { max: 512 }],
+        ["text", "party.title", "party.title", "Listing title", { max: 50 }],
+        ["int", "party.min", "party.min", "Level from", { min: 1, max: 100 }], ["int", "party.max", "party.max", "Level to", { min: 1, max: 100 }],
+        ["select", "party.purpose", "party.purpose", "Purpose", { options: [[0, "Hunting"], [1, "Quest"], [2, "Trade"], [3, "Thief"]], number: true }],
+        ["bool", "party.expShare", "party.expShare", "EXP share"], ["bool", "party.itemShare", "party.itemShare", "Item share"]] : []),
+      ...(v.leveling?.on && v.party.levelGroups ? [["note", "Zero-setup leveling is on: it forms the parties itself, and the role here waits."]] : []),
       ["bool", "party.acceptRes", "party.acceptRes", "Accept resurrections"], ["bool", "party.autoRes", "party.autoRes", "Resurrect fallen members"],
       ["int", "party.resRadius", "party.resRadius", "… within (game units) of the spot", { min: 10, max: 1000 }]]],
     ["Leveling", [
@@ -1096,10 +1229,12 @@ function fields(v) {
       ["partybuffs"],
       ["note", "Casts only on members in view within the range; it never walks. Order: group heal, a heal on the lowest member, then the MP heals, one cast at a time. Other members' HP comes from the party window (steps of 10%). Your own potions still come first. The game refuses a heal the worn weapon cannot cast. Party buffs come after the heals: each one goes to every member in view within the range who does not show it yet, yourself last. Leave \"Only these members\" empty for everyone, or list names (comma separated). A buff that needs another weapon than the one worn is not cast yet."]]],
     ["Item Mall", [
-      ["bool", "mall.on", "mall.on", "Buy potion bags and scroll packs"],
-      ["int", "mall.budgetSilk", "mall.budgetSilk", "Silk budget per run (0 = never buy)", { min: 0, max: 1000000 }],
-      ["bool", "mall.pet.on", "mall.pet.on", "Buy a pickup pet when there is none (88 silk) and keep it out"],
-      ...mall("reverse", "Reverse Return Scrolls"), ...mall("hp", "HP potion bags"), ...mall("mp", "MP potion bags"),
+      ["int", "mall.budgetSilk", "mall.budgetSilk", "Silk it may spend until you stop it (0 = buys nothing)", { min: 0, max: 1000000 }],
+      ["mallinfo"],
+      ...mall("reverse", "Buy Reverse Return Scrolls"),
+      ["bool", "mall.pet.on", "mall.pet.on", "Buy a pickup pet when there is none (500 silk since 2026-12-23, not 88) and keep it out"],
+      ["bool", "mall.on", "mall.on", "Main switch for the four below: potion bags and 20% scrolls"],
+      ...mall("hp", "HP potion bags"), ...mall("mp", "MP potion bags"),
       ...mall("damageInc", "20% damage scroll packs"), ...mall("damageAbs", "20% resistance scroll packs")]],
     ["Gold storage", [
       ["bool", "goldStorage.on", "goldStorage.on", "This is the storage character (stands in town, takes gold and, when set, items; never hunts)"],
@@ -1107,29 +1242,235 @@ function fields(v) {
   ];
   return LEVELING_UI || v?.leveling?.on ? list : list.filter(([name]) => name !== "Leveling");
 }
+// ───────────── Item Mall: what was spent and what a refill costs ─────────────
+const MALL_GOODS = { reverse: "Reverse Return Scrolls", hp: "HP potion bags", mp: "MP potion bags", damageInc: "20% damage scrolls", damageAbs: "20% resistance scrolls" };
+const MALL_FOUR = ["hp", "mp", "damageInc", "damageAbs"]; // the ones under the main switch
+const REVERSE_PACK = 11; // scrolls in one package
+// The prices any character last saw in the mall, kept on this PC ({good: silk}).
+function mallPrices(seen) {
+  let kept = {};
+  try { kept = JSON.parse(localStorage.getItem("mallprices")) || {}; } catch { /* none kept */ }
+  if (seen && Object.keys(seen).some(k => kept[k] !== seen[k])) { kept = { ...kept, ...seen }; try { localStorage.setItem("mallprices", JSON.stringify(kept)); } catch { /* shown all the same */ } }
+  return kept;
+}
+function mallInfo(v, a) {
+  const m = v.mall, now = a?.mall, prices = mallPrices(now?.prices), silk = n => `${fmt(n)} silk`, lines = [];
+  if (now) lines.push(`Spent since the start: <b>${silk(now.spent)}</b> of ${fmt(m.budgetSilk)}${now.silk != null ? ` · in the account: <b>${silk(now.silk)}</b>` : ""}`);
+  if (now?.note && a.running) lines.push(`<span class="warntext">${esc(now.note)}</span>`);
+  for (const k of ["reverse", ...MALL_FOUR]) {
+    if (!m[k].on || (k !== "reverse" && !m.on)) continue;
+    const p = prices[k];
+    if (p == null) { lines.push(`${MALL_GOODS[k]}: the price shows here once a character has opened the Item Mall to buy.`); continue; }
+    if (k !== "reverse") { lines.push(`${MALL_GOODS[k]}: ${silk(p)} per package`); continue; }
+    const top = Math.max(m[k].low + 1, m[k].target), packs = Math.ceil((top - m[k].low) / REVERSE_PACK);
+    lines.push(`${MALL_GOODS[k]}: ${silk(p)} for ${REVERSE_PACK} · from ${m[k].low} up to ${top}: <b>${silk(packs * p)}</b>`);
+  }
+  if (m.pet.on && prices.pet != null) lines.push(`Pickup pet: ${silk(prices.pet)}`);
+  return lines.join("<br>") || "Nothing bought yet: the silk spent and the prices show here.";
+}
+// The form is not drawn again by the snapshot; this text is.
+function refreshMallInfo() {
+  const box = $("mallinfo"), a = snap.accounts.find(x => x.id === settings.id);
+  if (!box || tab !== "settings" || !settings.view) return;
+  const text = mallInfo(settings.view, a);
+  if (box.dataset.text !== text) { box.innerHTML = text; box.dataset.text = text; }
+}
+setInterval(refreshMallInfo, 1000);
+
+// ───────────── What does not fit together in the settings ─────────────
+// [text, where: a setting's path, or the name of its box]
+function settingsWarnings(v) {
+  const out = [], warn = (text, where, title = "") => out.push([text, where, ROTATION_CLASSES.find(([, t]) => title === `Skill rotation, ${t}`)?.[0] || ""]);
+  if (v.goldStorage?.on) return out; // it only stands in town
+  const leveling = !!v.leveling?.on, ownSkills = !(leveling && v.leveling.skills), learned = settings.skills || [];
+  if (Object.values(v.hunt.classes).every(on => !on)) warn("No monster kind is ticked: it attacks nothing.", "Hunt");
+  // Skills
+  const lists = Object.entries(v.rotations || {});
+  if (ownSkills) {
+    if (!(v.rotations?.normal || []).length) warn(lists.some(([, l]) => l.length) ? "No skills for normal monsters: only the normal attack there." : "No skills in the rotation: it uses only the normal attack.", "Skill rotations");
+    if (learned.length) {
+      // Each list by itself, named, so that "Show" goes to the one meant. A buff switched off is left alone.
+      const boxes = [...ROTATION_CLASSES.map(([k, t]) => [`Skill rotation, ${t}`, "Skill rotations", v.rotations?.[k] || []]), ["Imbue", "Imbue", v.imbue?.id > 0 ? [v.imbue] : []],
+        ["Buffs", "Buffs", v.buffs || []], ["Party buffs", "Party heals and buffs", v.support?.enabled ? v.support.buffs || [] : []]];
+      for (const [title, box, list] of boxes) {
+        const used = list.filter(e => e.enabled !== false);
+        const missing = used.filter(e => !learnedOf(e) && !/\bBase\b|^Punch\b/.test(e.name || "")).map(e => imbueName(e.name || "") || `Skill ${e.id}`);
+        const weaker = used.filter(e => strongerMissing(e, list)).map(e => `${skillLabel(learnedOf(e))} → ${skillLabel(strongerMissing(e, list))}`);
+        if (missing.length) warn(`${title}: not learned by this character, so never used: ${missing.join(", ")}.`, box, title);
+        if (weaker.length) warn(`${title}: a stronger skill is learned: ${weaker.join(", ")}.`, box, title);
+      }
+    }
+  }
+  if (v.support?.enabled && !(v.support.buffs || []).length && ["heal", "group", "mpHeal", "mpGroup"].every(k => !(v.support[k].id > 0))) warn("“Heal and buff party members” is on, but no skill is chosen for it.", "Party heals and buffs");
+  // Potions and supplies
+  const m = v.mall, s = v.town.supplies, NAMES = { hp: "HP potions", mp: "MP potions", vigor: "Vigor potions", cure: "Cure pills" };
+  if (!v.potion.enabled) warn("Potions are switched off: it drinks none.", "potion.enabled");
+  else if (!v.potion.hp.on) warn("HP potions are off: it does not heal itself with them.", "potion.hp.on");
+  if (!leveling) {
+    const bought = Object.keys(NAMES).filter(k => s[k]?.on);
+    if (bought.length && !v.town.enabled) warn("Supplies are to be bought, but “Go to town” is off: it never goes shopping.", "potion.restock.town.enabled");
+    if (v.town.enabled && v.potion.enabled && v.potion.hp.on && !s.hp.on && !(m.on && m.hp.on && m.budgetSilk > 0)) warn("It drinks HP potions, but nothing buys new ones.", "potion.restock.hp.on");
+    for (const k of bought) if (s[k].target <= s[k].low) warn(`${NAMES[k]}: “up to” (${s[k].target}) must be higher than “when at or below” (${s[k].low}).`, `potion.restock.${k}.target`);
+  }
+  if (!v.pickup.enabled) warn("Picking up is switched off: all loot stays on the ground.", "filter");
+  // Party
+  if (v.party.joinMain && !v.party.mainName.trim()) warn("It is to join a leader's party, but no leader's name is set.", "party.mainName");
+  // Item Mall (a leveling character's limit and scrolls are leveling's own)
+  if (!leveling) {
+    const four = MALL_FOUR.filter(k => m[k].on), wants = [...(m.reverse.on ? ["reverse"] : []), ...(m.on ? four : [])], names = l => l.map(k => MALL_GOODS[k]).join(", ");
+    if ((wants.length || m.pet.on) && !(m.budgetSilk > 0)) warn(`Item Mall: ${[names(wants), m.pet.on ? "Pickup pet" : ""].filter(Boolean).join(", ")} ticked, but the silk limit is 0: nothing is bought.`, "mall.budgetSilk");
+    if (four.length && !m.on) warn(`Item Mall: ${names(four)} ticked, but their main switch is off: not bought.`, "mall.on");
+    if (!four.length && m.on) warn("Item Mall: the main switch is on, but none of the four below it is ticked: it does nothing.", "mall.on");
+    for (const k of wants) if (m[k].target <= m[k].low) warn(`Item Mall, ${MALL_GOODS[k]}: “up to” (${m[k].target}) must be higher than “when at or below” (${m[k].low}).`, `mall.${k}.target`);
+  }
+  return out;
+}
+function warningsBlock(v) {
+  const list = settingsWarnings(v);
+  return list.length ? `<div class="warnings" id="warnings"><b>⚠ ${list.length} ${list.length === 1 ? "thing" : "things"} to check</b>${list.map(([text, where, monsters]) => `<div><span>${esc(text)}</span><button data-warnto="${esc(where)}" data-monsters="${monsters}">Show</button></div>`).join("")}</div>` : "";
+}
+// "Show": to the setting, marked for a moment.
+function showWarned(where, monsters) {
+  if (monsters && monsters !== rotationClass) { rotationClass = monsters; drawSettings(); }
+  if (where === "filter") { document.querySelector("[data-tab=filter]").click(); return; }
+  if (settingsQuery) { settingsQuery = $("setsearch").value = ""; filterSettings(); }
+  const at = $("s-" + where.replace(/\W/g, "_"))?.closest(".f") || [...$("settings").querySelectorAll(".sgrid fieldset")].find(f => f.querySelector("legend")?.textContent === where);
+  if (!at) return;
+  at.scrollIntoView({ block: "center" });
+  at.classList.add("shown"); setTimeout(() => at.classList.remove("shown"), 2500);
+}
+
 // ───────────── Skill rotations and buffs (whole lists saved: macro.rotations.<class>, macro.buffs) ─────────────
 const ROTATION_CLASSES = [["normal", "Normal"], ["champion", "Champion"], ["giant", "Giant (and party giant)"], ["party", "Party"], ["elite", "Elite"], ["unique", "Unique (and titan)"]];
 let rotationClass = "normal";
 const skillName = (s, id) => s?.name || `Skill ${id}`;
+// ── the skills' icons, from the game's files ──
+const skillIcons = new Map(); // skill id → data URL, or null: it has none
+let iconsRetry = 0;
+const skillIcon = id => { const url = skillIcons.get(Number(id)); return `<img class="sicon" alt="" data-sicon="${Number(id) || 0}"${url ? ` src="${url}"` : ""}>`; };
+// ── a series: one skill in its tiers (Wizard Eartha Point A, B: the later letter is the stronger) ──
+// The files' names end in the tier and the level: "Spear Spin D 4", "Sword Chain E 1s 5".
+function skillSeries(name) {
+  const m = /^(.+) ([A-Z])((?: \d+s)?)(?: \d+)?$/.exec(name || "");
+  return m ? { name: m[1] + m[3], tier: m[2] } : { name: (name || "").replace(/ \d+$/, ""), tier: "" };
+}
+const strongerFirst = (a, b) => { const x = skillSeries(a.name), y = skillSeries(b.name); return x.name.localeCompare(y.name) || y.tier.localeCompare(x.tier) || b.level - a.level; };
+// The strongest learned skill of a learned skill's series. Only of the same use: some tiers are another
+// skill altogether (Lightning Gyeonggong A and C are running buffs, B and D teleports).
+const skillUse = s => [s.attack, s.buff, s.friend, s.area].map(x => x ? 1 : 0).join("");
+function strongestOf(skill) {
+  const of = skillSeries(skill.name).name, use = skillUse(skill);
+  return (settings.skills || []).filter(s => skillUse(s) === use && skillSeries(s.name).name === of).sort(strongerFirst)[0] || skill;
+}
+const skillLabel = s => `${imbueName(s.name.replace(/ \d+$/, ""))} (lv ${s.level})`;
+const isStrongest = s => Number(strongestOf(s).id) === Number(s.id);
+const BEST = '<span class="best" title="The last one of its series this character has learned">★ strongest</span>';
+const skillOption = (s, on) => `<option value="${esc(s.id)}" ${isStrongest(s) ? "" : 'class="weaker"'} ${on ? "selected" : ""}>${skillIcon(s.id)}${esc(skillLabel(s))}${isStrongest(s) ? BEST : ""}</option>`;
+// The learned skill a stored entry stands for.
+const learnedOf = e => (settings.skills || []).find(s => Number(e.group) ? Number(s.group) === Number(e.group) : Number(s.id) === Number(e.id));
+// The stronger learned skill of an entry's series, unless its list holds that one already (both on purpose).
+function strongerMissing(e, list) {
+  const own = learnedOf(e), top = own && strongestOf(own);
+  return top && top.id !== own.id && !list.some(x => learnedOf(x)?.id === top.id) ? top : null;
+}
+// Beside a chosen skill: the strongest of its series, or which learned one is stronger.
+function strengthNote(e, list) {
+  const own = learnedOf(e), top = strongerMissing(e, list);
+  return !own ? "" : isStrongest(own) ? BEST : top ? `<span class="stronger">stronger one learned: ${esc(skillLabel(top))}</span>` : "";
+}
+// An imbue by its element: the game's files call it "Lightning Gigongta C 9" (tier C, level 9).
+const IMBUE_NAME = /^(\w+) Gigongta (\w+)(?: \d+)?$/i;
+const imbueName = name => { const m = IMBUE_NAME.exec(name || ""); return m ? `${/cold/i.test(m[1]) ? "Ice" : m[1]} imbue ${m[2]}` : name; };
+const isImbue = s => s?.kind === "imbue" || IMBUE_NAME.test(s?.name || "");
+const SKILL_SELECT = "<button><selectedcontent></selectedcontent></button>";
+function showSkillIcons() {
+  // A list's chosen entry is a copy of its option, so it is among these images as well.
+  for (const img of $("settings").querySelectorAll("img[data-sicon]")) { const url = skillIcons.get(Number(img.dataset.sicon)); if (url && img.src !== url) img.src = url; }
+}
+async function loadSkillIcons() {
+  const ids = [...new Set([...$("settings").querySelectorAll("img[data-sicon]")].map(i => Number(i.dataset.sicon)))].filter(id => id && !skillIcons.has(id));
+  if (!ids.length || Date.now() < iconsRetry) return;
+  iconsRetry = Date.now() + 15000; // one round at a time; what fails is asked for again later
+  const parts = [];
+  for (let i = 0; i < ids.length; i += 5) parts.push(ids.slice(i, i + 5));
+  await Promise.all(parts.map(async part => {
+    try { for (const [id, url] of Object.entries(await invoke("skill_icons", { ids: part }))) skillIcons.set(Number(id), url); showSkillIcons(); }
+    catch { /* no icons: the names are there */ }
+  }));
+  if (ids.every(id => skillIcons.has(id))) { iconsRetry = 0; loadSkillIcons(); }
+  else setTimeout(loadSkillIcons, 15500);
+}
+// The learned skills come once the character is in the world: until then, what to wait for.
+const noSkillsYet = to => snap.accounts.find(a => a.id === settings.id)?.running ? "The learned skills appear here as soon as the character is in the world."
+  : `Start the character to ${to}: its learned skills come from the game.`;
+// The form is drawn once, often before the character is in the world: its skills are asked for again
+// while the tab is open, and drawn when they came or changed (one learned, one gone up a level).
+async function refreshSkills() {
+  const id = settings.id;
+  if (tab !== "settings" || !id || !settings.view || settings.view.readOnly || !snap.accounts.find(a => a.id === id)?.running) return;
+  let list;
+  try { list = (await invoke("skills", { id })) || []; } catch { return; }
+  // None: it is on its way into the world again; the ones known stay.
+  if (settings.id !== id || !list.length) return;
+  if (JSON.stringify(list) === JSON.stringify(settings.skills || [])) { settings.skillsKept = false; return; }
+  // Not under the user's hands: a field being typed in or a list being picked from waits.
+  const at = document.activeElement;
+  if (at && at.id !== "setsearch" && $("settings").contains(at) && at.matches("input:not([type=checkbox]), select, textarea")) return;
+  settings.skills = list;
+  keepSkills(id, list);
+  drawSettings();
+}
+// Every half second until they are there, then every 2 s.
+let skillsAsked = 0;
+setInterval(() => { if (Date.now() - skillsAsked > (settings.skills?.length && !settings.skillsKept ? 1900 : 0)) { skillsAsked = Date.now(); refreshSkills(); } }, 500);
+// The learned skills as last seen, kept on this PC: the lists are there at once, before the
+// character is in the world and while it is stopped.
+const skillsKey = id => { const a = snap.accounts.find(x => x.id === id); return `skills:${id}:${a?.character || a?.label || ""}`; };
+function keepSkills(id, list) { settings.skillsKept = false; try { localStorage.setItem(skillsKey(id), JSON.stringify(list)); } catch { /* not kept: they come from the game */ } }
+function keptSkills(id) { try { const l = JSON.parse(localStorage.getItem(skillsKey(id))); return Array.isArray(l) ? l : []; } catch { return []; } }
 function skillsBlock(v) {
   const learned = settings.skills || [], byGroup = new Map(learned.map(s => [Number(s.group), s]));
   const running = learned.length > 0;
   const rot = v.rotations?.[rotationClass] || [];
   const inRot = new Set(rot.map(r => Number(r.group))), inBuffs = new Set((v.buffs || []).map(b => Number(b.group)));
   const attacks = learned.filter(s => s.attack && !inRot.has(Number(s.group)));
-  const buffs = learned.filter(s => s.buff && !inBuffs.has(Number(s.group)));
-  const none = running || v.readOnly ? "" : `<div class="f hint">Start the character to add skills: its learned skills come from the game.</div>`;
-  const rows = rot.length ? rot.map((r, i) => `<div class="f"><label>${i + 1}. ${esc(r.name || skillName(byGroup.get(Number(r.group)), r.id))}</label>
+  const buffs = learned.filter(s => s.buff && !isImbue(s) && !inBuffs.has(Number(s.group)));
+  const none = running || v.readOnly ? "" : `<div class="f hint">${noSkillsYet("add skills")}</div>`;
+  const rows = rot.length ? rot.map((r, i) => `<div class="f"><label class="withicon">${skillIcon(r.id || byGroup.get(Number(r.group))?.id)}${i + 1}. ${esc(r.name || skillName(byGroup.get(Number(r.group)), r.id))}${strengthNote(r, rot)}</label>
       <span class="row3"><button data-rot="up" data-i="${i}" ${i ? "" : "disabled"}>↑</button><button data-rot="down" data-i="${i}" ${i < rot.length - 1 ? "" : "disabled"}>↓</button><button data-rot="del" data-i="${i}">✕</button></span></div>`).join("")
     : `<div class="f hint">No skills: ${rotationClass === "normal" ? "only the normal attack" : "falls back to the normal list"}.</div>`;
-  const buffRows = (v.buffs || []).length ? v.buffs.map((b, i) => `<div class="f"><label for="buff-${i}">${esc(b.name || skillName(byGroup.get(Number(b.group)), b.id))}</label>
+  const buffRows = (v.buffs || []).length ? v.buffs.map((b, i) => `<div class="f"><label class="withicon" for="buff-${i}">${skillIcon(b.id || byGroup.get(Number(b.group))?.id)}${esc(imbueName(b.name || skillName(byGroup.get(Number(b.group)), b.id)))}${strengthNote(b, v.buffs)}</label>
       <span class="row3"><input type="checkbox" id="buff-${i}" data-buff="toggle" data-i="${i}" ${b.enabled ? "checked" : ""}><button data-buff="del" data-i="${i}">✕</button></span></div>`).join("")
     : `<div class="f hint">No buffs.</div>`;
-  const picker = (list, attr) => list.length ? `<div class="f"><select id="${attr}-pick">${list.map(s => `<option value="${s.id}">${esc(s.name)} (lv ${s.level})</option>`).join("")}</select><button data-${attr}="add">Add</button></div>` : "";
+  const picker = (list, attr) => list.length ? `<div class="f"><select class="skills" id="${attr}-pick">${SKILL_SELECT}${list.sort(strongerFirst).map(s => skillOption(s)).join("")}</select><button data-${attr}="add">Add</button></div>` : "";
   return `<fieldset class="wide"><legend>Skill rotations</legend>
       <div class="f"><label for="rot-class">Monsters</label><select id="rot-class">${ROTATION_CLASSES.map(([k, t]) => `<option value="${k}" ${k === rotationClass ? "selected" : ""}>${t}</option>`).join("")}</select></div>
       ${rows}${picker(attacks, "rot")}${none}</fieldset>
+    ${imbueBlock(v, none)}
     <fieldset class="wide"><legend>Buffs</legend>${buffRows}${picker(buffs, "buff")}${none}</fieldset>`;
+}
+// The weapon imbue (macro.imbue): one, kept up while fighting. With a group the bot casts its highest learned level.
+function imbueBlock(v, none) {
+  const now = v.imbue || { id: 0, group: 0 }, learned = (settings.skills || []).filter(isImbue);
+  const chosen = s => now.id > 0 && (Number(now.group) ? Number(s.group) === Number(now.group) : Number(s.id) === Number(now.id));
+  const list = learned.sort(strongerFirst); // by element, the best tier first
+  const kept = now.id > 0 && !list.some(chosen) ? `<option value="${esc(now.id)}" selected>${skillIcon(now.id)}${esc(imbueName(now.name) || `Skill ${now.id}`)}</option>` : "";
+  const leveling = v.leveling?.on && v.leveling?.skills;
+  const hint = leveling ? "Leveling chooses the skills of this character, the imbue too." : (settings.skills || []).length && !list.length ? "This character has learned no imbue." : "Cast before the attack and renewed while fighting.";
+  return `<fieldset class="wide"><legend>Imbue</legend><div class="f"><label for="imbue-pick">Weapon imbue</label><select class="skills" id="imbue-pick" ${leveling ? "disabled" : ""}>${SKILL_SELECT}<option value="0" ${now.id > 0 ? "" : "selected"}>None</option>${kept}${list.map(s => skillOption(s, chosen(s))).join("")}</select></div>
+    <div class="f hint">${hint}</div>${none.replace("add skills", "choose another imbue")}</fieldset>`;
+}
+async function saveImbue(id) {
+  const v = settings.view, s = (settings.skills || []).find(x => Number(x.id) === id);
+  if (id && !s) return drawSettings(); // the one already set
+  const edits = [["macro.imbue", { id, group: Number(s?.group || 0) }]];
+  if (id) {
+    edits.push(["macro.imbueBeforeAttack", true]);
+    // An imbue among the buffs would replace this one again and again.
+    const buffs = v.buffs || [], left = buffs.filter(b => !isImbue(b));
+    if (left.length < buffs.length) edits.push(["macro.buffs", left.map(b => ({ ...(b.entry || {}), id: Number(b.id), group: Number(b.group), enabled: !!b.enabled }))]);
+  }
+  await save(edits, `Imbue: ${s ? imbueName(s.name) : "none"}${edits.length > 2 ? " (taken out of the buffs)" : ""}`);
 }
 async function saveRotation(list, what) {
   await save([[`macro.rotations.${rotationClass}`, list.map(r => ({ id: Number(r.id), group: Number(r.group) }))]], `Skill rotations › ${rotationClass} › ${what}`);
@@ -1141,10 +1482,10 @@ function partyBuffsBlock(v) {
   const options = learned.filter(s => s.friend && s.buff && !have.has(Number(s.group)));
   const rows = list.length ? list.map((b, i) => {
     const name = b.name || skillName(byGroup.get(Number(b.group)), b.id);
-    return `<div class="f"><label for="pbuff-${i}">${esc(name)}</label><span class="row3"><input type="text" id="pbuff-${i}" data-pbuff="only" data-i="${i}" maxlength="200" placeholder="Only these members (empty = everyone)" title="Only these members: names, comma separated; empty = everyone" value="${esc(b.only || "")}"><button data-pbuff="del" data-i="${i}" title="Remove ${esc(name)}">✕</button></span></div>`;
+    return `<div class="f"><label class="withicon" for="pbuff-${i}">${skillIcon(b.id || byGroup.get(Number(b.group))?.id)}${esc(name)}${strengthNote(b, list)}</label><span class="row3"><input type="text" id="pbuff-${i}" data-pbuff="only" data-i="${i}" maxlength="200" placeholder="Only these members (empty = everyone)" title="Only these members: names, comma separated; empty = everyone" value="${esc(b.only || "")}"><button data-pbuff="del" data-i="${i}" title="Remove ${esc(name)}">✕</button></span></div>`;
   }).join("") : `<div class="f hint">No party buffs.</div>`;
-  const add = options.length ? `<div class="f"><select id="pbuff-pick" aria-label="Party buff to add">${options.map(s => `<option value="${s.id}">${esc(s.name)} (lv ${s.level})</option>`).join("")}</select><button data-pbuff="add">Add buff</button></div>`
-    : (learned.length || v.readOnly ? "" : `<div class="f hint">Start the character to add party buffs: its learned skills come from the game.</div>`);
+  const add = options.length ? `<div class="f"><select class="skills" id="pbuff-pick" aria-label="Party buff to add">${SKILL_SELECT}${options.sort(strongerFirst).map(s => skillOption(s)).join("")}</select><button data-pbuff="add">Add buff</button></div>`
+    : (learned.length || v.readOnly ? "" : `<div class="f hint">${noSkillsYet("add party buffs")}</div>`);
   return `<div class="f hint"><b>Party buffs</b> (cast on members who lack them)</div>${rows}${add}`;
 }
 async function savePartyBuffs(list, what) {
@@ -1193,9 +1534,51 @@ async function skillClick(t) {
     if (t.dataset.buff === "del") { const [b] = list.splice(i, 1); return saveBuffs(list, `removed ${v.buffs[i].name || b.id}`); }
   }
 }
+// The party settings as one choice: joins one leader's party, leads one, or neither.
+const partyRole = v => v.party.joinMain ? "member" : v.party.invite || v.party.autoRecruit || v.party.autoAcceptMatching ? "leader" : "none";
+function savePartyRole(role) {
+  const v = settings.view, lead = role === "leader";
+  const edits = [["party.joinMain", role === "member"], ["party.invite", lead], ["party.autoRecruit", lead], ["party.autoAcceptMatching", lead]];
+  if (lead && !v.party.title) {
+    const a = snap.accounts.find(x => x.id === settings.id);
+    edits.push(["party.title", `Party of ${a?.me?.name || a?.character || a?.label || "nixbot"}`.slice(0, 50)]);
+  }
+  return save(edits, `Party › ${{ none: "no party", member: "joins a party", leader: "party leader" }[role]}`);
+}
+// The deck's own characters among those the leader invites.
+function ownInvited(v, a) {
+  const names = String(v.party.inviteNames || "").toLowerCase().split(/[,;\n]/).map(x => x.trim()).filter(Boolean), me = (a?.me?.name || a?.character || "").toLowerCase();
+  return snap.accounts.filter(x => x.id !== settings.id && !x.remote && x.character && x.character.toLowerCase() !== me && names.includes(x.character.toLowerCase()));
+}
+// They get "Joins a leader's party" with this leader: they join by the board, from anywhere.
+async function joinThisLeader() {
+  const a = snap.accounts.find(x => x.id === settings.id), leader = a?.me?.name || a?.character, who = ownInvited(settings.view, a);
+  if (!leader || !who.length) return;
+  const done = [], bad = [];
+  for (const x of who) {
+    try { await invoke("profile_edit", { id: x.id, edits: [["party.joinMain", true], ["party.mainName", leader], ["party.invite", false], ["party.autoRecruit", false], ["party.autoAcceptMatching", false]] }); done.push(x.character); delete partOf[x.id]; }
+    catch (err) { bad.push(`${x.character}: ${err}`); }
+  }
+  // The leader has to be on the board for that.
+  if (done.length) await save([["party.autoRecruit", true], ["party.autoAcceptMatching", true]], `${done.join(", ")} now join${done.length === 1 ? "s" : ""} the party of ${leader}`);
+  if (bad.length) { settings.status = `Not set: ${bad.join(" · ")}`; settings.ok = false; drawSettings(); }
+}
 function control([kind, path, vpath, label, o = {}], v, a) {
+  if (kind === "partyjoin") {
+    const own = ownInvited(v, a);
+    return own.length ? `<div class="f"><label>${esc(own.map(x => x.character).join(", "))}: your own</label><button data-partyjoin title="Sets them to join this leader's party by the party board">Let them join from anywhere</button></div>` : `<div class="f hint">The game refuses an invitation beyond 600 units. Your own characters named here can join from anywhere.</div>`;
+  }
+  if (kind === "partyrole") {
+    const now = partyRole(v);
+    return `<div class="f" data-words="party role leader member join invite names"><label for="partyrole">${esc(label)}</label><select id="partyrole">${[["none", "Takes part in no party"], ["member", "Joins a leader's party"], ["leader", "Is the party leader"]].map(([k, t]) => `<option value="${k}" ${k === now ? "selected" : ""}>${t}</option>`).join("")}</select></div>`;
+  }
   if (kind === "note") return `<div class="f hint">${esc(path)}</div>`;
+  if (kind === "loot") {
+    const who = get(v, vpath);
+    return `<div class="f"><label for="loot-${path}">${esc(label)}</label><select id="loot-${path}" data-loot="${path}">${[["off", "Leave"], ["pet", "Pickup pet"], ["character", "Character"]].map(([k, t]) => `<option value="${k}" ${k === who ? "selected" : ""}>${t}</option>`).join("")}</select></div>`;
+  }
   if (kind === "partybuffs") return partyBuffsBlock(v);
+  if (kind === "mallinfo") return `<div class="f hint" id="mallinfo">${mallInfo(v, a)}</div>`;
   if (kind === "center") {
     const c = v.hunt.center, here = a?.running && a.me && [a.me.region, a.me.x, a.me.z].every(n => Number.isFinite(Number(n)) && n !== null && n !== undefined);
     return `<div class="f"><label>Hunt center<br><span class="hint">${c ? `region 0x${Number(c.regionId).toString(16)} · x ${Math.round(c.x)} · z ${Math.round(c.z)}` : "not set (hunts where it stands)"}</span></label>
@@ -1204,10 +1587,10 @@ function control([kind, path, vpath, label, o = {}], v, a) {
   const value = o.value ?? (vpath ? get(v, vpath) : undefined), id = "s-" + String(path).replace(/\W/g, "_");
   if (kind === "skill") {
     // A learned skill (per group the best level), or the stored one while the character is not running.
-    const list = (settings.skills || []).filter(s => s[o.pick]), cur = Number(value?.id) || 0;
-    const opts = [[0, "None"], ...list.map(s => [s.id, `${s.name} (lv ${s.level})`])];
+    const list = (settings.skills || []).filter(s => s[o.pick]).sort(strongerFirst), cur = Number(value?.id) || 0;
+    const opts = [[0, "None"], ...list.map(s => [s.id, `${skillLabel(s)}${isStrongest(s) ? " ★ strongest" : ""}`])];
     if (cur && !list.some(s => Number(s.id) === cur)) opts.push([cur, value?.name || `Skill ${cur}`]);
-    return `<div class="f"><label for="${id}">${esc(label)}</label><select id="${id}" data-skill="${esc(path)}" data-label="${esc(label)}">${opts.map(([k, t]) => `<option value="${esc(k)}" ${Number(k) === cur ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></div>`;
+    return `<div class="f"><label for="${id}">${esc(label)}</label><select class="skills" id="${id}" data-skill="${esc(path)}" data-label="${esc(label)}">${SKILL_SELECT}${opts.map(([k, t]) => `<option value="${esc(k)}" ${Number(k) === cur ? "selected" : ""}>${k ? skillIcon(k) : ""}${esc(t)}</option>`).join("")}</select></div>`;
   }
   const attrs = `id="${id}" data-path="${esc(path)}" data-kind="${kind}" ${o.number ? "data-number" : ""} ${o.min != null ? `min="${o.min}" max="${o.max}"` : ""} ${o.max && kind === "text" ? `maxlength="${o.max}"` : ""}`;
   const input = kind === "bool" ? `<input type="checkbox" ${attrs} ${value ? "checked" : ""}>`
@@ -1216,21 +1599,84 @@ function control([kind, path, vpath, label, o = {}], v, a) {
     : `<input type="text" ${attrs} value="${esc(value)}">`;
   return `<div class="f"><label for="${id}">${esc(label)}</label>${input}</div>`;
 }
+// ── the search over the settings ──
+let settingsQuery = "";
+// The page is English; these German words find the same rows.
+const GERMAN = { "trank tränke heiltrank": "potion", "leben": "hp", "mana": "mp", "jagd jagen": "hunt", "umkreis radius reichweite": "radius range", "tod sterben tot": "death dead", "wiederbeleben auferstehung": "revive resurrect",
+  "stadt": "town", "lager bank": "storage", "verkaufen": "sell", "kaufen einkaufen": "buy", "reparieren": "repair", "pfeile bolzen": "arrow bolt ammo", "gruppe": "party", "einladen einladung": "invite", "beitreten": "join", "anführer leiter": "leader",
+  "fähigkeit fähigkeiten": "skill", "angriff angreifen": "attack", "heilen heilung": "heal", "gegner": "monster", "stufe": "level", "pferd reittier": "horse mount transport", "haustier": "pet", "rucksack tasche inventar": "bag slot inventory", "teleporter": "teleport", "titel": "title", "aufheben sammeln beute": "pick loot drop", "namen": "name", "teilen": "share", "erfahrung": "exp xp" };
+const GERMAN_LIST = Object.entries(GERMAN).flatMap(([de, en]) => de.split(" ").map(w => [w, en.split(" ")]));
+// Each word typed, as the words that count for it. A German word counts from its third letter on.
+const searchWords = q => q.trim().toLowerCase().split(/\s+/).filter(Boolean).map(w => [w, ...GERMAN_LIST.filter(([de]) => w.length > 2 && de.startsWith(w)).flatMap(([, en]) => en)]);
+const hitBy = (text, words) => { const t = text.toLowerCase(); return words.every(any => any.some(w => t.includes(w))); };
+// What a row says: its label and what is chosen or typed, not every choice of a list.
+function rowText(row) {
+  if (row.classList.contains("hint")) return ""; // an explanation is no setting
+  const own = row.cloneNode(true);
+  own.querySelectorAll("select, option").forEach(n => n.remove());
+  return own.textContent + " " + (row.dataset.words || "") + " " + [...row.querySelectorAll("select, input[type=text]")].map(n => n.tagName === "SELECT" ? n.selectedOptions[0]?.textContent || "" : n.value).join(" ");
+}
+function filterSettings() {
+  const grid = $("settings").querySelector(".sgrid"), info = $("setinfo");
+  if (!grid || !info) return;
+  const words = searchWords(settingsQuery);
+  let found = 0;
+  for (const box of grid.children) {
+    const name = box.querySelector("legend")?.textContent || "", rows = [...box.children].filter(n => n.tagName !== "LEGEND");
+    const whole = !words.length || hitBy(name, words);
+    // A row that begins with "…" belongs to the row above it: they show together.
+    const groups = [];
+    for (const row of rows) { if (groups.length && row.textContent.trim().startsWith("…")) groups.at(-1).push(row); else groups.push([row]); }
+    let shown = 0;
+    for (const group of groups) {
+      const on = whole || hitBy(`${name} ${group.map(rowText).join(" ")}`, words);
+      group.forEach(row => row.classList.toggle("nohit", !on));
+      if (on) shown += group.length;
+    }
+    box.classList.toggle("nohit", !shown && !whole);
+    found += shown;
+  }
+  const other = words.length && settings.view?.pickup ? pickupFields().flatMap(([name, list]) => list.filter(x => x[0] !== "note" && hitBy(`${name} ${x[3]} loot drop`, words))).length : 0;
+  info.innerHTML = !words.length ? "" : (found ? `${found} ${found === 1 ? "setting" : "settings"}` : other ? "Nothing here." : "Nothing found.")
+    + (other ? ` <button data-tofilter>${other} more in Item filter</button>` : "");
+  $("setclear").hidden = !words.length;
+}
 function drawSettings() {
+  const typed = document.activeElement?.id === "setsearch" ? $("setsearch").selectionStart : null;
+  drawSettingsPage();
+  filterSettings();
+  loadSkillIcons();
+  if (typed != null && $("setsearch")) { $("setsearch").focus(); $("setsearch").setSelectionRange(typed, typed); }
+}
+function drawSettingsPage() {
+  drawFilter();
   const a = snap.accounts.find(x => x.id === settings.id), v = settings.view;
   const status = `<div class="status ${settings.ok ? "ok" : "bad"}">${esc(settings.status)}</div>`;
-  const tools = `<div class="tools"><button data-import>Import bot-lean backup…</button>${v ? `<button data-copy>Copy to other characters…</button><button data-copy="filter" title="Only what to pick up (kinds, SoX, include and exclude, item rules) to other characters; their spot, skills and potions stay">Copy item filter…</button>` : ""}
+  const tools = `<div class="tools"><button data-import>Import bot-lean backup…</button>${v ? `<button data-copy>Copy settings to…</button><button data-copy="filter" title="Only what to pick up (kinds, SoX, include and exclude, item rules) to other characters; their spot, skills and potions stay">Copy item filter…</button>` : ""}
     <input type="file" id="importfile" accept=".json,application/json" hidden></div>`;
-  if (!v) { $("settings").innerHTML = tools + status; return; }
+  if (!v) {
+    const none = /^No settings for /.test(settings.status), other = snap.accounts.some(x => x.character && x.id !== settings.id);
+    $("settings").innerHTML = none ? `<div class="newset"><b>${esc(a?.character || a?.label || "This character")} has no settings yet</b>
+      <div><button class="primary" data-newset>Create new settings</button><span class="hint">Hunts where it stands, drinks and buys potions, picks up gold, SoX gear and elixirs. You choose the skills and the rest after that.</span></div>
+      ${other ? `<div><button data-newcopy>Copy from another character…</button><span class="hint">Everything as another character has it.</span></div>` : ""}
+      <div><button data-import>Import bot-lean backup…</button><span class="hint">A backup file of the browser bot.</span></div>
+      <input type="file" id="importfile" accept=".json,application/json" hidden></div>` : tools + status;
+    return;
+  }
   // A character on the server: its settings there, every control off (they are changed at home, after Bring back).
   const grid = `<div class="sgrid">` + fields(v).map(([name, list]) =>
     `<fieldset><legend>${esc(name)}</legend>${list.map(f => control(f, v, a)).join("")}</fieldset>`).join("") + skillsBlock(v) + `</div>`;
-  $("settings").innerHTML = v.readOnly ? status + `<fieldset disabled style="border:0;padding:0;margin:0;min-width:0">${grid}</fieldset>` : tools + status + grid;
+  const search = `<div class="setsearch"><input type="text" id="setsearch" placeholder="Search the settings, e.g. potion, party, town (Ctrl+F)" aria-label="Search the settings" value="${esc(settingsQuery)}"><button id="setclear" hidden>Clear</button><span id="setinfo"></span></div>`;
+  $("settings").innerHTML = search + (v.readOnly ? status + `<fieldset disabled style="border:0;padding:0;margin:0;min-width:0">${grid}</fieldset>` : tools + status + warningsBlock(v) + grid);
 }
 async function loadSettings(id) {
   settings = { id, view: null, status: "Loading…", ok: true, remote: snap.accounts.find(x => x.id === id)?.remote || "" };
   drawSettings();
-  try { settings.skills = (await invoke("skills", { id })) || []; } catch { settings.skills = []; }
+  let learned = [];
+  try { learned = (await invoke("skills", { id })) || []; } catch { /* the kept ones */ }
+  if (settings.id !== id) return; // another character was picked meanwhile
+  settings.skills = learned.length ? learned : keptSkills(id);
+  if (learned.length) keepSkills(id, learned); else settings.skillsKept = true;
   try {
     settings.view = await invoke("profile_view", { id });
     settings.status = settings.view?.readOnly ? `Read only: it runs on ${settings.view.remote}, with these settings. Bring it back to change them.`
@@ -1260,9 +1706,21 @@ $("settings").addEventListener("click", e => {
   if (t) skillClick(t);
   const pb = e.target.closest("button[data-pbuff]");
   if (pb) partyBuffClick(pb);
+  if (e.target.closest("[data-partyjoin]")) joinThisLeader();
+  const wt = e.target.closest("[data-warnto]");
+  if (wt) showWarned(wt.dataset.warnto, wt.dataset.monsters);
   if (e.target.closest("[data-import]")) $("importfile").click();
+  if (e.target.closest("[data-newset]")) newSettings();
+  if (e.target.closest("[data-newcopy]")) openCopy(snap.accounts.find(x => x.character && x.id !== settings.id).id, false, [settings.id]);
   if (e.target.closest("[data-copy]")) openCopy(settings.id, e.target.closest("[data-copy]").dataset.copy === "filter");
 });
+async function newSettings() {
+  try {
+    settings.view = await invoke("profile_new", { id: settings.id });
+    settings.status = `New settings created${snap.accounts.find(x => x.id === settings.id)?.running ? " · the running bot uses them now" : ""}`; settings.ok = true;
+  } catch (err) { settings.status = `Not created: ${err}`; settings.ok = false; }
+  drawSettings();
+}
 // A bot-lean backup file ("Export full backup") becomes this character's settings.
 document.addEventListener("change", async e => {
   if (e.target.id !== "importfile" || !e.target.files?.[0]) return;
@@ -1273,6 +1731,198 @@ document.addEventListener("change", async e => {
     settings.status = `Imported ${file.name}${snap.accounts.find(x => x.id === settings.id)?.running ? " · the running bot uses it now" : ""}`; settings.ok = true;
   } catch (err) { settings.status = `Not imported: ${err}`; settings.ok = false; }
   drawSettings();
+});
+
+// ───────────── Item filter: what is picked up, the drops seen, and the rules for single items ─────────────
+const LOOT_KINDS = { gold: "Gold", potions: "Potions and cure pills", equipment: "Equipment", elixirs: "Elixirs", powders: "Lucky powders", magicStones: "Magic stones", attrStones: "Attribute stones", alchemy: "Other alchemy items", others: "Other items" };
+const SEALS = ["", "Star", "Moon", "Sun"];
+const ACTS = [["", "–"], ["store", "Store"], ["sell", "Sell"], ["keep", "Keep"]];
+let drops = { id: null, at: 0, rows: null }, items = { rows: null, error: "", busy: false, page: 0 };
+const ITEM_PAGE = 100;
+function pickupFields() {
+  return [["Picking up", [
+      ["bool", "hunt.pickup.enabled", "pickup.enabled", "Pick up drops"],
+      ["bool", "hunt.pickup.soxOnly", "pickup.soxOnly", "Equipment: only SoX (Star, Moon, Sun)"],
+      ["bool", "hunt.pickup.skipStar", "pickup.skipStar", "Equipment: leave Star gear"],
+      ["bool", "hunt.pickup.afterKillOnly", "pickup.afterKillOnly", "Character: finish the fight first"],
+      ["int", "hunt.pickup.radius", "pickup.radius", "Pickup radius (game units)", { min: 30, max: 1000 }],
+      ["select", "hunt.pickup.collector", "pickup.collector", "Who collects by default", { options: [["pet", "Pickup pet"], ["character", "Character"]] }],
+      ["text", "hunt.pickup.include", "pickup.include", "Always pick up (names, comma separated)", { max: 2000 }],
+      ["text", "hunt.pickup.exclude", "pickup.exclude", "Never pick up (names, comma separated)", { max: 2000 }]]],
+    ["Kinds of drops", [...Object.entries(LOOT_KINDS).map(([k, label]) => ["loot", k, `pickup.kinds.${k}`, label]),
+      ["note", "A rule for a single item (below) comes first, then the names, then these."]]]];
+}
+// Why a drop was picked up or left, in the player's words.
+function dropWhy(r) {
+  const kind = LOOT_KINDS[r.kind] || "This kind";
+  if (r.state !== "left") return { rule: "your rule for this item", included: "name under Always pick up", sox: "SoX gear", kind: `${kind}: on` }[r.why] || "";
+  return { off: "Pick up drops is off", unknown: "the game sent no data for this item", rule: "your rule for this item", excluded: "name under Never pick up", star: "Star gear is left",
+    sox: "not SoX (only SoX is on)", kind: `${kind}: off`, owner: "belongs to another player", noPet: "no pickup pet out", petFull: "the pet's bag is full", bagFull: "the bag is full", failed: "could not reach it, trying again later" }[r.why] || r.why;
+}
+const DROP_STATE = { picked: ["Picked up", "c-world"], waiting: ["Wanted", "c-busy"], gone: ["Missed", "c-fail"], left: ["Left", "c-"] };
+// ── quick buttons: a click sets the rules of a whole group of items, another takes them off again ──
+const topGear = seal => i => i.kind === "equipment" && i.seal === seal && (i.degree === 10 || i.degree === 11);
+const QUICK = {
+  gold: { label: "Gold", does: "pick up" },
+  sun: { label: "10D + 11D Sun", does: "pick up and store", rule: { pick: "yes", act: "store" }, of: topGear(3) },
+  moon: { label: "10D + 11D Moon", does: "pick up and store", rule: { pick: "yes", act: "store" }, of: topGear(2) },
+  // Santa So-Ok takes both from the bag, so they are not put into the storage.
+  boxes: { label: "Jewel Boxes", does: "pick up and keep in the bag", rule: { pick: "yes", act: "keep" }, of: i => i.code === "ITEM_ETC_E050618_TREASUREBOX" },
+  flakes: { label: "Snow flakes", does: "pick up and keep in the bag", rule: { pick: "yes", act: "keep" }, of: i => i.code === "ITEM_ETC_E091216_SNOWFLAKE" } };
+const quickIds = q => (items.rows || []).filter(q.of).map(i => i.id);
+function quickOn(k) {
+  const q = QUICK[k], p = settings.view.pickup;
+  if (!p.enabled) return false;
+  if (k === "gold") return p.kinds.gold !== "off";
+  const ids = quickIds(q);
+  return ids.length > 0 && ids.every(id => ruleOf(id).pick === q.rule.pick && ruleOf(id).act === q.rule.act);
+}
+function drawQuick() {
+  const v = settings.view, box = $("quick");
+  if (!box || !v?.pickup) return;
+  const stores = ["sun", "moon"].some(quickOn) && !v.town.enabled;
+  put("quick", Object.entries(QUICK).map(([k, q]) => { const on = quickOn(k), n = q.of ? quickIds(q).length : 1;
+    return `<button data-quick="${k}" class="${on ? "quickon" : ""}" aria-pressed="${on}" ${n ? "" : "disabled"} title="${on ? "On. Click to take it off again" : `Click to ${q.does}`}${q.of && n ? ` (${fmt(n)} ${n === 1 ? "item" : "items"})` : ""}">${on ? "✓ " : ""}${q.label}<small>${q.does}</small></button>`; }).join("")
+    + (items.rows ? "" : `<span class="hint">${items.error ? "The item list did not load." : "Loading the item list…"}</span>`)
+    + (stores ? `<div class="warntext">Storing needs the town round: switch on “Go to town” in Bot settings.</div>` : ""));
+}
+function quickClick(k) {
+  const q = QUICK[k], on = !quickOn(k), start = on && !settings.view.pickup.enabled ? [["hunt.pickup.enabled", true]] : [];
+  const label = `${q.label}: ${on ? q.does : "off"}`;
+  if (k === "gold") return save([...start, ["hunt.pickup.gold", on]], label);
+  return setRules(quickIds(q), on ? q.rule : { pick: "", act: "" }, label, start);
+}
+const ruleOf = id => settings.view?.itemRules?.[id] || {};
+const hasWords = (text, words) => { const t = text.toLowerCase(); return words.every(w => t.includes(w)); };
+const wordsOf = id => $(id).value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+// Only what changed is drawn again: a table swapped under the mouse would lose the click.
+function put(id, html) { const n = $(id); if (n.drawn !== html) { n.drawn = html; n.innerHTML = html; } }
+// What happens to an item without a rule of its own, and why: loot_rules.rs `verdict`, in its order.
+function autoPick(i) {
+  const p = settings.view.pickup, name = i.name.toLowerCase();
+  const named = list => String(list || "").toLowerCase().split(/[,;\n]/).map(x => x.trim()).some(x => x && name.includes(x));
+  if (!p.enabled) return [false, "Pick up drops is off"];
+  if (named(p.exclude)) return [false, "its name is under Never pick up"];
+  if (i.kind === "equipment") {
+    if (p.skipStar && i.seal === 1) return [false, "Star gear is left"];
+    if (p.soxOnly) return i.seal > 0 ? [true, "SoX gear"] : [false, "only SoX gear is picked up"];
+  }
+  if (named(p.include)) return [true, "its name is under Always pick up"];
+  return [!!p.kinds?.[i.kind], `${LOOT_KINDS[i.kind] || "this kind"}: ${p.kinds?.[i.kind] ? "on" : "off"}`];
+}
+function pickButtons(item) {
+  const id = item.id;
+  if (settings.view?.readOnly || !settings.view) return "";
+  const pick = ruleOf(id).pick || "", [yes, why] = settings.view.pickup ? autoPick(item) : [null, ""];
+  const auto = yes == null ? "Auto" : `Auto: ${yes ? "yes" : "no"}`;
+  return `<span class="seg">${[["yes", "Always"], ["", auto], ["no", "Never"]].map(([v, t]) =>
+    `<button data-pick-item="${id}" data-v="${v}" class="${pick === v ? "on " + (v || "auto") : ""}" title="${v === "yes" ? "Always pick this item up" : v === "no" ? "Never pick this item up" : `No rule of its own: the switches above decide. Now: ${yes ? "picked up" : "left"} (${esc(why)})`}">${t}</button>`).join("")}</span>`;
+}
+async function loadDrops(id) {
+  if (drops.id === id && Date.now() - drops.at < 1500) return;
+  if (drops.id !== id) { drops.rows = null; }
+  drops.id = id; drops.at = Date.now();
+  let rows = null;
+  try { rows = await invoke("drops", { id }); } catch { /* shown as none */ }
+  if (drops.id !== id) return;
+  drops.rows = rows;
+  drawDrops();
+}
+function drawDrops() {
+  const a = snap.accounts.find(x => x.id === drops.id), rows = drops.rows;
+  if (!a) return;
+  if (!rows) { $("dropinfo").textContent = ""; return put("droptable", `<div class="f hint">${a.remote && !a.running ? "The server does not send its drops here." : "Drops show here once the character hunts."}</div>`); }
+  const show = $("dropshow").value, words = wordsOf("dropsearch");
+  const hit = rows.filter(r => (!show || (show === "left" ? r.state === "left" || r.state === "gone" : r.state === "picked")) && hasWords(`${r.name} ${SEALS[r.seal]} ${LOOT_KINDS[r.kind] || ""}`, words));
+  $("dropinfo").textContent = `${hit.length} of the last ${rows.length} drops · ${rows.filter(r => r.state === "picked").length} picked up · ${rows.filter(r => r.state === "left").length} left`;
+  put("droptable", hit.length ? `<table class="stats"><thead><tr><th>Time</th><th>Item</th><th>Seal</th><th>Result</th><th>Why</th><th>From now on</th></tr></thead><tbody>${hit.map(r => {
+    const [text, cls] = DROP_STATE[r.state] || [r.state, "c-"];
+    return `<tr><td class="muted">${new Date(r.at).toLocaleTimeString()}</td><td>${esc(r.name)}${r.gold ? ` <span class="muted">${fmt(r.gold)}</span>` : ""}</td><td>${SEALS[r.seal] || ""}</td><td class="${cls}">${esc(text)}</td><td class="muted">${esc(dropWhy(r))}</td><td>${pickButtons(r)}</td></tr>`;
+  }).join("")}</tbody></table>` : `<div class="f hint">${rows.length ? "Nothing matches." : "No drops seen yet."}</div>`);
+}
+async function loadItems() {
+  if (items.rows || items.busy) return;
+  items.busy = true; items.error = "";
+  drawItems();
+  try { items.rows = (await invoke("item_catalog")).map(([id, name, code, kind, seal, degree]) => ({ id, name, code, kind, seal, degree, text: `${name} ${code} ${id} ${SEALS[seal]}`.toLowerCase() })); }
+  catch (err) { items.error = String(err); }
+  items.busy = false;
+  drawItems();
+}
+function shownItems() {
+  const words = wordsOf("itemsearch"), kind = $("itemkind").value, seal = $("itemseal").value, degree = Number($("itemdegree").value), race = $("itemrace").value, ruled = $("itemruled").checked;
+  const rules = settings.view?.itemRules || {};
+  return (items.rows || []).filter(i => (!kind || i.kind === kind) && (!seal || (seal === "any" ? i.seal > 0 : i.seal === Number(seal))) && (!degree || i.degree === degree)
+    && (!race || i.code.startsWith(`ITEM_${race}_`)) && (!ruled || rules[i.id]) && words.every(w => i.text.includes(w)));
+}
+function drawItems() {
+  drawQuick();
+  if (!items.rows) {
+    $("iteminfo").textContent = "";
+    return put("itemtable", `<div class="f hint">${items.busy ? "Loading the game's item list…" : `The item list could not be loaded: ${esc(items.error)} <button data-itemsagain>Try again</button>`}</div>`);
+  }
+  const list = shownItems(), pages = Math.max(1, Math.ceil(list.length / ITEM_PAGE)), off = !settings.view || settings.view.readOnly;
+  items.page = Math.min(items.page, pages - 1);
+  $("iteminfo").textContent = `${fmt(list.length)} items · ${Object.keys(settings.view?.itemRules || {}).length} with a rule`;
+  document.querySelectorAll("#itembulk button").forEach(b => b.disabled = off || !list.length);
+  put("itemtable", `<table class="stats"><thead><tr><th>Item</th><th>Kind</th><th class="num">Degree</th><th>Seal</th><th>Pick up</th><th>In town</th></tr></thead><tbody>${
+    list.slice(items.page * ITEM_PAGE, (items.page + 1) * ITEM_PAGE).map(i => { const act = ruleOf(i.id).act || ""; return `<tr><td title="${esc(i.code)} · #${i.id}">${esc(i.name)}</td><td class="muted">${LOOT_KINDS[i.kind] || ""}</td><td class="num">${i.degree || ""}</td><td>${SEALS[i.seal] || ""}</td><td>${pickButtons(i)}</td><td><select data-act-item="${i.id}" aria-label="In town: ${esc(i.name)}" ${off ? "disabled" : ""}>${[...ACTS, ...(act === "drop" ? [["drop", "Never pick up (old rule)"]] : [])].map(([v, t]) => `<option value="${v}" ${v === act ? "selected" : ""}>${t}</option>`).join("")}</select></td></tr>`; }).join("")
+    || `<tr><td colspan="6" class="empty">No item matches.</td></tr>`}</tbody></table>
+    <div class="tools"><button data-itempage="-1" ${items.page ? "" : "disabled"}>‹ Previous</button><span class="hint" style="align-self:center">Page ${items.page + 1} of ${pages}</span><button data-itempage="1" ${items.page < pages - 1 ? "" : "disabled"}>Next ›</button></div>`);
+}
+// The switches part, drawn on load and after a save (never by the snapshot: it would steal the focus).
+function drawFilter() {
+  const v = settings.view, a = snap.accounts.find(x => x.id === settings.id);
+  const status = `<div class="status ${settings.ok ? "ok" : "bad"}">${esc(settings.status)}</div>`;
+  $("filtertop").innerHTML = (v && !v.readOnly ? `<div class="tools"><button data-copy="filter" title="These switches and rules to other characters; their spot, skills and potions stay">Copy item filter…</button></div>` : "") + status
+    + (v?.pickup ? `<fieldset class="block" ${v.readOnly ? "disabled" : ""}><legend>Quick buttons</legend><div id="quick" class="quick"></div></fieldset><fieldset class="plain" ${v.readOnly ? "disabled" : ""}><div class="sgrid">${pickupFields().map(([name, list]) => `<fieldset><legend>${esc(name)}</legend>${list.map(f => control(f, v, a)).join("")}</fieldset>`).join("")}</div></fieldset>` : "");
+  drawDrops();
+  drawItems();
+}
+// Rules are saved as one list: one save after the other, each on the list the last one left.
+let ruleSaves = Promise.resolve();
+function setRules(ids, change, label, more = []) {
+  const id = settings.id;
+  ruleSaves = ruleSaves.then(async () => {
+    if (settings.id !== id || !settings.view || settings.view.readOnly) return;
+    const rules = { ...settings.view.itemRules };
+    for (const i of ids) {
+      const r = { ...rules[i], ...change };
+      for (const k of Object.keys(r)) if (!r[k]) delete r[k];
+      if (Object.keys(r).length) rules[i] = r; else delete rules[i];
+    }
+    await save([...more, ["items.rules", rules]], label);
+  });
+  return ruleSaves;
+}
+const itemName = id => items.rows?.find(i => i.id === id)?.name || drops.rows?.find(r => r.id === id)?.name || `item ${id}`;
+$("filterview").addEventListener("click", async e => {
+  const t = e.target.closest("button");
+  if (!t) return;
+  if (t.dataset.pickItem) { const id = Number(t.dataset.pickItem), v = t.dataset.v; setRules([id], { pick: v }, `${itemName(id)}: ${v === "yes" ? "always pick up" : v === "no" ? "never pick up" : "the switches decide"}`); }
+  if (t.dataset.quick) quickClick(t.dataset.quick);
+  if (t.dataset.itempage) { items.page += Number(t.dataset.itempage); drawItems(); }
+  if (t.hasAttribute("data-itemsagain")) loadItems();
+  if (t.hasAttribute("data-copy")) openCopy(settings.id, true);
+  if (t.dataset.bulk) {
+    const list = shownItems().map(i => i.id), change = { yes: { pick: "yes" }, no: { pick: "no" }, auto: { pick: "" }, clear: { pick: "", act: "" } }[t.dataset.bulk];
+    if (list.length && await ask(`${t.textContent.trim()}: change the rule of all ${fmt(list.length)} items found?`)) setRules(list, change, `${fmt(list.length)} items: ${t.textContent.trim()}`);
+  }
+});
+$("filterview").addEventListener("change", e => {
+  const t = e.target;
+  if (t.dataset.actItem) { const id = Number(t.dataset.actItem); setRules([id], { act: t.value }, `${itemName(id)}: ${t.selectedOptions[0].textContent}`); return; }
+  if (t.dataset.loot) {
+    const k = t.dataset.loot, v = t.value;
+    save(v === "off" ? [[`hunt.pickup.${k}`, false]] : [[`hunt.pickup.${k}`, true], [`hunt.pickup.by.${k}`, v]], `${LOOT_KINDS[k]}: ${t.selectedOptions[0].textContent}`);
+    return;
+  }
+  if (t.id === "dropshow") drawDrops();
+  if (t.closest("#itemtools")) { items.page = 0; drawItems(); }
+});
+$("filterview").addEventListener("input", e => {
+  if (e.target.id === "dropsearch") drawDrops();
+  if (e.target.id === "itemsearch") { items.page = 0; drawItems(); }
 });
 
 // ───────────── Dialogs: account add/edit/remove, copy settings ─────────────
@@ -1346,11 +1996,17 @@ async function openBugReport() {
 }
 
 async function openUpdates() {
-  const u = await invoke("update_info");
+  const u = await invoke("update_info"), st = await invoke("start_settings");
   $("modalbox").innerHTML = `<h3>About &amp; Updates</h3>
     <div class="hint" style="font-size:12px;margin-bottom:8px">This is NIX Deck ${esc(u.version)}${u.releaseBuild ? "" : ", built from source (it only tells you about new releases)"}.<br>${esc(u.line || "")}</div>
     <div class="f"><label for="up-check">Look for new versions (GitHub, once a day)</label><input type="checkbox" id="up-check" ${u.check ? "checked" : ""}></div>
     <div class="f"><label for="up-auto">Install them by themselves, a day after release</label><input type="checkbox" id="up-auto" ${u.auto ? "checked" : ""}></div>
+    <div class="f"><label for="up-win">Open with Windows${st.canRegister ? "" : " (not in a test folder)"}</label><input type="checkbox" id="up-win" ${st.withWindows ? "checked" : ""} ${st.canRegister ? "" : "disabled"}></div>
+    <div class="f"><label for="up-all">Start all characters when the program opens</label><input type="checkbox" id="up-all" ${st.startAll ? "checked" : ""}></div>
+    <div class="f"><label for="up-net">Start the characters again when the internet was gone</label><input type="checkbox" id="up-net" ${st.outage.on ? "checked" : ""}></div>
+    ${[["after", "… first start when it is gone for (minutes)"], ["second", "… not all back: again after (minutes)"], ["third", "… then again after (minutes)"], ["every", "… then every (minutes) until all are back"]].map(([k, t]) =>
+      `<div class="f"><label for="up-net-${k}">${t}</label><input type="number" id="up-net-${k}" min="1" max="720" step="1" value="${st.outage[k]}"></div>`).join("")}
+    <div class="f hint">Only characters that were running: those you stopped yourself stay out.</div>
     <div class="f"><label for="up-full" title="Back to bot, or Alt+Tab, leaves it; Esc stays the game's">Open the game window fullscreen</label><input type="checkbox" id="up-full" ${u.gameFullscreen ? "checked" : ""}></div>
     <div class="hint" style="font-size:11px;color:var(--muted);margin-top:8px">An update waits until no character is in town, trading or being played, takes the characters out of the world, restarts NIX Deck and starts them again.</div>
     <div id="gf" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border)"></div>
@@ -1720,22 +2376,38 @@ $("bugbtn").addEventListener("click", () => openBugReport().catch(tell));
 $("goldbtn").addEventListener("click", () => openGold().catch(tell));
 $("serverbtn").addEventListener("click", () => openServer().catch(tell));
 const COPY_HINT = {
-  all: "Each ticked character gets every setting (hunt spot, skills, potions, town, party, Item Mall), keeping only its own locked bag and pet slots.",
+  all: "Every setting goes over: hunting spot, skills, potions, town, party, Item Mall, item filter. Only locked bag slots and the return point are always the character's own. Running bots use it at once.",
   filter: "Each ticked character gets only the item filter: what to pick up (gold, potions, equipment…, SoX only, include and exclude) and the rules for single items. Its hunt spot, skills, potions and the rest stay as they are. Running bots use it at once.",
 };
-function openCopy(fromId, filterOnly = false) {
-  const from = snap.accounts.find(x => x.id === fromId);
-  const others = snap.accounts.filter(x => x.id !== fromId && x.character);
-  $("modalbox").innerHTML = `<h3>Copy bot settings</h3>
+const KEEP_TEXT = { spot: "its hunting spot", skills: "its skills, buffs and heals (another weapon or build)", party: "its part in the party (leader or member, names)" };
+const partOf = {}; // account → its part in a party, for the copy window
+function openCopy(fromId, filterOnly = false, ticked = [], kept = null) {
+  const all = snap.accounts.filter(x => x.character), from = all.find(x => x.id === fromId) || all[0];
+  if (all.length < 2) return tell("Copying needs two accounts with a character set.");
+  const name = x => `${x.character}${x.label && x.label !== x.character ? ` (${x.label})` : ""}${x.group ? " · " + x.group : ""}`;
+  const others = all.filter(x => x.id !== from.id && !x.remote);
+  // A leader copied to others would make them all leaders: their own part stays, unless unticked.
+  const keep = kept || (partOf[from.id] === "leader" ? ["party"] : []);
+  $("modalbox").innerHTML = `<h3>Copy settings from one character to others</h3>
+    <div class="f"><label for="cp-from"><b>From</b></label><select id="cp-from">${all.map(x => `<option value="${esc(x.id)}" ${x.id === from.id ? "selected" : ""}>${esc(name(x))}</option>`).join("")}</select></div>
     <div class="f"><label for="cp-what">Copy</label><select id="cp-what"><option value="all">Every setting</option><option value="filter"${filterOnly ? " selected" : ""}>Only the item filter</option></select></div>
-    <div class="f"><label>From <b>${esc(from?.label)}</b> ${esc(from?.character || "")}, overwrite the settings of (tick them):</label></div>
-    <div class="list">${others.map(x => `<div class="f"><label for="cp-${esc(x.id)}">${esc(x.label)} <span class="hint">${esc(x.character)}${x.group ? " · " + esc(x.group) : ""}</span></label><input type="checkbox" id="cp-${esc(x.id)}" data-cp="${esc(x.id)}" data-group="${esc(x.group || "")}"></div>`).join("") || '<div class="f hint">No other account has a character set.</div>'}</div>
-    <div class="row3"><button data-cpgroup="${esc(from?.group || "")}">Same group as source</button><button data-cpnone>Untick all</button><button data-cpall>Tick all</button></div>
+    <div class="f"><label><b>To</b> (their settings are overwritten)</label></div>
+    <div class="list">${others.map(x => `<div class="f"><label for="cp-${esc(x.id)}">${esc(name(x))}</label><input type="checkbox" id="cp-${esc(x.id)}" data-cp="${esc(x.id)}" data-group="${esc(x.group || "")}" ${ticked.includes(x.id) ? "checked" : ""}></div>`).join("")}</div>
+    <div class="row3"><button data-cpall>Tick all</button><button data-cpnone>Untick all</button>${from.group ? `<button data-cpgroup="${esc(from.group)}">Same group</button>` : ""}</div>
+    ${filterOnly ? "" : `<div class="f" style="margin-top:8px"><label>Each of them keeps:</label></div>${Object.entries(KEEP_TEXT).map(([k, t]) => `<div class="f"><label for="cp-keep-${k}">… ${t}</label><input type="checkbox" id="cp-keep-${k}" data-cpkeep="${k}" ${keep.includes(k) ? "checked" : ""}></div>`).join("")}`}
     <div class="hint" id="cp-hint" style="font-size:11px;color:var(--muted);margin-top:8px">${COPY_HINT[filterOnly ? "filter" : "all"]}</div>
     <div class="msg" id="cp-msg"></div>
-    <div class="actions"><button data-accancel>Cancel</button><button class="primary" data-cpgo="${esc(fromId)}">Copy</button></div>`;
+    <div class="actions"><button data-accancel>Cancel</button><button class="primary" data-cpgo>Copy</button></div>`;
   $("modal").hidden = false;
+  // Asked anew each time: it may have changed since.
+  invoke("profile_view", { id: from.id }).then(v => {
+    const part = partyRole(v), was = partOf[from.id];
+    partOf[from.id] = part;
+    if (part !== was && !kept && $("cp-from")?.value === from.id && $("cp-keep-party")) $("cp-keep-party").checked = part === "leader";
+  }).catch(() => {});
 }
+const copyTicks = () => [...document.querySelectorAll("[data-cp]:checked")].map(c => c.dataset.cp);
+const copyKeeps = () => [...document.querySelectorAll("[data-cpkeep]:checked")].map(c => c.dataset.cpkeep);
 $("modal").addEventListener("click", async e => {
   const t = e.target;
   if (t === $("modal") || t.closest("[data-accancel]")) return creating ? undefined : modal.close();
@@ -1764,7 +2436,8 @@ $("modal").addEventListener("click", async e => {
   }
   if (t.closest("[data-cpgroup]")) { const g = t.closest("[data-cpgroup]").dataset.cpgroup; document.querySelectorAll("[data-cp]").forEach(c => { if (c.dataset.group.trim().toLowerCase() === g.trim().toLowerCase()) c.checked = true; }); return; }
   if (t.closest("[data-upsave]")) {
-    try { await invoke("save_update_settings", { check: $("up-check").checked, auto: $("up-auto").checked, gameFullscreen: $("up-full").checked }); modal.close(); }
+    try { await invoke("save_update_settings", { check: $("up-check").checked, auto: $("up-auto").checked, gameFullscreen: $("up-full").checked }); await invoke("save_start_settings", { withWindows: $("up-win").checked, startAll: $("up-all").checked,
+      outage: { on: $("up-net").checked, ...Object.fromEntries(["after", "second", "third", "every"].map(k => [k, Math.round(Number($(`up-net-${k}`).value)) || null])) } }); modal.close(); }
     catch (err) { $("up-msg").textContent = String(err); }
     return;
   }
@@ -1853,17 +2526,28 @@ $("modal").addEventListener("click", async e => {
   if (t.closest("[data-cpall]")) { document.querySelectorAll("[data-cp]").forEach(c => c.checked = true); return; }
   const go = t.closest("[data-cpgo]");
   if (go) {
-    const to = [...document.querySelectorAll("[data-cp]:checked")].map(c => c.dataset.cp);
-    if (!to.length) { $("cp-msg").textContent = "Tick at least one account."; return; }
-    const itemFilterOnly = $("cp-what").value === "filter";
-    try { const n = await invoke("profile_copy", { from: go.dataset.cpgo, to, itemFilterOnly }); modal.close(); settings.status = `${itemFilterOnly ? "Item filter copied" : "Copied"} to ${n} character${n === 1 ? "" : "s"}`; settings.ok = true; drawSettings(); }
+    const to = copyTicks(), from = $("cp-from").value, itemFilterOnly = $("cp-what").value === "filter", keep = itemFilterOnly ? [] : copyKeeps();
+    if (!to.length) { $("cp-msg").textContent = "Tick at least one character under To."; return; }
+    try {
+      const n = await invoke("profile_copy", { from, to, itemFilterOnly, keep });
+      to.forEach(id => delete partOf[id]);
+      modal.close();
+      if (to.includes(settings.id)) await loadSettings(settings.id);
+      const who = snap.accounts.find(a => a.id === from)?.character || "";
+      const text = `${itemFilterOnly ? "Item filter" : "Settings"} of ${who} copied to ${n} character${n === 1 ? "" : "s"}`;
+      if (settings.view && ["settings", "filter"].includes(tab)) { settings.status = text; settings.ok = true; drawSettings(); } else tell(text);
+    }
     catch (err) { $("cp-msg").textContent = String(err); }
   }
 });
 $("modal").addEventListener("change", e => {
-  if (e.target.id === "cp-what") $("cp-hint").textContent = COPY_HINT[e.target.value];
+  // Another source starts with its own proposal of what to keep; the ticks under To stay.
+  if (e.target.id === "cp-from") openCopy(e.target.value, $("cp-what").value === "filter", copyTicks());
+  if (e.target.id === "cp-what") openCopy($("cp-from").value, e.target.value === "filter", copyTicks());
 });
-$("settings").addEventListener("change", e => {
+const settingChanged = e => {
+  if (e.target.id === "partyrole") { savePartyRole(e.target.value); return; }
+  if (e.target.id === "imbue-pick") { saveImbue(Number(e.target.value)); return; }
   if (e.target.id === "rot-class") { rotationClass = e.target.value; drawSettings(); return; }
   if (e.target.dataset.buff === "toggle") { skillClick(e.target); return; }
   if (e.target.dataset.pbuff === "only") { partyBuffClick(e.target); return; }
@@ -1884,7 +2568,21 @@ $("settings").addEventListener("change", e => {
     }
   }
   save([[t.dataset.path, value]], what(t));
+};
+$("settings").addEventListener("change", e => { if (e.target.id !== "setsearch") settingChanged(e); });
+$("settings").addEventListener("input", e => { if (e.target.id === "setsearch") { settingsQuery = e.target.value; filterSettings(); } });
+$("settings").addEventListener("click", e => {
+  if (e.target.id === "setclear") { settingsQuery = $("setsearch").value = ""; filterSettings(); $("setsearch").focus(); }
+  if (e.target.closest("[data-tofilter]")) document.querySelector("[data-tab=filter]").click();
 });
+document.addEventListener("keydown", e => {
+  if (!$("setsearch") || $("settings").hidden || !$("modal").hidden) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") { e.preventDefault(); $("setsearch").focus(); $("setsearch").select(); }
+  else if (e.key === "Escape" && e.target.id === "setsearch") $("setclear").click();
+});
+$("filterview").addEventListener("change", settingChanged);
+$("itemkind").insertAdjacentHTML("beforeend", Object.entries(LOOT_KINDS).map(([k, t]) => `<option value="${k}">${t}</option>`).join(""));
+$("itemdegree").insertAdjacentHTML("beforeend", Array.from({ length: 14 }, (_, d) => `<option value="${d + 1}">Degree ${d + 1}</option>`).join(""));
 
 document.addEventListener("click", async e => {
   if (e.target.closest("[data-addacct]")) { openAccount(null); return; }
@@ -1952,10 +2650,14 @@ async function startInTurn(ids) {
 }
 // Every character not running, as the list shows them: group by group, top to bottom (skipped as
 // in a group's Start all: no saved login, on a VPS, in a game window).
-$("startall").addEventListener("click", async () => {
+function startable() {
   const groups = new Map();
   for (const a of snap.accounts) { const k = ((a.group || "").trim() || "Accounts").toLowerCase(); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(a); }
   const ids = [...groups.values()].flat().filter(a => a.hasLogin && !a.remote && !a.running && !(snap.web || []).includes(a.id)).map(a => a.id);
+  return ids;
+}
+$("startall").addEventListener("click", async () => {
+  const ids = startable();
   if (!ids.length) return tell("Every character with a saved login is running already.");
   if (ids.length >= 30 && !await ask(`Start ${ids.length} characters? The server takes one login every 6 seconds, so the last one starts in about ${Math.ceil(ids.length * 6 / 60)} minutes.`)) return;
   startInTurn(ids);
@@ -1974,18 +2676,22 @@ if (tauri) {
       <div class="hint" style="font-size:11px;color:var(--muted);margin-top:8px">Close again to quit at once; characters still in the world are then cut off.</div>`;
     $("modal").hidden = false;
   });
-  invoke("snapshot").then(s => { snap = s; render(); });
+  invoke("snapshot").then(async s => {
+    snap = s; render();
+    // Every character starts with the program when that is switched on (About & Updates; startup.rs answers yes once).
+    if (await invoke("start_all_on_open")) startInTurn(startable());
+  });
 } else {
   // Browser preview: a sample snapshot.
   snap = { inWorld: 2, memory: { privateMB: 38.4 }, accounts: [
     { id: "1", label: "Mireva", group: "Hanlo", character: "Mireva", hasLogin: true, running: true, phase: "world", pingMs: 226, chatUnread: 3, chatUnreadGm: 1, deaths: 3, reconnects: 1, uptimeS: 4210, stats: { ms: 4012000, xp: 18450231, gold: 2340500, kills: 512, deaths: 3, potions: 288, items: 147, sox: 2 },
-      me: { name: "Mireva", level: 90, hp: "6605/8813", mp: "15011/24237", gold: 37434442, region: 23664, x: 220, z: 950 },
+      me: { name: "Mireva", level: 90, exp: 127793455, expNeed: 281672373, hp: "6605/8813", mp: "15011/24237", gold: 37434442, region: 23664, x: 220, z: 950 },
       monsters: [[23664, 300, 1000, 0], [23664, 150, 820, 1], [23664, 420, 1100, 0], [23664, 90, 1200, 16]],
       party: { inParty: true, leader: "Hanlo", lead: false, size: 7, cap: 8, down: 1, status: "in Hanlo's party",
-        members: [{ name: "Hanlo", level: 90, hp: 10, leader: true }, { name: "Mireva", level: 90, hp: 7 }, { name: "Yuxi", level: 90, hp: 0 }] },
+        members: [{ name: "Hanlo", level: 90, hp: 10, mp: 9, leader: true }, { name: "Mireva", level: 90, hp: 7, mp: 6 }, { name: "Yuxi", level: 90, hp: 0, mp: 0 }] },
       bot: { center: { region: 23664, x: 200, z: 900 }, radius: 600, status: "hunting · target Wing Tribe Attacker · kills 4 · loot 0 (pet 4) · pet ready: 140 empty slots", events: ["351s town: starting the round", "359s town: repair equipment", "364s town: buy 8 HP recovery potion (X-large)", "366s reverse return scroll to the last recall point"] } },
     { id: "2", label: "Hanlo", group: "Hanlo", character: "", hasLogin: true, running: true, phase: "world", pingMs: 231, deaths: 0, uptimeS: 610, stats: { ms: 540000, xp: 1203000, gold: -35000, kills: 61, deaths: 0, potions: 40, items: 12, sox: 0 },
-      me: { name: "Hanlo", level: 90, hp: "9176/9176", mp: "24734/24734", gold: 238281484, region: 23420, x: 1500, z: 300 },
+      me: { name: "Hanlo", level: 90, exp: 281672372, expNeed: 281672373, hp: "9176/9176", mp: "24734/24734", gold: 238281484, region: 23420, x: 1500, z: 300 },
       party: { inParty: true, leader: "Hanlo", lead: true, size: 7, cap: 8, down: 0, members: [] },
       bot: { status: "parked (walk stopped: no walkable route to the spot) · target - · kills 0 · loot 0 (pet 0)", events: [] } },
     { id: "5", label: "Tobin", group: "", character: "Tobin", hasLogin: true, running: true, phase: "world", pingMs: 259,
