@@ -240,7 +240,7 @@ pub fn is_chat(event: &str) -> bool {
     ["PM from ", "GM ", "chat: ", "sent "].iter().any(|p| {
         event.strip_prefix(p).is_some_and(|rest| {
             // "sent <channel>[ to <name>]: <text>": only chat starts so; other events may start with "sent".
-            *p != "sent " || ["Game", "General", "PM", "GM", "Party", "Guild", "Global", "Notice", "Stall", "Union", "#"].iter().any(|c| rest.starts_with(c) && rest.contains(": "))
+            *p != "sent " || ["Game", "All", "General", "PM", "GM", "Party", "Guild", "Global", "Notice", "Stall", "Union", "#"].iter().any(|c| rest.starts_with(c) && rest.contains(": "))
         })
     })
 }
@@ -340,7 +340,7 @@ mod tests {
 
     #[test]
     fn chat_is_known() {
-        for chat in ["PM from Someone: hi there", "GM Admin: no bots", "chat: hello", "sent Party: lets go", "sent PM to Someone: hey", "sent #12: x"] {
+        for chat in ["PM from Someone: hi there", "GM Admin: no bots", "chat: hello", "sent Party: lets go", "sent All: hi", "sent PM to Someone: hey", "sent #12: x"] {
             assert!(is_chat(chat), "{chat}");
         }
         for not in ["sent to town: bag full", "sent the pet home", "GMT", "chatting", "walked to the spot"] {

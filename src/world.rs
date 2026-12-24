@@ -255,7 +255,7 @@ pub struct Combat {
     pub return_points: u32,
 }
 
-/// One chat line (client chat.ts): channel 1 general, 2 whisper, 3 GM, 4 party, 5 guild, 6 global,
+/// One chat line (client chat.ts): channel 1 all, 2 whisper, 3 GM, 4 party, 5 guild, 6 global,
 /// 7 notice, 9 stall, 11 union; 0 is a line of the game's own (a refusal).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatLine {

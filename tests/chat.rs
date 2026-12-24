@@ -96,3 +96,25 @@ fn pms_alert_once_per_sender_and_gm_lines_each() {
     o.chat = vec![(7, 3, "".into(), "hi".into())];
     assert!(Monitor::default().check("a", "acc", false, &o, &off, t).post.is_empty());
 }
+
+/// All (channel 1): written without a target, its receipt shows the own line, and what others say
+/// is read whether the server sends it to those near (1, by gid) or to everyone (6, by name).
+#[tokio::test]
+async fn all_chat_is_written_and_read() {
+    assert_eq!(cmd::chat(1, "", "hi"), (0x7367, vec![1, 255, 2, 0, b'h', 0, b'i', 0]));
+    let r = RefView::new(refs::empty());
+    let mut w = world();
+    w.chat_pending = Some(ChatSent { channel: 1, target: String::new(), text: "hi".into(), at: Instant::now() });
+    // The own line sent to everyone is not shown twice.
+    w.apply(0x3667, &named(6, "hollowfern", "hi"), &r);
+    w.apply(0xB367, &[1, 1, 255], &r);
+    w.apply(0x3667, &by_gid(1, GM, "near"), &r);
+    w.apply(0x3667, &named(6, "Bob", "far"), &r);
+    let got: Vec<(u8, &str, &str, bool)> = w.chat_new.iter().map(|c| (c.channel, c.name.as_str(), c.text.as_str(), c.outgoing)).collect();
+    assert_eq!(got, vec![(1, "hollowfern", "hi", true), (1, "[GM]Sam", "near", false), (6, "Bob", "far", false)]);
+
+    let deck = nix_native::fleet::Fleet::new("https://example.invalid").unwrap();
+    let refused = |channel: u8| deck.send_chat("nobody", channel, "", "hi").unwrap_err().to_string();
+    assert!(refused(1).contains("not running"), "All may be written");
+    assert!(refused(6).contains("cannot be written"));
+}

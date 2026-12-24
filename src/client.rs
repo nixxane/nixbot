@@ -1057,7 +1057,7 @@ pub fn published(lines: &[String], n: usize) -> &[String] {
 pub fn chat_channel(c: u8) -> String {
     match c {
         0 => "Game".into(),
-        1 => "General".into(),
+        1 => "All".into(),
         2 => "PM".into(),
         3 => "GM".into(),
         4 => "Party".into(),
