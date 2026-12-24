@@ -32,6 +32,8 @@ pub struct Account {
     pub has_login: bool,
     /// MuteAlerts: no Discord alerts for this account.
     pub mute: bool,
+    /// AutoStart: the program starts it by itself (Start all).
+    pub auto_start: bool,
     login: Option<(String, String)>,
 }
 
@@ -139,7 +141,7 @@ pub fn saved_accounts() -> Result<Vec<Account>> {
                 (Some(l), Some(p)) => Some((l.to_string(), p.to_string())),
                 _ => None,
             };
-            Account { id: s("Id"), label: s("Label"), group: s("Group"), character: s("Character"), server: s("Server"), has_login: login.is_some(), mute: a["MuteAlerts"].as_bool().unwrap_or(false), login }
+            Account { id: s("Id"), label: s("Label"), group: s("Group"), character: s("Character"), server: s("Server"), has_login: login.is_some(), mute: a["MuteAlerts"].as_bool().unwrap_or(false), auto_start: a["AutoStart"].as_bool().unwrap_or(true), login }
         })
         .collect())
 }
@@ -301,6 +303,7 @@ pub fn add_character_rows(source_id: &str, names: &[String], group: &str) -> Res
         row["Character"] = json!(name);
         row["Group"] = json!(group.trim());
         row["BotProfile"] = json!("");
+        row["AutoStart"] = json!(true);
         rows.push(row);
         ids.push(id);
     }
@@ -324,6 +327,16 @@ pub fn reorder(ids: &[String], moved: &str, group: &str) -> Result<()> {
     let row = out.iter_mut().find(|a| a["Id"].as_str() == Some(moved)).ok_or_else(|| anyhow!("No such account"))?;
     row["Group"] = json!(group.trim());
     save_accounts(&out)
+}
+
+/// Whether the program starts a row by itself (AutoStart), nothing else. Its own Start button works
+/// either way, and a running character keeps running.
+pub fn set_auto_start(id: &str, on: bool) -> Result<()> {
+    let _lock = lock_accounts();
+    let mut rows = accounts_raw()?;
+    let row = rows.iter_mut().find(|a| a["Id"].as_str() == Some(id)).ok_or_else(|| anyhow!("No such account"))?;
+    row["AutoStart"] = json!(on);
+    save_accounts(&rows)
 }
 
 /// Save the character a row enters (Character), nothing else.
@@ -1369,7 +1382,7 @@ impl Fleet {
             .map(|a| {
                 let mut row = json!({
                     "id": a.id, "label": a.label, "group": a.group, "character": a.character, "server": a.server, "hasLogin": a.has_login,
-                    "running": false, "phase": "", "mute": a.mute,
+                    "running": false, "phase": "", "mute": a.mute, "autoStart": a.auto_start,
                 });
                 if remote_ids.contains(&a.id) {
                     row["remote"] = json!(remote_host);

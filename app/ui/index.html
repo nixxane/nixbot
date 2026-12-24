@@ -48,6 +48,9 @@
   .acct .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .acct .name b { font-weight: 600; }
   .acct .phase { display: block; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .acct button.auto { background: none; color: var(--good); border: 1px solid currentColor; padding: 1px 6px; font-size: 11px; }
+  .acct button.auto.off { color: var(--muted); text-decoration: line-through; }
+  .acct.noauto .name b { color: var(--muted); }
   .acct .gold { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
   .acct .name small { color: var(--muted); }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--border); flex: none; }
@@ -200,7 +203,7 @@
   <button id="goldbtn" title="One character keeps the gold; the others hand theirs over by exchange on their town trips">Gold storage</button>
   <button id="bugbtn" title="Send a bug report: you see everything in it before it goes">Report a bug</button>
   <button id="updatesbtn" title="About nixbot: this version, updates, and the tip jar">About &amp; Updates</button>
-  <button id="startall" title="Start every character that is not running, group by group, top to bottom">Start all</button>
+  <button id="startall" title="Start every character that is not running and has Auto on, group by group, top to bottom">Start all</button>
   <button class="danger" id="stopall">Stop all</button>
 </header>
 <div id="dataerror" class="dataerror" hidden></div>
@@ -348,6 +351,7 @@ async function previewInvoke(cmd, args) {
     else snap.accounts.push({ id: String(Date.now()), label: i.label, group: i.group, server: i.server, character: i.character, hasLogin: true, running: false, phase: "" });
     return i.id || snap.accounts.at(-1).id;
   }
+  if (cmd === "set_auto_start") { snap.accounts.find(a => a.id === args.id).autoStart = args.on; return; }
   if (cmd === "map_tile") {
     // A 256 px DXT1 tile of two colours, so the decoder runs in the preview too.
     const w = 256, b = new Uint8Array(20 + (w / 4) * (w / 4) * 8), v = new DataView(b.buffer);
@@ -534,10 +538,10 @@ function render() {
   }
   if (!dragId) $("accounts").innerHTML = settingsNote() + [...groups.values()].map(([g, list]) => {
     // A group's own Start all / Stop all (one party at a time).
-    const startable = list.filter(a => a.hasLogin && !a.remote && !a.running && !(snap.web || []).includes(a.id)).map(a => a.id), running = list.filter(a => a.running).map(a => a.id);
+    const startable = list.filter(autoStartable).map(a => a.id), running = list.filter(a => a.running).map(a => a.id);
     const gbtn = (running.length ? `<button data-deposit="${esc(running.join(","))}" title="Every running character of ${esc(g)}: the next town trip now, and its gold above the keep amount to the storage character">Deposit</button>` : "") +
       (running.length ? `<button data-gstop="${esc(running.join(","))}" title="Stop every running character of ${esc(g)}">Stop all</button>` : "") +
-      (startable.length ? `<button class="primary" data-gstart="${esc(startable.join(","))}" title="Start every character of ${esc(g)}, top to bottom (drag the rows to change the order)">Start all</button>` : "");
+      (startable.length ? `<button class="primary" data-gstart="${esc(startable.join(","))}" title="Start every character of ${esc(g)} whose Auto is on, top to bottom (drag the rows to change the order)">Start all</button>` : "");
     // With a server set up: the whole group to it, or back.
     const movable = list.filter(a => a.hasLogin && !a.remote && !(snap.web || []).includes(a.id)).map(a => a.id), away = list.filter(a => a.remote).map(a => a.id);
     const vbtn = !snap.server ? "" : (movable.length ? `<button data-tovps="${esc(movable.join(","))}" title="Move every character of ${esc(g)} to ${esc(snap.server)}: they stop here and run there">To VPS</button>` : "")
@@ -563,10 +567,12 @@ function render() {
     const name = a.me?.name || a.character || a.label;
     const gph = a.stats?.ms >= 60000 ? short(a.stats.gold * 3600000 / a.stats.ms) + "/h" : "";
     const level = a.me?.level;
-    return `<div class="acct ${a.id === selected ? "sel" : ""}" data-sel="${esc(a.id)}" data-drag="${esc(a.id)}" draggable="true"><span class="grip" title="Drag to change the order (Start all goes top to bottom) or the group">⠿</span><span class="dot ${cls}"></span>
-      <span class="name"><b>${esc(name)}</b> <small>${level ? "lv " + level : esc(a.label !== name ? a.label : "")}</small><span class="phase c-${cls}">${esc(text)}</span></span>
+    return `<div class="acct ${a.id === selected ? "sel" : ""} ${a.autoStart === false ? "noauto" : ""}" data-sel="${esc(a.id)}" data-drag="${esc(a.id)}" draggable="true"><span class="grip" title="Drag to change the order (Start all goes top to bottom) or the group">⠿</span><span class="dot ${cls}"></span>
+      <span class="name"><b>${esc(name)}</b> <small>${level ? "lv " + level : esc(a.label !== name ? a.label : "")}</small><span class="phase c-${cls}">${esc(text)}${a.autoStart === false ? `${text ? " · " : ""}Auto off` : ""}</span></span>
       ${a.chatUnread ? `<span class="badge ${a.chatUnreadGm ? "gm" : ""}" title="${a.chatUnreadGm ? "A GM spoke · " : ""}${a.chatUnread} unread in Chat">${a.chatUnreadGm ? "GM " : ""}${a.chatUnread}</span>` : ""}
-      <span class="gold">${gph}</span><button class="edit" data-edit="${esc(a.id)}" title="Edit account">✎</button>${btn}${web}</div>`;
+      <span class="gold">${gph}</span>${!a.hasLogin || onVps ? "" : `<button class="auto ${a.autoStart === false ? "off" : ""}" data-auto="${esc(a.id)}" title="${a.autoStart === false
+        ? "Auto is off: Start all leaves this character out. Its own Start button works. Click to switch it on"
+        : "Auto is on: this character starts with Start all. Click to leave it out (a running character keeps running)"}">Auto</button>`}<button class="edit" data-edit="${esc(a.id)}" title="Edit account">✎</button>${btn}${web}</div>`;
   }).join("");
   }).join("") + `<div class="addacct"><button data-addacct>+ Add account</button></div>`;
   // The selected character: name, state, HP and MP, and its buttons.
@@ -1923,12 +1929,18 @@ document.addEventListener("click", async e => {
     if (!said.startsWith("Asked")) tell(said);
     return;
   }
-  const t = e.target.closest("[data-start],[data-stop],[data-webopen],[data-webclose],[data-sel],[data-gstart],[data-gstop],[data-log]");
+  const t = e.target.closest("[data-auto],[data-start],[data-stop],[data-webopen],[data-webclose],[data-sel],[data-gstart],[data-gstop],[data-log]");
   if (!t) return;
   if (t.dataset.log) { try { await invoke("open_log", { id: t.dataset.log }); } catch (err) { tell(err); } return; }
   // Group start: one at a time, a moment apart (the login server limits bursts).
   if (t.dataset.gstart) return startInTurn(t.dataset.gstart.split(","));
   if (t.dataset.gstop) { for (const id of t.dataset.gstop.split(",")) await invoke("stop", { id }); return; }
+  if (t.dataset.auto) {
+    e.stopPropagation();
+    const a = snap.accounts.find(x => x.id === t.dataset.auto), on = a.autoStart === false;
+    try { await invoke("set_auto_start", { id: a.id, on }); snap = await invoke("snapshot"); render(); } catch (err) { tell(err); }
+    return;
+  }
   if (t.dataset.start) { e.stopPropagation(); try { await invoke("start", { id: t.dataset.start }); } catch (err) { tell(err); } return; }
   if (t.dataset.stop) { e.stopPropagation(); await invoke("stop", { id: t.dataset.stop }); return; }
   if (t.dataset.webopen || t.dataset.webclose) {
@@ -1946,17 +1958,21 @@ $("stopall").addEventListener("click", () => invoke("stop_all"));
 // Start one after another (the server takes one login every 6 s from an address; the core waits).
 async function startInTurn(ids) {
   for (const id of ids) {
+    // Switched off while the others were starting.
+    if (snap.accounts.find(a => a.id === id)?.autoStart === false) continue;
     try { await invoke("start", { id }); } catch (err) { console.warn(err); }
     await new Promise(r => setTimeout(r, 1500));
   }
 }
+// What Start all starts: a saved login, its Auto on, not running, not on a VPS or in a game window.
+const autoStartable = a => a.hasLogin && a.autoStart !== false && !a.remote && !a.running && !(snap.web || []).includes(a.id);
 // Every character not running, as the list shows them: group by group, top to bottom (skipped as
-// in a group's Start all: no saved login, on a VPS, in a game window).
+// in a group's Start all).
 $("startall").addEventListener("click", async () => {
   const groups = new Map();
   for (const a of snap.accounts) { const k = ((a.group || "").trim() || "Accounts").toLowerCase(); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(a); }
-  const ids = [...groups.values()].flat().filter(a => a.hasLogin && !a.remote && !a.running && !(snap.web || []).includes(a.id)).map(a => a.id);
-  if (!ids.length) return tell("Every character with a saved login is running already.");
+  const ids = [...groups.values()].flat().filter(autoStartable).map(a => a.id);
+  if (!ids.length) return tell(snap.accounts.some(a => a.hasLogin && !a.running && a.autoStart === false) ? "Nothing to start: the characters that are not running have Auto switched off." : "Every character with a saved login is running already.");
   if (ids.length >= 30 && !await ask(`Start ${ids.length} characters? The server takes one login every 6 seconds, so the last one starts in about ${Math.ceil(ids.length * 6 / 60)} minutes.`)) return;
   startInTurn(ids);
 });
