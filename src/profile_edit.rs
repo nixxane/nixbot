@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Map, Value};
 
+use crate::loot::CATEGORIES;
 use crate::profile_rules::{self, is_name, is_place, is_skill, is_skills, Answer};
 
 /// The rotation lists the bot reads (bot.rs: titan uses unique, a party giant giant).
@@ -27,6 +28,25 @@ fn is_party_buff(v: &Value) -> bool {
     let only = o.get("only").is_none_or(|s| s.as_str().is_some_and(|s| s.chars().count() <= 200 && !s.chars().any(char::is_control)));
     let gear = o.get("gear").is_none_or(|g| g.as_i64() == Some(0) || g.as_str().is_some_and(|g| ["primary", "secondary", "shield"].contains(&g)));
     whole("id") && whole("group") && only && gear && o.keys().all(|k| ["id", "group", "only", "gear"].contains(&k.as_str()))
+}
+
+/// Most rules for single items: more than the game has items.
+const MAX_ITEM_RULES: usize = 30_000;
+
+/// items.rules: by item number, whether to pick it up (else the pickup switches decide) and what to
+/// do with it in town. An item without either has no rule.
+fn is_item_rules(v: &Value) -> bool {
+    let rule = |r: &Value| {
+        r.as_object().is_some_and(|o| {
+            !o.is_empty()
+                && o.iter().all(|(k, v)| match k.as_str() {
+                    "pick" => v == "yes" || v == "no",
+                    "act" => v.as_str().is_some_and(|a| ["store", "sell", "keep", "drop"].contains(&a)),
+                    _ => false,
+                })
+        })
+    };
+    v.as_object().is_some_and(|o| o.len() <= MAX_ITEM_RULES && o.iter().all(|(id, r)| id.parse::<u32>().is_ok_and(|n| n.to_string() == *id) && rule(r)))
 }
 
 /// The settings this deck adds to the ones `profile_rules` knows.
@@ -51,6 +71,14 @@ fn added(path: &str, v: &Value) -> Answer {
         ["leveling", "recall"] => is_place(v),
         // Auto-equip (town.rs auto_equip): absent means leveling.on.
         ["items", "autoEquip"] => v.is_boolean(),
+        // What to pick up (loot.rs), and the rules for single items.
+        ["hunt", "pickup", "enabled" | "soxOnly" | "skipStar" | "afterKillOnly"] => v.is_boolean(),
+        ["hunt", "pickup", kind] if CATEGORIES.contains(&kind) => v.is_boolean(),
+        ["hunt", "pickup", "collector"] => v == "pet" || v == "character",
+        ["hunt", "pickup", "by", kind] if CATEGORIES.contains(&kind) => v == "pet" || v == "character",
+        ["hunt", "pickup", "include" | "exclude"] => v.as_str().is_some_and(|s| s.chars().count() <= 2000),
+        ["hunt", "pickup", "radius"] => whole(30, 1000),
+        ["items", "rules"] => is_item_rules(v),
         ["party", "support", "enabled"] => v.is_boolean(),
         ["party", "support", "range"] => whole(5, 60),
         ["party", "support", "heal" | "group" | "mpHeal" | "mpGroup", "pct"] => whole(10, 95),
@@ -90,7 +118,7 @@ pub fn file_for(character: &str) -> Result<PathBuf> {
 
 /// What a character without stored settings shows (a new character, before its first import).
 pub fn no_settings(character: &str) -> String {
-    format!("No settings for {character} yet: import a browser bot backup (Import bot-lean backup…) or copy them from another character.")
+    format!("No settings for {character} yet: create new ones, copy them from another character, or import a browser bot backup (Bot settings).")
 }
 
 /// The stored record ({character, ..., profile}).
@@ -154,7 +182,7 @@ pub fn learned_skills(learned: &[u32], refs: &crate::refs::RefView) -> Vec<Value
         .filter_map(|((group, _), (level, id))| {
             let s = refs.skill(id)?;
             let attack = s.target_required && !s.target_self && s.targets & 4 != 0;
-            let buff = !attack && s.duration_ms > 0;
+            let buff = !attack && lasts(s);
             Some(json!({
                 "id": id, "group": group, "level": level, "name": pretty(&s.name), "code": &*s.name,
                 "attack": attack, "buff": buff, "friend": friend(s), "area": area(s), "mp": s.mp,
@@ -164,6 +192,12 @@ pub fn learned_skills(learned: &[u32], refs: &crate::refs::RefView) -> Vec<Value
         .collect();
     out.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     out
+}
+
+/// Stays on after the cast: for a time, or until it is ended (`status`: a bard's dances, guard march
+/// and hit rate march, whose rows carry no duration).
+fn lasts(s: &crate::refs::SkillRef) -> bool {
+    s.duration_ms > 0 || s.status
 }
 
 /// Castable on a party member (ally 16, party 32): what the deck's heal, MP heal and party buff
@@ -191,7 +225,7 @@ pub fn learned_key(learned: &[u32], refs: &crate::refs::RefView) -> (usize, Opti
 ///   (fire, lightning, cold), not only the one zero-setup leveling sets as `macro.imbue`.
 /// - `attack`: needs a monster target (target required, not on oneself, monster bit 4), as the
 ///   deck's rotation picker and leveling's attack families take it. A debuff on a monster is one.
-/// - `buff`: lasts a while (an effect duration), as buff upkeep (combat.rs) and the deck's buff
+/// - `buff`: lasts a while (an effect duration, or until it is ended: `lasts`), as buff upkeep (combat.rs) and the deck's buff
 ///   pickers take it; one that is also `friend` is a party buff there. A heal that lasts is one too.
 /// - `passive`: nothing to press: no target, no ground spot, no MP, no action time, no cooldown.
 /// - `heal`: `friend` (the deck's heal and MP heal pickers) with a group (a heal slot holding no group
@@ -205,7 +239,7 @@ pub fn skill_kind(s: &crate::refs::SkillRef) -> &'static str {
         "imbue"
     } else if s.target_required && !s.target_self && s.targets & 4 != 0 {
         "attack"
-    } else if s.duration_ms > 0 {
+    } else if lasts(s) {
         "buff"
     } else if !s.target_required && !s.ground && s.mp == 0 && s.mp_percent == 0 && s.action_ms == 0 && s.cooldown_ms == 0 {
         "passive"
@@ -250,6 +284,41 @@ pub fn account_skills(learned: &[Value]) -> Vec<Value> {
 pub fn new_leveler(template: &str, character: &str) -> Result<()> {
     copy(template, character)?;
     make_leveler(character)
+}
+
+/// "Create new settings" for a character that has none: hunting where it stands, potions and their
+/// refills, gold and SoX gear and elixirs picked up. It chooses no skills, spot, party or purchases by silk.
+pub fn new_plain(character: &str) -> Result<()> {
+    profile_rules::update(character, |record| {
+        if record.is_object() {
+            bail!("{character} has settings already");
+        }
+        let on = |kinds: &[&str]| profile_rules::monster_classes().iter().map(|c| (c.to_string(), json!(kinds.contains(c)))).collect::<Map<String, Value>>();
+        let supply = json!({ "on": true, "low": 30, "target": 300 });
+        *record = json!({
+            "character": character,
+            "fileName": "new settings",
+            "version": "",
+            "importedAt": crate::logfile::iso_now(),
+            "profile": {
+                "hunt": {
+                    "radius": 300, "onDeath": "revive", "travel": true, "classes": on(&["normal", "champion", "party"]),
+                    "pickup": {
+                        "enabled": true, "collector": "pet", "petOrCharacter": true, "by": {}, "radius": 300, "retries": 2, "afterKillOnly": false,
+                        "gold": true, "equipment": true, "elixirs": true, "potions": false, "powders": false, "magicStones": false,
+                        "attrStones": false, "alchemy": false, "others": false,
+                        "soxOnly": true, "skipStar": false, "include": "", "exclude": "",
+                    },
+                },
+                "potion": {
+                    "enabled": true, "hp": { "on": true, "pct": 60 }, "mp": { "on": true, "pct": 40 },
+                    "restock": { "hp": supply, "mp": supply, "town": { "enabled": true } },
+                },
+            },
+        });
+        Ok(())
+    })?;
+    Ok(())
 }
 
 /// A new character's settings when the deck has no character to copy them from (a fresh account's
@@ -308,6 +377,7 @@ fn make_leveler(character: &str) -> Result<()> {
         ("party.joinMain".into(), json!(false)),
         ("party.autoRecruit".into(), json!(false)),
         ("party.autoAcceptMatching".into(), json!(false)),
+        ("party.invite".into(), json!(false)),
         ("party.support.enabled".into(), json!(false)),
         // The Item Mall buys only the pickup pet (88 silk); the template's bags and scrolls stay off.
         ("mall.on".into(), json!(false)),
@@ -352,8 +422,6 @@ pub fn keep_own_home(before: Option<&Value>, profile: &mut Value) {
     }
 }
 
-/// NIX Deck "Copy bot settings": the source's profile becomes the target's, keeping the target's
-/// own town section (locked slots).
 /// Only the item filter of one character's settings copied over another's: what to pick up
 /// (hunt.pickup: the kinds, SoX only, include and exclude, radius) and the rules for single items
 /// (items.rules). Everything else (hunting spot, skills, potions, town, party) stays the target's
@@ -384,7 +452,22 @@ pub fn copy_item_filter(source: &str, target: &str) -> Result<()> {
     Ok(())
 }
 
+/// What a copy can leave as the target has it: its hunting spot; its skills (rotations, buffs, heals);
+/// its part in a party (leader or member, the names).
+pub const KEEP: [&str; 3] = ["spot", "skills", "party"];
+
+/// NIX Deck "Copy bot settings": the source's profile becomes the target's, keeping the target's
+/// own town section (locked slots).
 pub fn copy(source: &str, target: &str) -> Result<()> {
+    copy_keeping(source, target, &[])
+}
+
+/// `copy`, leaving these (KEEP) as the target has them (none, when it has no settings yet).
+pub fn copy_keeping(source: &str, target: &str, keep: &[String]) -> Result<()> {
+    if let Some(k) = keep.iter().find(|k| !KEEP.contains(&k.as_str())) {
+        bail!("nothing called {k} to keep");
+    }
+    let keeps = |k: &str| keep.iter().any(|x| x == k);
     let from = load_record(source)?;
     let mut profile = from["profile"].clone();
     profile_rules::update(target, |record| {
@@ -395,6 +478,20 @@ pub fn copy(source: &str, target: &str) -> Result<()> {
             p.remove("town");
         }
         keep_own_home(before.as_ref(), &mut profile);
+        // One without settings has none of these to keep: it gets none, not the source's.
+        let own = before.as_ref().map(|b| b["profile"].clone()).unwrap_or_default();
+        if keeps("spot") {
+            put(&mut profile, "hunt", "center", &own["hunt"]["center"]);
+        }
+        let source_support = profile["party"]["support"].clone();
+        if keeps("party") {
+            put_all(&mut profile, "party", &own["party"]);
+            put(&mut profile, "party", "support", &source_support);
+        }
+        if keeps("skills") {
+            put_all(&mut profile, "macro", &own["macro"]);
+            put(&mut profile, "party", "support", &own["party"]["support"]);
+        }
         *record = json!({
             "character": target,
             "fileName": format!("copied from {source}"),
@@ -405,6 +502,32 @@ pub fn copy(source: &str, target: &str) -> Result<()> {
         Ok(())
     })?;
     Ok(())
+}
+
+/// `section.key` as given; null takes it out.
+fn put(profile: &mut Value, section: &str, key: &str, value: &Value) {
+    if !profile[section].is_object() {
+        if value.is_null() {
+            return;
+        }
+        profile[section] = json!({});
+    }
+    let section = profile[section].as_object_mut().expect("an object");
+    if value.is_null() {
+        section.remove(key);
+    } else {
+        section.insert(key.into(), value.clone());
+    }
+}
+
+/// A whole section as given; null takes it out.
+fn put_all(profile: &mut Value, section: &str, value: &Value) {
+    let Some(p) = profile.as_object_mut() else { return };
+    if value.is_null() {
+        p.remove(section);
+    } else {
+        p.insert(section.into(), value.clone());
+    }
 }
 
 fn at<'a>(v: &'a Value, path: &str) -> &'a Value {
@@ -438,7 +561,24 @@ pub fn view(record: &Value, skill_name: &dyn Fn(u32) -> Option<String>) -> Value
             Some(json!({ "group": x["group"], "id": id, "enabled": x["enabled"].as_bool().unwrap_or(true), "name": skill_name(id).map(|n| pretty(&n)).unwrap_or_default(), "entry": x }))
         })
         .collect();
+    // The weapon imbue (combat.rs imbue); id 0 is none.
+    let imbue = n("macro.imbue.id", 0);
+    let imbue_name = (imbue > 0).then(|| skill_name(imbue as u32).map(|n| pretty(&n))).flatten().unwrap_or_default();
+    // The pickup settings as the bot reads them (loot.rs Pickup::from_profile).
+    let pickup = crate::loot::Pickup::from_profile(p);
+    let collector = |kind: &str| if pickup.by.get(kind).map_or(pickup.collector_pet, |b| b == "pet") { "pet" } else { "character" };
     json!({
+        "pickup": {
+            "enabled": pickup.enabled, "soxOnly": pickup.sox_only, "skipStar": pickup.skip_star, "afterKillOnly": pickup.after_kill_only,
+            "collector": if pickup.collector_pet { "pet" } else { "character" },
+            "include": s("hunt.pickup.include", ""), "exclude": s("hunt.pickup.exclude", ""), "radius": pickup.radius.round(),
+            // Each kind: "off", or who collects it.
+            "kinds": CATEGORIES.iter().map(|k| (k.to_string(), json!(if pickup.kinds.get(*k) == Some(&true) { collector(k) } else { "off" }))).collect::<Map<String, Value>>(),
+        },
+        "itemRules": pickup.rules.iter().filter_map(|(id, (pick, act))| {
+            let known: Map<String, Value> = [("pick", pick), ("act", act)].into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.to_string(), json!(v))).collect();
+            (!known.is_empty()).then(|| (id.to_string(), Value::Object(known)))
+        }).collect::<Map<String, Value>>(),
         "character": record["character"],
         "editedAt": record["editedAt"],
         "hunt": {
@@ -483,6 +623,8 @@ pub fn view(record: &Value, skill_name: &dyn Fn(u32) -> Option<String>) -> Value
             "max": n("party.max", 90),
             "purpose": n("party.purpose", 0),
             "acceptNames": s("party.acceptNames", ""),
+            "invite": b("party.invite", false),
+            "inviteNames": s("party.inviteNames", ""),
             "acceptRes": b("party.acceptRes", false),
             "autoRes": b("party.autoRes", false),
             "resRadius": n("party.resRadius", 600),
@@ -533,6 +675,7 @@ pub fn view(record: &Value, skill_name: &dyn Fn(u32) -> Option<String>) -> Value
         "pet": { "attack": { "on": b("pet.attack.on", false), "recall": b("pet.attack.recall", true), "radius": n("pet.attack.radius", 15), "timeout": n("pet.attack.timeout", 3), "resend": n("pet.attack.resend", 5) } },
         "goldStorage": { "on": b("goldStorage.on", false) },
         "buffs": buffs,
+        "imbue": { "id": imbue, "group": n("macro.imbue.group", 0), "name": imbue_name },
         "rotations": ROTATION_LISTS.iter().map(|c| {
             let list: Vec<Value> = p["macro"]["rotations"][*c].as_array().into_iter().flatten().filter_map(|x| {
                 let id = x["id"].as_u64()? as u32;
@@ -585,5 +728,9 @@ mod tests {
             assert_eq!(skill_kind(&skill(name)), "imbue", "{name}");
         }
         assert_eq!(skill_kind(&skill("SKILL_CH_FIRE_GONGUP_A_01")), "buff");
+        // A bard's dance has no duration: it stays on until ended.
+        let dance = SkillRef { duration_ms: 0, status: true, mp: 63, action_ms: 3000, target_self: false, ..skill("SKILL_EU_BARD_DANCEA_CASTER_A_01") };
+        assert_eq!(skill_kind(&dance), "buff");
+        assert_eq!(skill_kind(&SkillRef { status: false, ..dance }), "other");
     }
 }

@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::{
     cmd::Frame,
@@ -403,6 +403,20 @@ impl Buyer {
     /// One line on what it is doing.
     pub fn message(&self) -> &str {
         self.orders.status()
+    }
+
+    /// What the deck's Item Mall settings show: the run's silk, what holds the buying up, and, once the
+    /// mall was opened, the wallet and each good's price per package.
+    pub fn json(&self, w: &World) -> Value {
+        let mut out = json!({ "spent": self.orders.spent(), "note": self.message() });
+        if let Some(m) = w.mall.as_ref().filter(|m| m.error.is_none()) {
+            out["silk"] = json!(m.spendable_silk());
+            let price = |id: u32| offer_for(m, id).map(|o| o.silk);
+            let pet = PICKUP_PET_REFS.iter().filter_map(|id| price(*id)).min();
+            let goods = [("reverse", price(REVERSE_REF)), ("hp", price(HP_BAG_REF)), ("mp", price(MP_BAG_REF)), ("damageInc", price(DAMAGE_INC_REF)), ("damageAbs", price(DAMAGE_ABS_REF)), ("pet", pet)];
+            out["prices"] = goods.into_iter().filter_map(|(k, p)| Some((k.to_string(), json!(p?)))).collect::<serde_json::Map<_, _>>().into();
+        }
+        out
     }
 
     fn step(&mut self, w: &World, refs: &RefView, set: &MallSettings, shopping: Shopping, now: Instant) -> Step {

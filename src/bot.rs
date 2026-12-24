@@ -111,6 +111,8 @@ pub struct Bot {
     pub(crate) combat_gear: Option<(u32, Option<u32>)>,
     pub(crate) guard_at: Option<Instant>,
     pub looter: Looter,
+    /// What became of the drops seen, for the deck.
+    pub drops: crate::drop_log::DropLog,
     /// A walk back to the hunting spot, and the route follower for short returns.
     pub walk: Option<Walk>,
     pub(crate) follower: Follower,
@@ -515,6 +517,7 @@ impl Bot {
             combat_gear: None,
             guard_at: None,
             looter: Looter::default(),
+            drops: Default::default(),
             walk: None,
             follower: Follower::default(),
             round: None,
@@ -596,6 +599,8 @@ impl Bot {
         // Counted while hunting in the world (town trips too), not while parked.
         let active = !matches!(self.mode, Mode::Parked(_)) && self.leave.is_none() && w.me.gid != 0 && !w.need_ready;
         self.stats.sample(w, active, self.looter.items, self.looter.sox, now);
+        let taken = std::mem::take(&mut self.looter.taken);
+        self.drops.look(w, refs, &self.profile.pickup, &self.looter, &taken, now);
         if w.me.gid != 0 && !w.me.dead {
             self.steps.note(&w.me.pos);
         }

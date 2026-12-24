@@ -529,6 +529,8 @@ pub struct Fleet {
     data_error: Option<String>,
     /// Another place the alerts go besides Discord (nix-fleet's Telegram owner), if any.
     alert_relay: Mutex<Option<AlertRelay>>,
+    /// Each skill's icon path, read once when the page first shows skills.
+    skill_icons: tokio::sync::OnceCell<HashMap<u32, Arc<str>>>,
 }
 
 /// Alerts relayed beside Discord: each text is sent on `tx` while `active` (a Telegram owner is
@@ -564,6 +566,7 @@ impl Fleet {
             http: reqwest::Client::builder().timeout(Duration::from_secs(60)).build()?,
             api: api.to_string(),
             running: Mutex::new(BTreeMap::new()),
+            skill_icons: Default::default(),
             alert_settings: Mutex::new(crate::alerts::load()),
             monitor: Mutex::new(Default::default()),
             fleet_watch: Mutex::new(Default::default()),
@@ -632,14 +635,35 @@ impl Fleet {
     pub fn stop(&self, id: &str) {
         let running = self.running.lock().unwrap();
         if let Some(r) = running.get(id) {
-            let in_world = r.live.lock().unwrap().in_world_at.is_some();
-            if in_world {
+            let mut l = r.live.lock().unwrap();
+            if r.task.is_finished() {
+                // It gave up earlier: stopped by hand now, so nothing starts it again.
+                if l.phase != "left" {
+                    l.phase = "stopped".into();
+                }
+            } else if l.in_world_at.is_some() {
                 r.stop.notify_one();
             } else {
                 r.task.abort();
-                r.live.lock().unwrap().phase = "stopped".into();
+                l.phase = "stopped".into();
             }
         }
+    }
+
+    /// The characters started here that are not in the world though nobody stopped them and they did not
+    /// leave by their own settings: (those that gave up, for a new start; whether others still try).
+    pub fn fallen_out(&self) -> (Vec<String>, bool) {
+        let (mut lost, mut trying) = (vec![], false);
+        for (id, r) in self.running.lock().unwrap().iter() {
+            let phase = r.live.lock().unwrap().phase.clone();
+            match (r.task.is_finished(), phase.as_str()) {
+                (_, "left" | "stopped") => {}
+                (true, _) => lost.push(id.clone()),
+                (false, "world") => {}
+                (false, _) => trying = true,
+            }
+        }
+        (lost, trying)
     }
 
     /// `stop`, then wait for the session to end (it has left the world and closed its
@@ -806,10 +830,19 @@ impl Fleet {
         self.profile_view(id)
     }
 
+    /// New settings for an account's character that has none (profile_edit::new_plain).
+    pub fn profile_new(&self, id: &str) -> Result<Value> {
+        crate::profile_edit::new_plain(&Self::character_of(id)?)?;
+        if let Some(r) = self.running.lock().unwrap().get(id) {
+            r.live.lock().unwrap().reload_profile = true;
+        }
+        self.profile_view(id)
+    }
+
     /// Copy one account's character's settings over others' (NIX Deck's "Copy bot settings"): all
     /// of them, or with `item_filter_only` just the item filter (profile_edit::copy_item_filter).
     /// Running bots take them at once.
-    pub fn profile_copy(&self, from: &str, to: &[String], item_filter_only: bool) -> Result<usize> {
+    pub fn profile_copy(&self, from: &str, to: &[String], item_filter_only: bool, keep: &[String]) -> Result<usize> {
         let source = Self::character_of(from)?;
         let mut done = 0;
         for id in to.iter().filter(|t| t.as_str() != from) {
@@ -817,7 +850,7 @@ impl Fleet {
             if item_filter_only {
                 crate::profile_edit::copy_item_filter(&source, &name)?;
             } else {
-                crate::profile_edit::copy(&source, &name)?;
+                crate::profile_edit::copy_keeping(&source, &name, keep)?;
             }
             if let Some(r) = self.running.lock().unwrap().get(id) {
                 r.live.lock().unwrap().reload_profile = true;
@@ -830,6 +863,16 @@ impl Fleet {
     /// The Inventory tab: a running character's bag and pet (stock::bag), or null.
     pub fn inventory(&self, id: &str) -> Value {
         self.running.lock().unwrap().get(id).map(|r| r.live.lock().unwrap().inventory.clone()).unwrap_or(Value::Null)
+    }
+
+    /// The Item filter tab: the drops a running character saw, and why each was left (drop_log.rs).
+    pub fn drops(&self, id: &str) -> Value {
+        self.running.lock().unwrap().get(id).map(|r| r.live.lock().unwrap().drops.clone()).unwrap_or(Value::Null)
+    }
+
+    /// Every item of the game for the item rules (catalog.rs), read once.
+    pub async fn item_catalog(&self) -> Result<Vec<Value>> {
+        crate::catalog::load(&*client::shared_assets(&self.http, &self.api).await?).await
     }
 
     /// The fleet page's storage view: one account's character and its stock file (storage, bag),
@@ -845,13 +888,39 @@ impl Fleet {
     /// protocol 28) the packs hold it as an NTX1 texture, decoded here (texture.rs); older builds
     /// had the PNG itself.
     pub async fn item_icon(&self, path: &str) -> Result<Vec<u8>> {
+        self.icon(&format!("item/{}", path.trim_start_matches("item/"))).await
+    }
+
+    /// Any of the game's icons (`item/...`, `skill/china/cold_shield_a`) as PNG.
+    async fn icon(&self, path: &str) -> Result<Vec<u8>> {
         let assets = client::shared_assets(&self.http, &self.api).await?;
-        let base = format!("{}{}", crate::assets::ITEM_ICONS, path.trim_start_matches("item/"));
+        let base = format!("{}{path}", crate::assets::ICONS);
         if assets.has(&format!("{base}.texture")) {
             let raw = assets.read(&format!("{base}.texture")).await?;
             return crate::texture::to_png(&raw);
         }
         assets.read(&format!("{base}.png")).await
+    }
+
+    /// The icons of these skills for the page, `{id: "data:image/png;base64,..."}`; null for a skill the
+    /// game has no icon for. One that could not be read now is left out.
+    pub async fn skill_icons(&self, ids: &[u32]) -> Result<Value> {
+        use base64::Engine;
+        let paths = self
+            .skill_icons
+            .get_or_try_init(|| async { crate::catalog::load_skill_icons(&*client::shared_assets(&self.http, &self.api).await?).await })
+            .await?;
+        let mut out = serde_json::Map::new();
+        for id in ids {
+            let Some(path) = paths.get(id) else {
+                out.insert(id.to_string(), Value::Null);
+                continue;
+            };
+            if let Ok(png) = self.icon(path).await {
+                out.insert(id.to_string(), json!(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))));
+            }
+        }
+        Ok(Value::Object(out))
     }
 
     /// The Storage tab: every character's storage, bag and pet from the stock files.
@@ -1393,6 +1462,7 @@ impl Fleet {
                         row["bagItems"] = w["bagItems"].clone();
                         row["decodeErrors"] = w["decodeErrors"].clone();
                         row["party"] = w["party"].clone();
+                        row["mall"] = w["mall"].clone();
                         row["monsters"] = w["monsterSpots"].clone();
                         if let Some(b) = w.get("bot") {
                             row["bot"] = json!({
@@ -1421,7 +1491,7 @@ impl Fleet {
             largest = largest.max(l.largest_frame);
         }
         let (parts, held) = crate::refs::constants_held();
-        json!({ "memory": { "workingSetMB": ws, "privateMB": private, "windows": windows, "windowsBuilt": built, "windowBuildS": build_ms / 1000, "windowsMB": windows_mb, "heapUsedMB": heap.map(|h| h.0), "heapFreeMB": heap.and_then(|h| h.1), "rssAnonMB": sys::rss_anon().map(|b| b >> 20),
+        json!({ "cpu": sys::cpu().map(|(own, pc)| json!({ "own": own, "pc": pc })), "memory": { "workingSetMB": ws, "privateMB": private, "windows": windows, "windowsBuilt": built, "windowBuildS": build_ms / 1000, "windowsMB": windows_mb, "heapUsedMB": heap.map(|h| h.0), "heapFreeMB": heap.and_then(|h| h.1), "rssAnonMB": sys::rss_anon().map(|b| b >> 20),
                             "refRowsRead": ref_rows, "refRowsHeld": held, "refPartsHeld": parts, "largestFrameKB": largest >> 10 }, "inWorld": in_world, "accounts": rows, "dataError": self.data_error, "protocolNote": crate::client::protocol_note(), "secretStorage": sys::storage_text() })
     }
 }

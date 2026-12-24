@@ -38,6 +38,13 @@ async fn the_snapshot_reports_windows_and_heap() {
     test_data::own("status-memory");
     let fleet = nix_native::fleet::Fleet::new("https://example.invalid").unwrap();
     let m = &fleet.snapshot()["memory"];
+    // The CPU load needs two readings, a second apart: this process's share and the whole PC's.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let cpu = &fleet.snapshot()["cpu"];
+    assert_eq!(cpu.is_object(), cfg!(windows), "{cpu}");
+    if let (Some(own), Some(pc)) = (cpu["own"].as_f64(), cpu["pc"].as_f64()) {
+        assert!((0.0..=100.0).contains(&own) && (0.0..=100.0).contains(&pc), "{cpu}");
+    }
     for key in ["workingSetMB", "privateMB", "windows", "windowsBuilt", "windowBuildS", "windowsMB"] {
         assert!(m[key].is_number(), "{key}: {m}");
     }

@@ -75,35 +75,40 @@ pub fn has_room(tf: u32, free: usize, holds: bool) -> bool {
 
 /// The pickup settings want this drop.
 pub fn wants(p: &Pickup, refs: &RefView, drop: &Entity) -> bool {
-    let Some(item) = refs.item(drop.ref_id) else { return false };
+    verdict(p, refs, drop).0
+}
+
+/// `wants`, and which setting decided (the words the deck's Item filter tab explains).
+pub fn verdict(p: &Pickup, refs: &RefView, drop: &Entity) -> (bool, &'static str) {
+    let Some(item) = refs.item(drop.ref_id) else { return (false, "unknown") };
     // The player's rule for this very item, strongest.
     if let Some((pick, act)) = p.rules.get(&drop.ref_id) {
         // The words in lower case, as the rest of the program compares them.
         if pick == "no" || act == "drop" {
-            return false;
+            return (false, "rule");
         }
         if pick == "yes" {
-            return true;
+            return (true, "rule");
         }
     }
     let name = item.name.to_lowercase();
     if p.exclude.iter().any(|x| !x.is_empty() && name.contains(x.as_str())) {
-        return false;
+        return (false, "excluded");
     }
     let tf = item.type_flags;
     if equipment(tf) {
         let tier = loot::seal_tier(&item.codename);
         if p.skip_star && tier == 1 {
-            return false;
+            return (false, "star");
         }
         if p.sox_only {
-            return tier > 0;
+            return (tier > 0, "sox");
         }
     }
     if p.include.iter().any(|x| !x.is_empty() && name.contains(x.as_str())) {
-        return true;
+        return (true, "included");
     }
-    p.kinds.get(category(tf)).copied().unwrap_or(false)
+    (p.kinds.get(category(tf)).copied().unwrap_or(false), "kind")
 }
 
 /// A drop as a candidate for the next pickup.

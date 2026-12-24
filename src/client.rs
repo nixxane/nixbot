@@ -37,7 +37,10 @@ use crate::{
 /// 31 one more mark on that reference: a reward for one gold sale on the market.
 /// 32 a trailing meter on the duel state 0x3FE1 (unread here).
 /// 33 scaled solo Survival Arena monster spawns set mask bit 2 and append [u8 level][u32 max_hp] (world.rs).
-pub const RELEASE_PROTOCOL: u32 = 33;
+/// 34 a skill action's normal end sends no 0xB505 mode 2 any more (never read here: a cast is over at its
+/// hit, and 0xB2CD still opens and closes the action).
+/// 35 who pays the Cave of Discipline's entry (a window the bot never opens).
+pub const RELEASE_PROTOCOL: u32 = 35;
 /// The oldest one a server may still ask for.
 pub const RELEASE_PROTOCOL_MIN: u32 = 25;
 /// How far past RELEASE_PROTOCOL a server may ask: such a protocol is declared without being
@@ -170,6 +173,8 @@ pub struct Live {
     pub stats_offset: crate::stats::Stats,
     /// The bag and pet as the Inventory tab shows them (stock::bag), refreshed on a change.
     pub inventory: Value,
+    /// The drops seen and what became of them (drop_log.rs), refreshed on a change.
+    pub drops: Value,
     /// What `skills` was made from (profile_edit::learned_key).
     skills_from: (usize, Option<u32>, usize),
     /// Memory parts of the session, for the fleet's status: reference rows its view reads besides
@@ -633,6 +638,7 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
     // The stock file (stock.rs): what was last written, and when.
     let mut stock_fp = 0u64;
     let mut stock_at: Option<Instant> = None;
+    let mut drops_seen: Option<u64> = None;
     let mut ping_seq: u32 = 0;
     let mut ping_sent: Option<(u32, Instant)> = None;
     let mut ping = tokio::time::interval(Duration::from_secs(5));
@@ -825,6 +831,10 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
                         .await
                         .map_err(|e| format!("{e:#}"));
                         let _ = tx.send((region, r)).await;
+                        // The maps come first; the experience table is only for the deck's percentage.
+                        if let Ok(assets) = shared_assets(&http, &api).await {
+                            crate::levels::load(&assets).await;
+                        }
                     });
                 }
                 let here = nav.as_deref().filter(|p| p.region == region);
@@ -924,8 +934,15 @@ async fn session(login: &Login, live: &Shared, http: reqwest::Client) -> Result<
                             "center": { "region": b.center.region, "x": b.center.x.round(), "z": b.center.z.round() }, "radius": b.profile.radius,
                         });
                         l.stats_session = b.stats.session;
+                        if drops_seen != Some(b.drops.version) {
+                            drops_seen = Some(b.drops.version);
+                            l.drops = b.drops.json(&view);
+                        }
                     }
                     s["party"] = crate::party::summary(&world, bot.as_ref().map(|b| &b.party));
+                    if let Some(b) = &bot {
+                        s["mall"] = b.mall.json(&world);
+                    }
                     if let Some(m) = world.mall.as_ref().filter(|m| m.error.is_none()) {
                         s["silk"] = json!(m.silk);
                         s["earnedSilk"] = json!(m.earned_silk);

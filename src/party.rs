@@ -359,6 +359,16 @@ pub fn answer(a: u32, b: u32, yes: u8) -> Frame {
     p.push(yes);
     (0x30FA, p)
 }
+/// 0x70D5 form a party with a player in view, while in none: [u32 their gid][u8 options].
+pub fn invite_form(gid: u32, options: u8) -> Frame {
+    let mut p = gid.to_le_bytes().to_vec();
+    p.push(options);
+    (0x70D5, p)
+}
+/// 0x751A ask a player in view into the party we lead: [u32 their gid].
+pub fn invite_join(gid: u32) -> Frame {
+    (0x751A, gid.to_le_bytes().to_vec())
+}
 pub fn leave() -> Frame {
     (0x704F, vec![])
 }
@@ -394,6 +404,10 @@ pub struct PartySettings {
     pub auto_recruit: bool,
     pub auto_accept: bool,
     pub accept_names: Vec<String>,
+    /// party.invite: this character leads and invites the players named, when they are near.
+    pub invite: bool,
+    /// party.inviteNames, lower case. They may join by the board too: `accept_names` holds them as well.
+    pub invite_names: Vec<String>,
     pub accept_res: bool,
     pub auto_res: bool,
     pub res_radius: f32,
@@ -421,12 +435,19 @@ impl PartySettings {
         let p = &pr["party"];
         let b = |k: &str| p[k].as_bool().unwrap_or(false);
         let n = |k: &str, d: u64| p[k].as_u64().unwrap_or(d);
+        let names = |k: &str| p[k].as_str().unwrap_or("").to_lowercase().split([',', ';', '\n']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect::<Vec<_>>();
+        let invite = b("invite");
+        let invite_names = if invite { names("inviteNames") } else { vec![] };
+        let mut accept_names = names("acceptNames");
+        accept_names.extend(invite_names.iter().cloned());
         PartySettings {
             join_main: b("joinMain"),
             main_name: p["mainName"].as_str().unwrap_or("").trim().to_string(),
             auto_recruit: b("autoRecruit"),
             auto_accept: b("autoAcceptMatching"),
-            accept_names: p["acceptNames"].as_str().unwrap_or("").to_lowercase().split([',', ';', '\n']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
+            accept_names,
+            invite,
+            invite_names,
             accept_res: b("acceptRes"),
             auto_res: b("autoRes"),
             res_radius: p["resRadius"].as_f64().unwrap_or(600.0) as f32,

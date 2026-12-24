@@ -41,7 +41,7 @@ pub struct Pickup {
     pub kinds: HashMap<String, bool>,
     pub by: HashMap<String, String>,
     pub collector_pet: bool,
-    /// Zero-setup leveling: while no pickup pet is out, the character collects what the pet would.
+    /// Zero-setup leveling and settings made with "Create new settings": while no pickup pet is out, the character collects what the pet would.
     pub pet_or_character: bool,
     pub include: Vec<String>,
     pub exclude: Vec<String>,
@@ -64,7 +64,7 @@ impl Pickup {
             sox_only: p["soxOnly"].as_bool().unwrap_or(false),
             skip_star: p["skipStar"].as_bool().unwrap_or(false),
             collector_pet: p["collector"].as_str() == Some("pet"),
-            pet_or_character: pr["leveling"]["on"].as_bool().unwrap_or(false),
+            pet_or_character: pr["leveling"]["on"].as_bool().unwrap_or(false) || p["petOrCharacter"].as_bool().unwrap_or(false),
             include: list(&p["include"]),
             exclude: list(&p["exclude"]),
             radius: p["radius"].as_f64().unwrap_or(300.0) as f32,
@@ -159,6 +159,8 @@ pub struct Looter {
     /// its plus when the new bag slot was seen).
     pub found: Vec<(u32, u8, Option<u8>)>,
     pub message: String,
+    /// Drops collected since the bot last read it (drop_log.rs).
+    pub taken: Vec<u32>,
 }
 
 /// The bit of a pet's behaviour by which it grabs drops on its own.
@@ -181,6 +183,11 @@ pub(crate) fn new_plus(bag: &std::collections::BTreeMap<u8, crate::world::Slot>,
 
 fn bag_count(w: &World, ref_id: u32) -> u64 {
     w.bag.range(w.equipment_slots..).filter(|(_, s)| s.ref_id == ref_id).map(|(_, s)| s.qty as u64).sum()
+}
+
+/// The character's bag has room for this item.
+pub(crate) fn bag_room(w: &World, ref_id: u32, tf: u32) -> bool {
+    loot_rules::has_room(tf, free_bag_slots(w), bag_count(w, ref_id) > 0)
 }
 
 /// Our living pickup pet (band 4, with a bag) and its entity.
@@ -221,6 +228,17 @@ impl Looter {
     pub(crate) fn collected(&mut self, gid: u32, now: Instant) {
         self.skips.insert(gid, now + Duration::from_secs(3));
         self.failures.remove(&gid);
+        self.taken.push(gid);
+    }
+
+    /// Given up on for now after failed tries.
+    pub fn failed(&self, gid: u32, now: Instant) -> bool {
+        self.failures.contains_key(&gid) && self.skipped(gid, now)
+    }
+
+    /// The character or the pet is after this drop.
+    pub fn fetching(&self, gid: u32) -> bool {
+        self.active.as_ref().is_some_and(|a| a.gid == gid) || self.pet_orders.fetching(gid)
     }
 
     pub fn skipped(&self, gid: u32, now: Instant) -> bool {
@@ -237,7 +255,7 @@ impl Looter {
         if p.by_pet(tf) && !(p.pet_or_character && pickup_pet(w).is_none()) {
             return false;
         }
-        loot_rules::has_room(tf, free_bag_slots(w), bag_count(w, e.ref_id) > 0)
+        bag_room(w, e.ref_id, tf)
     }
 
     pub fn looting(&self) -> bool {

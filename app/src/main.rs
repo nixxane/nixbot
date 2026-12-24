@@ -10,6 +10,7 @@
 #[cfg(windows)]
 mod pack_intercept;
 mod pack_mirror;
+mod startup;
 
 use std::{
     sync::{
@@ -54,6 +55,33 @@ fn web_open_ids(app: &AppHandle) -> Vec<String> {
     nix_native::fleet::saved_accounts().unwrap_or_default().into_iter().filter(|a| windows.contains_key(&game_label(&a.id))).map(|a| a.id).collect()
 }
 
+/// What outage.rs says of the present outage, for the page.
+static OUTAGE: std::sync::Mutex<Value> = std::sync::Mutex::new(Value::Null);
+
+/// Every 20 s: is the internet there; after an outage the characters that fell out start again.
+async fn outage_loop(app: AppHandle, fleet: Arc<Fleet>) {
+    let mut outage = nix_native::outage::Outage::default();
+    loop {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let set = startup::outage(&data_dir());
+        let online = !set.on || nix_native::outage::online(API).await;
+        let (lost, trying) = fleet.fallen_out();
+        let web = web_open_ids(&app);
+        let lost: Vec<String> = lost.into_iter().filter(|id| !web.contains(id)).collect();
+        let now = std::time::Instant::now();
+        let start = outage.check(&set, online, lost.is_empty() && !trying, now);
+        *OUTAGE.lock().unwrap() = outage.view(&set, online, now);
+        if start {
+            for id in lost {
+                if let Err(e) = fleet.start(&id, false) {
+                    eprintln!("start after an outage: {e:#}");
+                }
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+            }
+        }
+    }
+}
+
 fn snapshot_of(app: &AppHandle, fleet: &Fleet) -> Value {
     let mut s = fleet.snapshot();
     s["web"] = serde_json::json!(web_open_ids(app));
@@ -70,6 +98,7 @@ fn snapshot_of(app: &AppHandle, fleet: &Fleet) -> Value {
         server::merge_status(&mut s, &host, status, detail, stale);
     }
     s["server"] = serde_json::json!(host);
+    s["outage"] = OUTAGE.lock().unwrap().clone();
     s
 }
 
@@ -251,11 +280,17 @@ fn profile_import(fleet: State<Arc<Fleet>>, id: String, text: String, file_name:
 }
 
 #[tauri::command]
-fn profile_copy(fleet: State<Arc<Fleet>>, from: String, to: Vec<String>, item_filter_only: Option<bool>) -> Result<usize, String> {
+fn profile_new(fleet: State<Arc<Fleet>>, id: String) -> Result<Value, String> {
+    not_on_server(&id)?;
+    fleet.profile_new(&id).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn profile_copy(fleet: State<Arc<Fleet>>, from: String, to: Vec<String>, item_filter_only: Option<bool>, keep: Option<Vec<String>>) -> Result<usize, String> {
     for id in &to {
         not_on_server(id)?;
     }
-    fleet.profile_copy(&from, &to, item_filter_only.unwrap_or(false)).map_err(|e| format!("{e:#}"))
+    fleet.profile_copy(&from, &to, item_filter_only.unwrap_or(false), &keep.unwrap_or_default()).map_err(|e| format!("{e:#}"))
 }
 
 /// A bug report of every character (bugreport.rs), for the player to read before sending.
@@ -797,6 +832,22 @@ fn save_update_settings(check: bool, auto: bool, game_fullscreen: Option<bool>) 
     std::fs::write(&path, serde_json::json!({ "check": check, "auto": auto }).to_string()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+#[tauri::command]
+fn start_settings() -> Value {
+    startup::view(&data_dir())
+}
+
+#[tauri::command]
+fn save_start_settings(with_windows: bool, start_all: bool, outage: Value) -> Result<(), String> {
+    startup::save(&data_dir(), with_windows, start_all, &outage)
+}
+
+/// Whether the page is to start every character now: asked once, when it has opened.
+#[tauri::command]
+fn start_all_on_open() -> bool {
+    startup::start_all_once(&data_dir())
+}
+
 /// "Install now": the latest release without the day's wait, at the next quiet moment.
 #[tauri::command]
 async fn install_update_now() -> Result<String, String> {
@@ -935,6 +986,27 @@ fn inventory(fleet: State<Arc<Fleet>>, id: String) -> Value {
         return vps_detail(&id).map(|d| d["inventory"].clone()).unwrap_or(Value::Null);
     }
     fleet.inventory(&id)
+}
+
+/// The Item filter tab's drops; the server does not send them, so null for a character there.
+#[tauri::command]
+fn drops(fleet: State<Arc<Fleet>>, id: String) -> Value {
+    if on_server(&id).is_some() {
+        return Value::Null;
+    }
+    fleet.drops(&id)
+}
+
+/// The icons of these skills (the page keeps them).
+#[tauri::command]
+async fn skill_icons(fleet: State<'_, Arc<Fleet>>, ids: Vec<u32>) -> Result<Value, String> {
+    fleet.skill_icons(&ids).await.map_err(|e| format!("{e:#}"))
+}
+
+/// Every item of the game, for the item rules (the page keeps it).
+#[tauri::command]
+async fn item_catalog(fleet: State<'_, Arc<Fleet>>) -> Result<Vec<Value>, String> {
+    fleet.item_catalog().await.map_err(|e| format!("{e:#}"))
 }
 
 /// The Storage tab: every character's stock files, the server's characters from the server
@@ -1083,7 +1155,9 @@ fn game_data_dir() -> std::path::PathBuf {
 
 fn main() {
     nix_native::sys::limit_arenas();
+    let own_folder = std::env::var_os("NIXDECK_DATA_DIR").is_some_and(|d| !d.is_empty());
     folders();
+    startup::opened(&data_dir(), own_folder || dry_run());
     if let Ok(exe) = std::env::current_exe() {
         update::clean_up(&exe);
     }
@@ -1100,7 +1174,7 @@ fn main() {
             let cache = ctx.app_handle().state::<GameFiles>().cache.clone();
             std::thread::spawn(move || responder.respond(pack_mirror::respond(&cache, &request)));
         })
-        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, add_login_characters, reorder, update_info, save_update_settings, install_update_now, bug_report, send_bug_report, tipjar_shown, open_kofi, server_settings, save_server_settings, server_test, server_setup, server_move, server_bring_back, server_status, server_settings_review, server_settings_send, server_settings_keep, server_action, server_log, game_files, game_files_download, game_files_pause, game_files_remove])
+        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_new, profile_copy, reset_stats, inventory, drops, item_catalog, skill_icons, start_settings, save_start_settings, start_all_on_open, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, add_login_characters, reorder, update_info, save_update_settings, install_update_now, bug_report, send_bug_report, tipjar_shown, open_kofi, server_settings, save_server_settings, server_test, server_setup, server_move, server_bring_back, server_status, server_settings_review, server_settings_send, server_settings_keep, server_action, server_log, game_files, game_files_download, game_files_pause, game_files_remove])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(format!("NIX Deck {}", update::current()))
@@ -1115,6 +1189,9 @@ fn main() {
             }
             let handle = app.handle().clone();
             let fleet = app.state::<Arc<Fleet>>().inner().clone();
+            if !dry_run() {
+                tauri::async_runtime::spawn(outage_loop(handle.clone(), fleet.clone()));
+            }
             tauri::async_runtime::spawn(async move {
                 let mut tick = tokio::time::interval(Duration::from_secs(1));
                 let mut n = 0u64;

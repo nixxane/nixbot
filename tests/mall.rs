@@ -370,8 +370,11 @@ fn the_budget_still_limits_with_an_ample_earned_wallet() {
     let mut w = world();
     w.apply(15, &wallet(0, Some(5000)), &r);
     let mut b = Buyer::default();
+    assert_eq!((b.json(&w)["spent"].as_u64(), b.json(&w)["silk"].as_u64(), b.json(&w)["prices"]["reverse"].as_u64()), (Some(0), Some(5000), Some(90)));
+    assert!(b.json(&world()).get("prices").is_none(), "no price before the mall was opened");
     let t0 = Instant::now();
     assert!(b.tick(&w, &r, &set, true, false, t0).is_some());
+    assert_eq!(b.json(&w)["spent"], 90, "an order on its way counts");
     w.apply(15, &serde_json::to_vec(&{
         let mut v: serde_json::Value = serde_json::from_slice(&wallet(0, Some(4910))).unwrap();
         v["items"] = serde_json::json!([]);
@@ -381,5 +384,6 @@ fn the_budget_still_limits_with_an_ample_earned_wallet() {
     assert_eq!(w.mall.as_ref().unwrap().earned_silk, 4910, "the delivery's earned silk");
     b.tick(&w, &r, &set, true, false, t0 + Duration::from_secs(1));
     assert_eq!(b.tick(&w, &r, &set, true, false, t0 + Duration::from_secs(5)), None, "90 + 90 > 100");
+    assert_eq!((b.json(&w)["spent"].as_u64(), b.json(&w)["note"].as_str()), (Some(90), Some(b.message())), "spent once, and why it stopped");
     assert!(b.message().contains("budget"), "{}", b.message());
 }

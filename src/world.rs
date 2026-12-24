@@ -87,6 +87,8 @@ pub struct Me {
     pub name: String,
     pub level: u32,
     pub exp: u64,
+    /// The level and experience before a level-up whose experience has not come yet.
+    pub leveled_from: Option<(u32, u64)>,
     pub skill_exp: u32,
     pub gold: u64,
     pub sp: u32,
@@ -114,10 +116,10 @@ pub struct Me {
     pub model_ref: u32,
 }
 
-/// The reference's low 28 bits are the item; the top 4 are the game's marks on a bound item's body
-/// (opensro item/wire/binding.go, protocols 30 and 31). Reference tables and every other message
+/// The reference's low 27 bits are the item; the top 4 are the game's marks on a bound item's body
+/// and the fifth says its sockets follow (opensro item/wire/binding.go, protocols 30 and 31). Reference tables and every other message
 /// carry the plain number.
-pub const REF_MASK: u32 = 0x0FFF_FFFF;
+pub const REF_MASK: u32 = 0x07FF_FFFF;
 /// A character-bound item: no shop sale, no exchange.
 pub const MARK_BOUND: u32 = 1 << 31;
 /// A gold-bought supply pack shared through the warehouse (with `MARK_BOUND`).
@@ -126,6 +128,9 @@ pub const MARK_ACCOUNT: u32 = 1 << 30;
 pub const MARK_FOREIGN: u32 = 1 << 29;
 /// A reward for one gold sale on the market (protocol 31).
 pub const MARK_RESALE: u32 = 1 << 28;
+/// The body ends with a socket list (itemsockets.go; behind SRO_SOCKET_ALCHEMY, off for now). Says
+/// how to read the body, so it is not kept in `Slot::marks`.
+const FLAG_SOCKETS: u32 = 1 << 27;
 
 #[derive(Debug, Clone, Default)]
 pub struct Slot {
@@ -390,6 +395,7 @@ impl World {
         me.name = c["name"].as_str().unwrap_or("").to_string();
         me.level = u("level") as u32;
         me.exp = u("experience");
+        me.leveled_from = None;
         me.skill_exp = u("skillExp") as u32;
         me.gold = u("gold");
         me.sp = u("skillPoints") as u32;
@@ -679,7 +685,12 @@ impl World {
                 if d > 0 {
                     self.combat.xp_gained += d as u64;
                 }
-                self.me.exp = self.me.exp.saturating_add_signed(d as i64);
+                // After a level-up (0x36B0 comes first, levelup.go): what was left over of the old level.
+                let walked = self.me.leveled_from.take().and_then(|(level, exp)| crate::levels::walk(level, exp, d as i64));
+                self.me.exp = match walked {
+                    Some((level, exp)) if level == self.me.level => exp,
+                    _ => self.me.exp.saturating_add_signed(d as i64),
+                };
                 self.me.skill_exp = ((self.me.skill_exp as i64 + sd as i64).rem_euclid(400)) as u32;
                 // statwire.go EncodeExpUpdate: [u8 flags] then, only when a level was crossed, the
                 // stat-point pool (absolute).
@@ -691,6 +702,7 @@ impl World {
             // 0x36B0 LEVEL_UP_EFFECT: [u32 gid].
             0x36B0 => {
                 if r.u32()? == self.me.gid {
+                    self.me.leveled_from.get_or_insert((self.me.level, self.me.exp));
                     self.me.level += 1;
                     self.me.exp = 0;
                 }
@@ -1411,7 +1423,7 @@ impl World {
         let bag_items = self.bag.range(self.equipment_slots..).count();
         json!({
             "me": {
-                "gid": me.gid, "name": me.name, "level": me.level, "exp": me.exp, "gold": me.gold, "sp": me.sp,
+                "gid": me.gid, "name": me.name, "level": me.level, "exp": me.exp, "expNeed": crate::levels::required(me.level), "gold": me.gold, "sp": me.sp,
                 "hp": format!("{}/{}", me.hp, me.max_hp), "mp": format!("{}/{}", me.mp, me.max_mp), "dead": me.dead,
                 "region": me.pos.region, "x": me.pos.x.round(), "y": me.pos.y.round(), "z": me.pos.z.round(),
             },
@@ -1432,7 +1444,7 @@ pub fn lerp(a: &Pos, b: &Pos, t: f32) -> Pos {
 /// One CSOItem body: `[u32 ref]...`; None for an empty slot.
 pub fn item_body(r: &mut Rd, refs: &RefView) -> Result<Option<Slot>> {
     let raw = r.u32()?;
-    let (ref_id, marks) = (raw & REF_MASK, raw & !REF_MASK);
+    let (ref_id, marks) = (raw & REF_MASK, raw & !(REF_MASK | FLAG_SOCKETS));
     if ref_id == 0 {
         return Ok(None);
     }
@@ -1500,6 +1512,11 @@ pub fn item_body(r: &mut Rd, refs: &RefView) -> Result<Option<Slot>> {
             }
         }
         _ => {}
+    }
+    // [u8 count] count x [u8 index][u32 stone][u8 level].
+    if raw & FLAG_SOCKETS != 0 {
+        let n = r.u8()?;
+        r.take(n as usize * 6)?;
     }
     Ok(Some(Slot { ref_id, marks, qty, durability: equip.0, variance: equip.1, plus: equip.2, magic, cos }))
 }

@@ -46,6 +46,12 @@ pub struct PetOrders {
     sent_at: Option<Instant>,
 }
 
+impl PetOrders {
+    pub fn fetching(&self, gid: u32) -> bool {
+        self.order.as_ref().is_some_and(|o| o.gid == gid)
+    }
+}
+
 /// What the pet looter looks at. `area`: drops only within this of the hunting spot (and the pickup
 /// radius), when given.
 pub struct PetView<'a> {
@@ -64,6 +70,11 @@ fn free_slots(pet: &Pet) -> usize {
     (0..pet.capacity).filter(|s| !pet.bag.contains_key(s)).count()
 }
 
+/// The pet's bag has room for this item.
+pub(crate) fn room(pet: &Pet, ref_id: u32, tf: u32) -> bool {
+    loot_rules::has_room(tf, free_slots(pet), pet_count(pet, ref_id) > 0)
+}
+
 fn type_word(refs: &RefView, e: &Entity) -> Option<u32> {
     refs.item(e.ref_id).map(|i| i.type_flags)
 }
@@ -78,7 +89,7 @@ fn fetchable(v: &PetView, pet: &Pet, e: &Entity) -> bool {
         return false;
     }
     let Some(tf) = type_word(v.refs, e) else { return false };
-    v.settings.by_pet(tf) && loot_rules::has_room(tf, free_slots(pet), pet_count(pet, e.ref_id) > 0)
+    v.settings.by_pet(tf) && room(pet, e.ref_id, tf)
 }
 
 /// The next command for the pet. It keeps `looter`'s totals, finds, skipped drops and message, and

@@ -334,6 +334,8 @@ impl View {
             auto_recruit: false,
             auto_accept: false,
             accept_names: vec![],
+            invite: false,
+            invite_names: vec![],
             title: String::new(),
             purpose: 0,
             exp_share: false,

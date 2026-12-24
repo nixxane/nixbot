@@ -450,6 +450,40 @@ pub fn memory() -> (f64, f64) {
     os::memory()
 }
 
+/// CPU load in percent of the whole PC, over about the last second or two: (this process, everything
+/// running). None until there are two readings to compare, and where it is not read (only Windows is).
+pub fn cpu() -> Option<(f64, f64)> {
+    struct Last {
+        at: std::time::Instant,
+        read: CpuTimes,
+        load: Option<(f64, f64)>,
+    }
+    static LAST: std::sync::Mutex<Option<Last>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    // Asked by several readers: one reading a second serves them all.
+    if let Some(l) = last.as_ref().filter(|l| l.at.elapsed() < std::time::Duration::from_secs(1)) {
+        return l.load;
+    }
+    let read = os::cpu_times()?;
+    let load = last.as_ref().and_then(|l| cpu_load(l.read, read));
+    *last = Some(Last { at: std::time::Instant::now(), read, load });
+    load
+}
+
+/// CPU time since the start, summed over every core, in one unit: this process, the idle time, all.
+#[derive(Debug, Clone, Copy)]
+struct CpuTimes {
+    process: u64,
+    idle: u64,
+    all: u64,
+}
+
+fn cpu_load(a: CpuTimes, b: CpuTimes) -> Option<(f64, f64)> {
+    let all = b.all.checked_sub(a.all).filter(|t| *t > 0)? as f64;
+    let part = |t: f64| ((t / all * 1000.0).round() / 10.0).clamp(0.0, 100.0);
+    Some((part(b.process.saturating_sub(a.process) as f64), part(all - b.idle.saturating_sub(a.idle) as f64)))
+}
+
 fn mb(bytes: u64) -> f64 {
     (bytes as f64 / 1048576.0 * 10.0).round() / 10.0
 }
@@ -457,6 +491,10 @@ fn mb(bytes: u64) -> f64 {
 #[cfg(not(windows))]
 mod os {
     use anyhow::{bail, Result};
+
+    pub fn cpu_times() -> Option<super::CpuTimes> {
+        None
+    }
 
     pub fn unprotect(_: &str) -> Result<String> {
         bail!("this login is DPAPI-protected and can only be read on the Windows PC that saved it: export it with nix-export there")
@@ -504,11 +542,11 @@ mod os {
     use anyhow::{anyhow, Result};
     use super::b64_decode;
     use windows::Win32::{
-        Foundation::{HLOCAL, LocalFree},
+        Foundation::{FILETIME, HLOCAL, LocalFree},
         Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB},
         System::{
             ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX},
-            Threading::GetCurrentProcess,
+            Threading::{GetCurrentProcess, GetProcessTimes, GetSystemTimes},
         },
     };
 
@@ -526,6 +564,18 @@ mod os {
             }
             (super::mb(c.WorkingSetSize as u64), super::mb(c.PrivateUsage as u64))
         }
+    }
+
+    pub fn cpu_times() -> Option<super::CpuTimes> {
+        let n = |t: FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
+        let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
+        let (mut start, mut end, mut own_kernel, mut own_user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        unsafe {
+            GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).ok()?;
+            GetProcessTimes(GetCurrentProcess(), &mut start, &mut end, &mut own_kernel, &mut own_user).ok()?;
+        }
+        // The system's kernel time holds the idle time as well.
+        Some(super::CpuTimes { process: n(own_kernel) + n(own_user), idle: n(idle), all: n(kernel) + n(user) })
     }
 
     /// Accounts.cs: base64 → DPAPI (CurrentUser, entropy "NixDeck.login.v1") → UTF-8.
@@ -575,4 +625,17 @@ fn b64_decode(s: &str) -> Result<Vec<u8>> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod cpu_tests {
+    use super::*;
+
+    #[test]
+    fn the_load_is_the_share_of_all_cores() {
+        let t = |process, idle, all| CpuTimes { process, idle, all };
+        assert_eq!(cpu_load(t(10, 100, 1000), t(30, 800, 2000)), Some((2.0, 30.0)));
+        assert_eq!(cpu_load(t(10, 100, 1000), t(10, 1100, 2000)), Some((0.0, 0.0)), "all idle");
+        assert_eq!(cpu_load(t(10, 100, 1000), t(10, 100, 1000)), None, "no time passed");
+    }
 }
