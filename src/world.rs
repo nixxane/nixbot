@@ -114,10 +114,10 @@ pub struct Me {
     pub model_ref: u32,
 }
 
-/// The reference's low 28 bits are the item; the top 4 are the game's marks on a bound item's body
-/// (opensro item/wire/binding.go, protocols 30 and 31). Reference tables and every other message
+/// The reference's low 27 bits are the item; the top 5 are the game's marks on an item's body
+/// (opensro item/wire/binding.go, protocols 30 and 31, and the sockets). Reference tables and every other message
 /// carry the plain number.
-pub const REF_MASK: u32 = 0x0FFF_FFFF;
+pub const REF_MASK: u32 = 0x07FF_FFFF;
 /// A character-bound item: no shop sale, no exchange.
 pub const MARK_BOUND: u32 = 1 << 31;
 /// A gold-bought supply pack shared through the warehouse (with `MARK_BOUND`).
@@ -126,6 +126,8 @@ pub const MARK_ACCOUNT: u32 = 1 << 30;
 pub const MARK_FOREIGN: u32 = 1 << 29;
 /// A reward for one gold sale on the market (protocol 31).
 pub const MARK_RESALE: u32 = 1 << 28;
+/// Equipment with sockets: their list ends the body (itemsockets.go, SRO_SOCKET_ALCHEMY).
+pub const MARK_SOCKETS: u32 = 1 << 27;
 
 #[derive(Debug, Clone, Default)]
 pub struct Slot {
@@ -1456,6 +1458,11 @@ pub fn item_body(r: &mut Rd, refs: &RefView) -> Result<Option<Slot>> {
             // (unix ms; 0 on a permanent row).
             if item.fields.rent {
                 r.u64()?;
+            }
+            // [u8 count] count x [u8 index][u32 stone][u8 level].
+            if marks & MARK_SOCKETS != 0 {
+                let n = r.u8()?;
+                r.take(n as usize * 6)?;
             }
             equip = (Some(durability), variance, plus);
         }
