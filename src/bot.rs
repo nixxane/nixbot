@@ -98,6 +98,8 @@ pub struct Bot {
     /// within REVERSE_DEATH, and since when the character is alive inside the radius.
     pub(crate) death_streak: u32,
     pub(crate) last_reverse: Option<(u8, Option<Pos>, Option<Instant>)>,
+    /// A reverse scroll sent again (trips.rs reverse_again): its first use, and the use this is for.
+    pub(crate) reverse_tries: Option<(Instant, Instant)>,
     pub(crate) bad_death: Option<Pos>,
     pub(crate) inside_since: Option<Instant>,
     pub(crate) last_home: Option<Instant>,
@@ -424,6 +426,7 @@ impl Bot {
             death_at: None,
             death_streak: 0,
             last_reverse: None,
+            reverse_tries: None,
             bad_death: None,
             inside_since: None,
             party: Party::default(),
@@ -806,6 +809,10 @@ impl Bot {
             if self.travel.take().is_some() {
                 self.walk = None;
             }
+        }
+        if let Some(f) = trips::reverse_again(self, w, refs, now) {
+            out.push(f);
+            return out;
         }
         if trips::waits(self, w, now) {
             return out;

@@ -30,6 +30,14 @@ const ACCEPTED_WAIT: Duration = Duration::from_secs(5);
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
 /// Any return cast (or reverse scroll) has had time enough after this.
 const CAST_OVER: Duration = Duration::from_secs(90);
+/// The server's "reuse delay" refusal of an item use (opensro wire ErrCodeItemReuseDelay): a reverse
+/// scroll waits for 20 s out of battle and a while after the last one (2 min, later 30 s; reverselimits.go).
+/// Nothing is spent.
+const REUSE_DELAY: u8 = 0x5B;
+/// A reverse scroll refused so is used again after this.
+const REVERSE_AGAIN: Duration = Duration::from_secs(10);
+/// No new use of a reverse scroll this long after the first.
+const REVERSE_WINDOW: Duration = Duration::from_secs(300);
 /// A reason for a trip that could not be made is held this long (town_return hold).
 const HOLD_MINUTES: u64 = 10;
 
@@ -300,6 +308,41 @@ pub(crate) fn waits(bot: &mut Bot, w: &World, now: Instant) -> bool {
         }
         _ => false,
     }
+}
+
+/// The reverse scroll again: refused for its reuse delay, every REVERSE_AGAIN in a town or where no
+/// walk leads to the spot (a dungeon); and there too when a use brought no landing in CAST_OVER,
+/// instead of parking. Up to REVERSE_WINDOW after the first use, then `waits` decides as before.
+pub(crate) fn reverse_again(bot: &mut Bot, w: &World, refs: &RefView, now: Instant) -> Option<Frame> {
+    let Mode::Reversing { since, resets } = bot.mode else { return None };
+    if w.me.dead || w.combat.teleporting || w.combat.resets > resets {
+        return None;
+    }
+    let no_walk = w.me.pos.dist(&bot.center).is_none();
+    let waited = now.saturating_duration_since(since);
+    let refused = w.combat.item_reply.and_then(|(t, ok, code)| (t >= since && !ok).then_some(code));
+    let delayed = refused == Some(REUSE_DELAY) && waited >= REVERSE_AGAIN && (no_walk || town::detect_town(&w.me.pos).is_some());
+    if !delayed && !(no_walk && waited >= CAST_OVER) {
+        return None;
+    }
+    // The first use, unless the tries noted are an earlier scroll's.
+    let first = bot.reverse_tries.filter(|(_, last)| *last == since).map_or(since, |(first, _)| first);
+    if now.saturating_duration_since(first) >= REVERSE_WINDOW {
+        return None;
+    }
+    let (slot, tf) = town::reverse_scroll(w, refs)?;
+    if first == since || !delayed {
+        bot.event(match refused {
+            Some(REUSE_DELAY) => "reverse return scroll: not yet (the server wants 20 s out of battle and a wait between uses); trying again until it works".into(),
+            Some(code) => format!("reverse return scroll: refused ({code:#04x}); trying again"),
+            None => "reverse return scroll: no landing seen; trying again".to_string(),
+        });
+    }
+    bot.reverse_tries = Some((first, now));
+    bot.mode = Mode::Reversing { since: now, resets };
+    bot.item_sent = Some(now);
+    let choice = bot.last_reverse.map_or(2, |r| r.0);
+    Some(cmd::use_reverse(slot, tf, choice))
 }
 
 /// The revive at the return point, due now (and sent again when it does nothing).
@@ -1469,6 +1512,68 @@ mod tests {
         waits(&mut b, &w, t0 + Duration::from_secs(90));
         assert_eq!(b.mode, Mode::Hunting);
         assert!(b.walk.is_some());
+    }
+
+    /// In Hotan with a reverse scroll in slot 22, the spot in a dungeon no walk leads to.
+    fn reversing(t0: Instant) -> (World, RefView, Bot) {
+        const TF_REVERSE: u32 = 0x19EC;
+        let mut r = refs();
+        r.local.items.insert(3795, ItemRef { type_flags: TF_REVERSE, name: "Reverse Return Scroll".into(), codename: "".into(), params: [0; 4], fields: Default::default() });
+        let mut w = world(hotan());
+        w.bag.insert(22, Slot { ref_id: 3795, qty: 5, ..Default::default() });
+        let mut b = bot(Pos { region: 32772, x: 0.0, y: 0.0, z: 0.0 });
+        b.mode = Mode::Reversing { since: t0, resets: 0 };
+        b.last_reverse = Some((3, None, None));
+        (w, r, b)
+    }
+
+    #[test]
+    fn a_reverse_scroll_refused_for_its_delay_is_used_again_until_it_lands() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let (mut w, r, mut b) = reversing(t0);
+        let again = cmd::use_reverse(22, 0x19EC, 3);
+        w.combat.item_reply = Some((t0 + Duration::from_millis(200), false, REUSE_DELAY));
+        assert!(b.tick(&w, &r, None, at(9)).is_empty());
+        assert_eq!(b.tick(&w, &r, None, at(10)), vec![again.clone()], "the same choice again");
+        assert!(b.tick(&w, &r, None, at(11)).is_empty(), "one use at a time");
+        w.combat.item_reply = Some((at(10), false, REUSE_DELAY));
+        assert_eq!(b.tick(&w, &r, None, at(20)), vec![again]);
+        assert_eq!(b.events.iter().filter(|e| e.contains("trying again")).count(), 1, "said once");
+        // Accepted: nothing more is sent, and the landing ends it.
+        w.combat.item_reply = Some((at(20), true, 0));
+        assert!(b.tick(&w, &r, None, at(32)).is_empty());
+        w.me.pos = b.center;
+        w.combat.resets = 1;
+        assert!(waits(&mut b, &w, at(33)));
+        assert_eq!(b.mode, Mode::Hunting);
+    }
+
+    #[test]
+    fn no_landing_before_a_dungeon_spot_tries_again_and_parks_only_after_the_window() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let (w, r, mut b) = reversing(t0);
+        assert!(reverse_again(&mut b, &w, &r, at(89)).is_none());
+        for s in [90, 180, 270] {
+            assert!(reverse_again(&mut b, &w, &r, at(s)).is_some(), "{s}");
+        }
+        assert!(reverse_again(&mut b, &w, &r, at(360)).is_none());
+        assert!(waits(&mut b, &w, at(360)));
+        assert!(matches!(b.mode, Mode::Parked(_)));
+        // A later scroll has its own window.
+        b.mode = Mode::Reversing { since: at(400), resets: 0 };
+        assert!(reverse_again(&mut b, &w, &r, at(490)).is_some());
+        // No scroll left, dead or landing: nothing is sent.
+        let (mut w, r, mut b) = reversing(t0);
+        w.combat.resets = 1;
+        assert!(reverse_again(&mut b, &w, &r, at(95)).is_none());
+        w.combat.resets = 0;
+        w.me.dead = true;
+        assert!(reverse_again(&mut b, &w, &r, at(95)).is_none());
+        w.me.dead = false;
+        w.bag.remove(&22);
+        assert!(reverse_again(&mut b, &w, &r, at(95)).is_none());
     }
 
     #[test]
