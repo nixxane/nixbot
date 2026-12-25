@@ -41,6 +41,7 @@ pub mod refs;
 pub mod route;
 pub mod route_check;
 pub mod route_search;
+pub mod stat_points;
 pub mod stats;
 pub mod stock;
 pub mod support;
