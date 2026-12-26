@@ -37,7 +37,9 @@ use crate::{
 /// 31 one more mark on that reference: a reward for one gold sale on the market.
 /// 32 a trailing meter on the duel state 0x3FE1 (unread here).
 /// 33 scaled solo Survival Arena monster spawns set mask bit 2 and append [u8 level][u32 max_hp] (world.rs).
-pub const RELEASE_PROTOCOL: u32 = 33;
+/// 34 no more 0xB505 mode 2 at the normal end of a skill action (never read here: world.rs takes mode 1 only).
+/// 35 the Cave of Discipline's entry gold comes from the entrant (its window is unread here).
+pub const RELEASE_PROTOCOL: u32 = 35;
 /// The oldest one a server may still ask for.
 pub const RELEASE_PROTOCOL_MIN: u32 = 25;
 /// How far past RELEASE_PROTOCOL a server may ask: such a protocol is declared without being
