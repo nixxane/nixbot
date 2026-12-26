@@ -161,6 +161,7 @@ pub struct Bot {
     /// requests set aside until, the last send, the skill catalogue, and the skills last put to use.
     pub(crate) train_pending: Option<(Instant, crate::training::Train, u32)>,
     pub(crate) train_block: HashMap<crate::training::Train, Instant>,
+    pub(crate) stat_points: crate::stat_points::StatPoints,
     pub(crate) train_last: Option<Instant>,
     pub(crate) catalog: Option<(usize, crate::training::Catalog)>,
     pub(crate) skills_check: Option<Instant>,
@@ -447,6 +448,7 @@ impl Bot {
             party_set: None,
             train_pending: None,
             train_block: HashMap::new(),
+            stat_points: Default::default(),
             train_last: None,
             catalog: None,
             skills_check: None,
@@ -1011,6 +1013,16 @@ impl Bot {
         if self.profile.leveling.on && self.profile.leveling.skills {
             self.skills_tick(w, refs, now);
             if let Some(f) = self.train_tick(w, refs, now) {
+                out.push(f);
+                return out;
+            }
+        } else {
+            // The player's own shares of STR and INT, where leveling's build does not spend the points.
+            let (frame, line) = self.stat_points.tick(&self.profile.stat_points, w, now);
+            if let Some(line) = line {
+                self.event(line);
+            }
+            if let Some(f) = frame {
                 out.push(f);
                 return out;
             }

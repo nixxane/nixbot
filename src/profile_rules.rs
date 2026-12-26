@@ -163,6 +163,9 @@ fn rule(parts: &[&str]) -> Option<Kind> {
         ["pet", "attack", "timeout"] => Whole(1, 15),
         ["pet", "attack", "resend"] => Whole(3, 30),
         ["party", "title"] => Title,
+        ["statPoints", "enabled"] => Switch,
+        ["statPoints", "str" | "int"] => Whole(0, 10),
+        ["statPoints", "reserve"] => Whole(0, 65535),
         _ => return None,
     })
 }

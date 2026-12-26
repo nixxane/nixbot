@@ -41,6 +41,8 @@ pub struct Profile {
     pub cure: bool,
     /// potion.speedScroll: the beginner's +100% movement-speed scroll while hunting or walking.
     pub speed_scroll: bool,
+    /// statPoints: the player's shares of STR and INT (stat_points.rs).
+    pub stat_points: crate::stat_points::StatSettings,
     /// potion.prefer: a preferred item per kind ("hp", "mp", "vigor", "cure").
     pub prefer: HashMap<String, u32>,
     pub potion_delay_ms: u64,
@@ -107,6 +109,7 @@ impl Default for Profile {
             vigor: None,
             cure: false,
             speed_scroll: false,
+            stat_points: Default::default(),
             prefer: HashMap::new(),
             potion_delay_ms: 350,
             on_death: "revive".into(),
@@ -195,6 +198,7 @@ pub fn load(character: &str) -> Profile {
     p.vigor = on(&po["vigor"]).then(|| (po["vigor"]["hpPct"].as_u64().unwrap_or(0) as u32, po["vigor"]["mpPct"].as_u64().unwrap_or(0) as u32));
     p.cure = on(&po["cure"]);
     p.speed_scroll = po["speedScroll"].as_bool().unwrap_or(false);
+    p.stat_points = crate::stat_points::StatSettings::from_profile(pr);
     if let Some(m) = po["prefer"].as_object() {
         p.prefer = m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_u64()? as u32))).collect();
     }
