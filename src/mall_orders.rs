@@ -157,6 +157,8 @@ struct Open {
     good: Good,
     addr: Addr,
     price: u64,
+    /// The price's currency, for the log.
+    currency: &'static str,
     give_up: Instant,
     stock_before: u32,
     revision: u32,
@@ -235,7 +237,7 @@ impl Ledger {
     fn unconfirmed(&mut self, now: Instant, rng: &mut Rng, log: &mut Vec<String>, why: &str) {
         if let Some(o) = self.open.take() {
             self.spend(o.addr, o.price);
-            log.push(format!("item mall: {} order ({} silk) unconfirmed, {why}: counted as spent, not sent again", o.good.name(), o.price));
+            log.push(format!("item mall: {} order ({} {}) unconfirmed, {why}: counted as spent, not sent again", o.good.name(), o.price, o.currency));
             self.begin_stop(now, rng, log, o.good);
         }
     }
@@ -244,8 +246,8 @@ impl Ledger {
         if let Some(o) = self.open.take() {
             self.spend(o.addr, o.price);
             match arrived {
-                Some(n) if n > 0 => log.push(format!("item mall: {} delivered, {n} arrived ({} silk)", o.good.name(), o.price)),
-                _ => log.push(format!("item mall: {} delivered ({} silk)", o.good.name(), o.price)),
+                Some(n) if n > 0 => log.push(format!("item mall: {} delivered, {n} arrived ({} {})", o.good.name(), o.price, o.currency)),
+                _ => log.push(format!("item mall: {} delivered ({} {})", o.good.name(), o.price, o.currency)),
             }
         }
     }
@@ -558,7 +560,8 @@ impl Orders {
             l.open = Some(Open {
                 good,
                 addr: addr_of(&offer),
-                price: offer.silk,
+                price: offer.price(),
+                currency: offer.currency(),
                 give_up: now + self.rng.secs(9.5, 15.0),
                 stock_before: good.stock(w, ask.refs),
                 revision: w.mall.as_ref().map(|m| m.revision).unwrap_or(0),
@@ -568,7 +571,7 @@ impl Orders {
                 ready_sent: w.ready_sent,
             });
             self.last_order = Some((now, self.rng.secs(1.0, 3.5)));
-            self.log.push(format!("item mall: buying {} ({} silk)", good.name(), offer.silk));
+            self.log.push(format!("item mall: buying {} ({} {})", good.name(), offer.price(), offer.currency()));
             return Step::Send(mall::buy(&offer));
         }
         if need_catalogue {
@@ -651,7 +654,7 @@ impl Orders {
         let offer = if m.error.is_some() {
             None
         } else if good == Good::Pet {
-            PICKUP_PET_REFS.iter().enumerate().filter_map(|(i, r)| offer_for(m, *r).map(|o| (o.silk, i, o))).min_by_key(|(silk, i, _)| (*silk, *i)).map(|(_, _, o)| o)
+            PICKUP_PET_REFS.iter().enumerate().filter_map(|(i, r)| offer_for(m, *r).map(|o| (!m.covers(o), o.price(), i, o))).min_by_key(|(short, price, i, _)| (*short, *price, *i)).map(|(_, _, _, o)| o)
         } else {
             good.item().and_then(|i| offer_for(m, i))
         };
@@ -664,10 +667,10 @@ impl Orders {
             return Look::Hard(format!("Not enough silk for {name}."));
         }
         let unspent = set.budget.saturating_sub(l.spent);
-        if offer.silk > unspent {
+        if offer.price() > unspent {
             return Look::Hard(format!("The silk budget for this run is used up: no more {name}."));
         }
-        if offer.silk > unspent.saturating_sub(l.held_silk(now)) {
+        if offer.price() > unspent.saturating_sub(l.held_silk(now)) {
             // Only a held price is in the way: its answer may free it.
             return Look::Soft;
         }

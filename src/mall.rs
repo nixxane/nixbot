@@ -57,6 +57,23 @@ pub struct Offer {
     pub item_ids: Vec<u32>,
 }
 
+impl Offer {
+    /// What it costs, silk and gift silk together: the server takes each part from its own wallet and
+    /// lists their sum as the silk charged (OpenSRO silkhistory.go). An offer has one of the two.
+    pub fn price(&self) -> u64 {
+        self.silk.saturating_add(self.gift_silk)
+    }
+
+    /// The currency's name for a log line.
+    pub fn currency(&self) -> &'static str {
+        if self.silk == 0 && self.gift_silk > 0 {
+            "gift silk"
+        } else {
+            "silk"
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct MallState {
     pub offers: Vec<Offer>,
@@ -167,6 +184,11 @@ impl MallState {
     pub fn spendable_silk(&self) -> u64 {
         self.silk.saturating_add(self.earned_silk)
     }
+
+    /// The wallet covers one of this offer, each part from its own silk.
+    pub fn covers(&self, o: &Offer) -> bool {
+        o.silk <= self.spendable_silk() && o.gift_silk <= self.gift_silk
+    }
 }
 
 /// Control frame 17: the wallet, while the mall is open.
@@ -200,16 +222,17 @@ pub fn buy(o: &Offer) -> Frame {
     (0x706D, p)
 }
 
-/// The live offer for an item; a package of only this item first, then the
-/// cheapest. Silk only, and only packages of items the buyer may order.
+/// The live offer for an item; a package of only this item first, then one the wallet covers, then the
+/// cheapest. Silk or gift silk (the server may sell one item for either), never gold or honor (those come
+/// in lists of their own), and only packages of items the buyer may order.
 pub fn offer_for(m: &MallState, ref_id: u32) -> Option<&Offer> {
     let mut offers: Vec<&Offer> = m
         .offers
         .iter()
-        .filter(|o| o.item_ids.contains(&ref_id) && o.silk > 0 && o.purchase_limit >= 1 && o.item_ids.iter().all(|i| MALL_ITEMS.contains(i)))
+        .filter(|o| o.item_ids.contains(&ref_id) && o.price() > 0 && o.purchase_limit >= 1 && o.item_ids.iter().all(|i| MALL_ITEMS.contains(i)))
         .collect();
     let only = |o: &Offer| if o.item_ids.iter().all(|i| *i == ref_id) { 0 } else { 1 };
-    offers.sort_by_key(|o| (only(o), o.silk));
+    offers.sort_by_key(|o| (only(o), !m.covers(o), o.price()));
     offers.first().copied()
 }
 
