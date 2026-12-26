@@ -23,6 +23,7 @@ pub mod leveling;
 pub mod logfile;
 pub mod loot;
 pub mod loot_rules;
+pub mod lure;
 pub mod mall;
 pub mod mall_orders;
 pub mod nav;

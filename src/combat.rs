@@ -300,7 +300,7 @@ fn target_gone(w: &World, target: u32) -> bool {
 /// The last press is only awaited (no answer, not judged, its target still there): nothing else is
 /// sent in the fight meanwhile, so a basic attack or another press does not replace its run-up and
 /// a refusal is not blamed on the wrong skill. The imbue runs beside other casts and holds nothing.
-fn awaited(bot: &Bot, w: &World, now: Instant) -> bool {
+pub(crate) fn awaited(bot: &Bot, w: &World, now: Instant) -> bool {
     bot.last_skill.is_some_and(|(t, _, g)| {
         bot.combat.judged != Some(t) && bot.combat.imbue_sent != Some(t) && now.saturating_duration_since(t) <= JUDGE_UNTIL && !target_gone(w, g)
     })
@@ -317,7 +317,7 @@ fn off_cooldown(w: &World, refs: &RefView, id: u32, now: Instant) -> bool {
 
 /// A profile entry that can be pressed (learned, not ground, off cooldown, MP enough): the learned
 /// id and its reference.
-fn pressable<'a>(bot: &Bot, w: &World, refs: &'a RefView, id: u32, group: u32, ground_counts: bool, now: Instant) -> Option<(u32, &'a SkillRef)> {
+pub(crate) fn pressable<'a>(bot: &Bot, w: &World, refs: &'a RefView, id: u32, group: u32, ground_counts: bool, now: Instant) -> Option<(u32, &'a SkillRef)> {
     let lid = bot.learned(w, refs, id, group)?;
     let sk = refs.skill(lid)?;
     if (ground_counts && sk.ground) || !off_cooldown(w, refs, lid, now) || !mp_enough(w, sk) {
