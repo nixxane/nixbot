@@ -267,11 +267,11 @@ async fn check(from: Pos, to: Pos, job: Option<&Job>) -> Result<Plan, String> {
     if (from.region | to.region) & 0x8000 != 0 {
         return Err(String::new());
     }
-    let area = route::common_area(&from, &to).ok_or("No route data covers both the character and the hunting spot.")?;
-    set_message(job, format!("loading route data ({})", area.name));
-    let graph = match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), route::load(area)).await {
-        Ok(Ok(g)) => g,
-        Ok(Err(e)) => return Err(format!("{e:#}")),
+    let first = route::common_area(&from, &to).ok_or("No route data covers both the character and the hunting spot.")?;
+    set_message(job, format!("loading route data ({})", first.name));
+    let (area, graph) = match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), route::load_common(&from, &to)).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(e)) => return Err(e),
         Err(_) => return Err("the route data took too long".into()),
     };
     let Some(assets) = maps(deadline, job).await else {

@@ -212,7 +212,8 @@ fn dungeon(p: &Pos) -> bool {
     p.region & 0x8000 != 0
 }
 
-/// The two places can be joined by walking.
+/// The two places can be joined by walking: near, or a route area whose nodes reach both
+/// (`route::joins`; bounds alone cover the far bank of a river a ferry crosses).
 pub fn on_foot(a: &Pos, b: &Pos) -> bool {
     if ![a.x, a.z, b.x, b.z].iter().all(|v| v.is_finite()) {
         return false;
@@ -221,7 +222,7 @@ pub fn on_foot(a: &Pos, b: &Pos) -> bool {
     if dungeon(a) || dungeon(b) {
         return a.region == b.region && near;
     }
-    near || crate::route::common_area(a, b).is_some()
+    near || crate::route::joins(a, b)
 }
 
 fn walk_cost(a: &Pos, b: &Pos) -> f64 {

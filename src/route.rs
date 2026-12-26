@@ -173,19 +173,54 @@ pub fn area_for(p: &Pos) -> Option<&'static AreaMeta> {
     best
 }
 
-/// One area that covers both ends (the larger when several do).
-pub fn common_area(from: &Pos, to: &Pos) -> Option<&'static AreaMeta> {
+/// Every area whose bounds cover both ends, the larger first.
+pub fn common_areas(from: &Pos, to: &Pos) -> Vec<&'static AreaMeta> {
     let (a, b) = (absolute(from), absolute(to));
-    let mut best: Option<&'static AreaMeta> = None;
-    for area in AREAS {
-        if area.dungeon || area.nodes == 0 || !covers(area, a) || !covers(area, b) {
-            continue;
-        }
-        if best.is_none_or(|x| area.nodes > x.nodes) {
-            best = Some(area);
+    let mut areas: Vec<&'static AreaMeta> = AREAS.iter().filter(|m| !m.dungeon && m.nodes != 0 && covers(m, a) && covers(m, b)).collect();
+    areas.sort_by(|x, y| y.nodes.cmp(&x.nodes));
+    areas
+}
+
+/// The graph ties both ends to a node (the corridor's own snap).
+pub fn reaches(graph: &Graph, from: &Pos, to: &Pos) -> bool {
+    let (a, b) = (absolute(from), absolute(to));
+    graph.snap(a.0, a.1, from.y, ROUTE_SNAP).is_some() && graph.snap(b.0, b.1, to.y, ROUTE_SNAP).is_some()
+}
+
+/// Some area covers both ends and, as far as the graphs in memory tell, ties both to its nodes:
+/// false only where every area that covers both is in memory and none reaches both ends (an area
+/// not loaded yet counts as reaching, as before it is read). South-west of Jangan the bounds of
+/// nav01 cover the level 19-24 spots across the river, but its nodes stop at the river: the game's
+/// own navigation has no walk across there (its ferries cross), so such a pair is no walk.
+pub fn joins(from: &Pos, to: &Pos) -> bool {
+    common_areas(from, to).iter().any(|m| loaded(m.name).is_none_or(|g| reaches(&g, from, to)))
+}
+
+/// One area that covers both ends: of those in memory, the first whose graph reaches both ends;
+/// else the larger. Bounds overlap without the nodes doing so: west of Jangan nav02's bounds
+/// (the larger) cover the level 11-19 spots of nav01, but nav02's nodes there start some 2000
+/// units south of nav01's last ones, so a corridor in nav02 found no node near either end and
+/// every walk there fell back to legs.
+pub fn common_area(from: &Pos, to: &Pos) -> Option<&'static AreaMeta> {
+    let areas = common_areas(from, to);
+    areas.iter().copied().find(|m| loaded(m.name).is_some_and(|g| reaches(&g, from, to))).or_else(|| areas.first().copied())
+}
+
+/// `common_area`, its graphs loaded (memory, disk cache, the network) one by one until one
+/// reaches both ends; none does: the larger. Err when there is none, or the first will not load.
+pub async fn load_common(from: &Pos, to: &Pos) -> std::result::Result<(&'static AreaMeta, Arc<Graph>), String> {
+    let areas = common_areas(from, to);
+    let Some(&first) = areas.first() else { return Err("No route data covers both the character and the hunting spot.".into()) };
+    let mut larger = None;
+    for &m in &areas {
+        match load(m).await {
+            Ok(g) if reaches(&g, from, to) => return Ok((m, g)),
+            Ok(g) if larger.is_none() => larger = Some(Ok((m, g))),
+            Err(e) if larger.is_none() => larger = Some(Err(format!("{e:#}"))),
+            _ => {}
         }
     }
-    best
+    larger.unwrap_or_else(|| Err(format!("Route data for {} is unavailable.", first.name)))
 }
 
 impl Graph {
@@ -544,12 +579,9 @@ pub fn request_unchecked(from: Pos, to: Pos) -> Option<Job> {
     let job: Job = Arc::new(Mutex::new(JobState::default()));
     let j = job.clone();
     handle.spawn(async move {
-        let r = match common_area(&from, &to) {
-            None => Err("No route data covers both the character and the spot.".into()),
-            Some(m) => match load(m).await {
-                Err(e) => Err(format!("{e:#}")),
-                Ok(_) => plan_with(&from, &to, false),
-            },
+        let r = match load_common(&from, &to).await {
+            Err(e) => Err(e),
+            Ok((m, g)) => plan_graph(&g, m.name, &from, &to, None),
         };
         j.lock().unwrap().result = Some(r);
     });
