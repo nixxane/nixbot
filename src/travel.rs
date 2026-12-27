@@ -460,6 +460,10 @@ pub struct Journey {
     walk_ups: u32,
     /// A walk to a teleporter from afar, a part of the journey, is under way.
     part_walk: bool,
+    /// The stand-still move sent (once per boarding) when the teleporter stayed out of view where
+    /// it stood, and from where while its receipt is awaited.
+    probed: bool,
+    probe: Option<Pos>,
     message: String,
 }
 
@@ -521,6 +525,8 @@ impl Journey {
             short_select: None,
             walk_ups: 0,
             part_walk: false,
+            probed: false,
+            probe: None,
             message: String::new(),
         };
         let names: Vec<String> = rides.iter().map(|(a, b, _)| format!("{} to {}", label_of(*a), label_of(*b))).collect();
@@ -542,6 +548,8 @@ impl Journey {
         self.short_select = None;
         self.walk_ups = 0;
         self.part_walk = false;
+        self.probed = false;
+        self.probe = None;
         let walk_to = match self.parts.pop_front() {
             None => {
                 self.phase = Phase::Done;
@@ -754,6 +762,13 @@ impl Journey {
         let far = |p: &Pos| w.me.pos.dist(p).is_none_or(|d| d > teleporter_reach());
         let here = w.me.pos;
         let Some((gid, at)) = Self::object(w, from) else {
+            // The stand-still move's receipt put it elsewhere: the position it went by was stale (a
+            // teleport its walk was not told of). Stopped there, the rest planned anew from there.
+            if self.probe.is_some_and(|p| here.dist(&p).is_none_or(|d| d > teleporter_reach())) {
+                self.probe = None;
+                self.phase = Phase::Replan { why: format!("not by {name} after all") };
+                return if w.me_segment.is_some() { TripStep::Send(cmd::move_to(0, here)) } else { TripStep::Wait };
+            }
             if far(&t.pos) && !self.walked_up {
                 self.walk_ups += 1;
                 if self.walk_ups > WALK_UPS {
@@ -762,6 +777,15 @@ impl Journey {
                 return self.walk_to(&here, t.pos, from, name);
             }
             if now.duration_since(since) >= SELECT_WAIT {
+                // At it by its own reckoning and nothing there: a stand-still move, once, so the
+                // receipt says where it stands.
+                if !self.probed && !far(&t.pos) {
+                    self.probed = true;
+                    self.probe = Some(here);
+                    self.standing = Some(now);
+                    self.notes.push(format!("travel: {name} not in view where it should stand; a stand-still move to learn where it is"));
+                    return TripStep::Send(cmd::move_to(0, here));
+                }
                 return self.fail(format!("{name} is not in view"));
             }
             return TripStep::Wait;
@@ -811,6 +835,10 @@ impl Journey {
                 let total = fee + fee * w.target_tax as u64 / 100;
                 if w.me.gold < total {
                     return self.fail(format!("not enough gold for {name}: {total} needed ({fee} and {}% tax), {} carried", w.target_tax, w.me.gold));
+                }
+                // Still walking (the walk up not yet stopped): asked only once it stands.
+                if w.me_segment.is_some() {
+                    return TripStep::Wait;
                 }
                 self.phase = Phase::Asked { from, to, gid, at: now, resets: w.combat.resets };
                 self.message = format!("travel to {}: asked {name} for the ride to {} ({total} gold)", self.label, label_of(to));

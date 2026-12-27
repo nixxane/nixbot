@@ -214,3 +214,65 @@ fn a_landing_far_from_the_next_teleporter_walks_up_before_selecting() {
     assert_eq!(trip.walked(t0 + Duration::from_secs(10)), TripStep::Wait);
     assert_eq!(trip.tick(&w, t0 + Duration::from_secs(10)), TripStep::Send(cmd::select(0x30d9b)));
 }
+
+/// At the teleporter, the source and destination of the plan's first ride, the trip at the teleporter.
+fn at_first_teleporter(t0: Instant) -> (Journey, World, &'static travel::Teleporter, &'static travel::Teleporter) {
+    let steps = travel::plan_journey(&dead_end(), &spot(), &HashSet::new(), 10_000_000, 60).unwrap();
+    let Some(Part::Ride { from, to, .. }) = steps.iter().find(|s| matches!(s, Part::Ride { .. })).cloned() else { panic!() };
+    let (src, dst) = (travel::teleporter(from).unwrap(), travel::teleporter(to).unwrap());
+    let mut w = World::default();
+    w.me.gid = 1;
+    w.me.gold = 10_000_000;
+    w.me.pos = src.pos();
+    let (mut trip, _) = Journey::begin(&dead_end(), &spot(), "the hunting spot", w.me.gold, 60, t0).expect("a trip");
+    assert_eq!(trip.walked(t0), TripStep::Wait);
+    (trip, w, src, dst)
+}
+
+/// The ride is asked for only once the character stands: asked while the walk up still ran, the
+/// ride often set it down away from the destination with the position from before.
+#[test]
+fn the_ride_waits_until_the_walk_has_stopped() {
+    let t0 = Instant::now();
+    let (mut trip, mut w, src, dst) = at_first_teleporter(t0);
+    w.ents.insert(900, npc(src.ref_id(), src.pos()));
+    assert_eq!(trip.tick(&w, t0), TripStep::Send(cmd::select(900)));
+    w.target = Some(900);
+    w.target_caps = 0x80;
+    let near = Pos { x: src.pos().x + 5.0, ..src.pos() };
+    w.me_segment = Some((near, src.pos(), t0, Duration::from_secs(1)));
+    assert_eq!(trip.tick(&w, t0 + Duration::from_secs(1)), TripStep::Wait);
+    w.me_segment = None;
+    assert_eq!(trip.tick(&w, t0 + Duration::from_secs(2)), TripStep::Send(travel::gate(900, dst.id())));
+}
+
+/// At the teleporter by its own reckoning and nothing in view: one stand-still move so the receipt
+/// says where it stands; still nothing there afterwards, the trip stops as before.
+#[test]
+fn a_teleporter_out_of_view_where_it_should_stand_is_probed_once() {
+    let t0 = Instant::now();
+    let (mut trip, w, src, _) = at_first_teleporter(t0);
+    assert_eq!(trip.tick(&w, t0), TripStep::Wait);
+    assert_eq!(trip.tick(&w, t0 + Duration::from_secs(20)), TripStep::Send(cmd::move_to(0, src.pos())));
+    assert_eq!(trip.tick(&w, t0 + Duration::from_secs(30)), TripStep::Wait);
+    assert!(matches!(trip.tick(&w, t0 + Duration::from_secs(40)), TripStep::Fail(_)));
+}
+
+/// The stand-still move's receipt puts it elsewhere (the position was stale): stopped there, and
+/// the rest planned anew from there instead of failing.
+#[test]
+fn a_probe_that_moves_the_character_plans_anew() {
+    let t0 = Instant::now();
+    let (mut trip, mut w, src, dst) = at_first_teleporter(t0);
+    assert_eq!(trip.tick(&w, t0), TripStep::Wait);
+    assert_eq!(trip.tick(&w, t0 + Duration::from_secs(20)), TripStep::Send(cmd::move_to(0, src.pos())));
+    // The receipt: really by the destination, walking to the stale spot.
+    let real = dst.landing();
+    w.me.pos = real;
+    w.me_segment = Some((real, src.pos(), t0, Duration::from_secs(60)));
+    assert_eq!(trip.tick(&w, t0 + Duration::from_secs(21)), TripStep::Send(cmd::move_to(0, real)));
+    w.me_segment = None;
+    let next = trip.tick(&w, t0 + Duration::from_secs(22));
+    assert!(!matches!(next, TripStep::Fail(_)), "{next:?}");
+    assert!(trip.notes().iter().any(|n| n.contains("planned anew")), "{:?}", trip.notes());
+}
