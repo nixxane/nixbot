@@ -53,8 +53,8 @@ fn spawn_bytes(mask: u8, attack_flags: Option<u32>, arena: Option<(u8, u32)>, gr
 }
 
 #[test]
-fn protocol_33_is_checked_and_arena_monster_spawns_decode() {
-    assert_eq!(RELEASE_PROTOCOL, 33);
+fn protocol_35_is_checked_and_arena_monster_spawns_decode() {
+    assert_eq!(RELEASE_PROTOCOL, 35);
     let r = refs();
 
     // Scaled solo arena spawn: mask 5 (name bit + arena bit), level 104, max_hp 29751, grade 3.

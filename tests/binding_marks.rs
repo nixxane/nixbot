@@ -1,10 +1,10 @@
 //! Release protocols 30 and 31 (opensro item/wire/binding.go): the top four bits of an item body's
-//! reference mark a bound item; the reference is the low 28 bits.
+//! reference mark a bound item, the fifth one with sockets; the reference is the low 27 bits.
 
 use nix_native::{
     refs::{self, ItemFields, ItemRef, RefView},
     wire::Rd,
-    world::{item_body, MARK_ACCOUNT, MARK_BOUND, MARK_FOREIGN, MARK_RESALE, REF_MASK},
+    world::{item_body, MARK_ACCOUNT, MARK_BOUND, MARK_FOREIGN, MARK_RESALE, MARK_SOCKETS, REF_MASK},
 };
 
 const SWORD: u32 = 500;
@@ -48,7 +48,20 @@ fn a_marked_reference_reads_as_the_same_item() {
         assert_eq!((s.plus, s.durability, s.variance), (plain.plus, plain.durability, plain.variance));
         assert_eq!(rd.u16().unwrap(), 0xABCD, "marks {marks:#x}: the next field reads right after the body");
     }
-    assert_eq!([MARK_BOUND, MARK_ACCOUNT, MARK_FOREIGN, MARK_RESALE].iter().fold(0, |a, m| a | m), !REF_MASK);
+    assert_eq!([MARK_BOUND, MARK_ACCOUNT, MARK_FOREIGN, MARK_RESALE, MARK_SOCKETS].iter().fold(0, |a, m| a | m), !REF_MASK);
+}
+
+#[test]
+fn sockets_end_the_body_of_marked_equipment() {
+    let r = refs();
+    let mut b = sword(SWORD | MARK_SOCKETS | MARK_BOUND);
+    let tail = b.split_off(b.len() - 2);
+    b.extend([2, 0, 0, 0, 0, 0, 0, 2, 4, 3, 2, 1, 5]); // two sockets: an empty one, one with a stone
+    b.extend(tail);
+    let mut rd = Rd::new(&b);
+    let s = item_body(&mut rd, &r).unwrap().unwrap();
+    assert_eq!((s.ref_id, s.plus, s.durability, s.bound()), (SWORD, 3, Some(55), true));
+    assert_eq!(rd.u16().unwrap(), 0xABCD);
 }
 
 #[test]
