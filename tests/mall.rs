@@ -383,3 +383,60 @@ fn the_budget_still_limits_with_an_ample_earned_wallet() {
     assert_eq!(b.tick(&w, &r, &set, true, false, t0 + Duration::from_secs(5)), None, "90 + 90 > 100");
     assert!(b.message().contains("budget"), "{}", b.message());
 }
+
+/// The scroll as the game sells it since 2026-12-25: 14 gift silk, no silk (and once more for gold, in a
+/// list of its own).
+fn gift_catalogue(silk: u64, gift: u64, offers: serde_json::Value) -> Vec<u8> {
+    serde_json::json!({
+        "tabs": [], "offers": offers, "silk": silk, "earnedSilk": 0, "giftSilk": gift, "points": 0,
+        "accessOffers": [{"group": 7, "shop": 1, "tab": 2, "slot": 5, "packageId": 4250, "currencyMask": 0, "silk": 0, "giftSilk": 0, "gold": 6_678_000,
+            "allowsPoints": false, "purchaseLimit": 5, "itemIds": [REVERSE_REF]}]
+    })
+    .to_string()
+    .into_bytes()
+}
+
+fn offer(slot: u8, package: u32, silk: u64, gift: u64, item: u32) -> serde_json::Value {
+    serde_json::json!({"group": 7, "shop": 1, "tab": 2, "slot": slot, "packageId": package, "silk": silk, "giftSilk": gift, "allowsPoints": false, "purchaseLimit": 5, "itemIds": [item]})
+}
+
+#[test]
+fn a_scroll_sold_for_gift_silk_is_bought_with_it() {
+    let r = RefView::new(refs::empty());
+    let mut w = world();
+    w.apply(15, &gift_catalogue(0, 1500, serde_json::json!([offer(3, 4242, 0, 14, REVERSE_REF)])), &r);
+    let mut b = Buyer::default();
+    assert_eq!(b.tick(&w, &r, &settings(), true, false, Instant::now()), Some((0x706D, BUY.to_vec())));
+    assert!(b.log.iter().any(|l| l.contains("(14 gift silk)")), "the log names the currency");
+}
+
+#[test]
+fn gift_silk_counts_against_the_budget_and_must_be_there() {
+    let r = RefView::new(refs::empty());
+    let try_with = |gift: u64, budget: u64| {
+        let mut w = world();
+        w.apply(15, &gift_catalogue(5000, gift, serde_json::json!([offer(3, 4242, 0, 14, REVERSE_REF)])), &r);
+        let mut b = Buyer::default();
+        let sent = b.tick(&w, &r, &MallSettings { budget, ..settings() }, true, false, Instant::now());
+        (sent.is_some(), b.message().to_string())
+    };
+    let (sent, why) = try_with(13, 1500);
+    assert!(!sent && why.contains("Not enough gift silk"), "silk does not pay a gift silk price: {why}");
+    let (sent, why) = try_with(1500, 13);
+    assert!(!sent && why.contains("budget"), "{why}");
+    assert!(try_with(14, 14).0);
+}
+
+#[test]
+fn of_two_currencies_the_one_the_wallet_covers_wins() {
+    let r = RefView::new(refs::empty());
+    let pick = |silk: u64, gift: u64| {
+        let mut w = world();
+        w.apply(15, &gift_catalogue(silk, gift, serde_json::json!([offer(3, 4242, 10, 0, REVERSE_REF), offer(4, 4243, 0, 14, REVERSE_REF)])), &r);
+        mall::offer_for(w.mall.as_ref().unwrap(), REVERSE_REF).unwrap().package_id
+    };
+    assert_eq!(pick(0, 1500), 4243, "no silk: the gift silk offer");
+    assert_eq!(pick(500, 0), 4242);
+    assert_eq!(pick(500, 1500), 4242, "both: the cheaper one");
+    assert_eq!(pick(0, 0), 4242, "neither: the cheapest, as before");
+}
