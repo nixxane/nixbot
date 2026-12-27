@@ -238,6 +238,12 @@ fn remove_account(fleet: State<Arc<Fleet>>, id: String) -> Result<(), String> {
     fleet.remove_account(&id).map_err(|e| format!("{e:#}"))
 }
 
+/// Whether the character starts by itself (Start all).
+#[tauri::command]
+fn set_auto_start(id: String, on: bool) -> Result<(), String> {
+    nix_native::fleet::set_auto_start(&id, on).map_err(|e| format!("{e:#}"))
+}
+
 /// The rows in the order dragged (the start order), the dragged one into `group`.
 #[tauri::command]
 fn reorder(ids: Vec<String>, moved: String, group: String) -> Result<(), String> {
@@ -1100,7 +1106,7 @@ fn main() {
             let cache = ctx.app_handle().state::<GameFiles>().cache.clone();
             std::thread::spawn(move || responder.respond(pack_mirror::respond(&cache, &request)));
         })
-        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, add_login_characters, reorder, update_info, save_update_settings, install_update_now, bug_report, send_bug_report, tipjar_shown, open_kofi, server_settings, save_server_settings, server_test, server_setup, server_move, server_bring_back, server_status, server_settings_review, server_settings_send, server_settings_keep, server_action, server_log, game_files, game_files_download, game_files_pause, game_files_remove])
+        .invoke_handler(tauri::generate_handler![snapshot, web_open, web_close, start, stop, stop_all, open_log, profile_view, profile_edit, skills, save_account, remove_account, profile_import, profile_copy, reset_stats, inventory, stock, alert_settings, save_alert_settings, gold_settings, save_gold_settings, deposit_now, test_alert, map_tile, save_map_tile, chat, send_chat, game_logins, game_login, create_characters, add_login_characters, set_auto_start, reorder, update_info, save_update_settings, install_update_now, bug_report, send_bug_report, tipjar_shown, open_kofi, server_settings, save_server_settings, server_test, server_setup, server_move, server_bring_back, server_status, server_settings_review, server_settings_send, server_settings_keep, server_action, server_log, game_files, game_files_download, game_files_pause, game_files_remove])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title(format!("NIX Deck {}", update::current()))
